@@ -44,6 +44,22 @@ impl Drop for ProcessCleanup {
 
 impl Fixture {
     pub(super) fn new(mode: SupervisorFixtureBoundaryMode, post_ack_barrier: bool) -> Self {
+        Self::with_logind_state(mode, post_ack_barrier, false)
+    }
+
+    pub(super) fn clean_logout() -> Self {
+        Self::with_logind_state(SupervisorFixtureBoundaryMode::AlreadyEmpty, false, true)
+    }
+
+    pub(super) fn clean_logout_with_vt_ebusy() -> Self {
+        Self::with_logind_state(SupervisorFixtureBoundaryMode::EbusyQuarantine, false, true)
+    }
+
+    fn with_logind_state(
+        mode: SupervisorFixtureBoundaryMode,
+        post_ack_barrier: bool,
+        logind_already_gone: bool,
+    ) -> Self {
         let directory = tempfile::tempdir().expect("fixture directory");
         let socket = directory.path().join("process-report.sock");
         let listener = UnixListener::bind(&socket).expect("fixture report listener");
@@ -68,7 +84,7 @@ impl Fixture {
             environment,
         )
         .expect("fixture launcher");
-        launcher.use_supervisor_test_fixture_mode_for_test(mode, false);
+        launcher.use_supervisor_test_fixture_mode_for_test(mode, logind_already_gone);
         Self {
             launcher,
             listener,
@@ -77,6 +93,10 @@ impl Fixture {
     }
 
     pub(super) fn launch(&self) -> Result<(), SessionError> {
+        self.launch_session().map(|_| ())
+    }
+
+    pub(super) fn launch_session(&self) -> Result<niralis_session::StartedSession, SessionError> {
         self.launcher
             .start_pam_session_for_test(
                 session_request(),
@@ -84,7 +104,7 @@ impl Fixture {
                 "niralis-supervisor-fixture".to_owned(),
                 WorkerSecret::new("fixture-secret".to_owned()),
             )
-            .map(|_| ())
+            .map(|(session, _runtime_id)| session)
     }
 
     pub(super) fn receive_processes(&self) -> ReportedProcesses {

@@ -52,15 +52,24 @@ fn write_final_exec_failure(stage: &str) {
 
 fn exec_final(plan: &niralis_session::SessionExecPlan) -> Result<(), ()> {
     plan.validate().map_err(|_| ())?;
-    let executable_path =
-        std::path::PathBuf::from(std::ffi::OsString::from_vec(plan.executable.clone()));
-    use std::os::unix::ffi::OsStringExt;
-    use std::os::unix::fs::PermissionsExt;
-    let metadata = std::fs::metadata(&executable_path).map_err(|_| ())?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+    let executable = unsafe {
+        libc::open(
+            plan.executable.as_ptr().cast(),
+            libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+        )
+    };
+    if executable < 0 {
         return Err(());
     }
-    let executable = std::ffi::CString::new(plan.executable.clone()).map_err(|_| ())?;
+    let mut stat = unsafe { std::mem::zeroed::<libc::stat>() };
+    let valid_executable = unsafe { libc::fstat(executable, &mut stat) == 0 }
+        && (stat.st_mode & libc::S_IFMT) == libc::S_IFREG
+        && (stat.st_mode & 0o111) != 0;
+    if !valid_executable {
+        unsafe { libc::close(executable) };
+        return Err(());
+    }
+    let executable_name = std::ffi::CString::new(Vec::<u8>::new()).map_err(|_| ())?;
     let args = plan
         .argv
         .iter()
@@ -69,21 +78,32 @@ fn exec_final(plan: &niralis_session::SessionExecPlan) -> Result<(), ()> {
     let mut argv = args.iter().map(|arg| arg.as_ptr()).collect::<Vec<_>>();
     argv.push(std::ptr::null());
     let mut environment = Vec::new();
-    for (key, value) in std::env::vars_os() {
+    for name in [
+        "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "WAYLAND_DISPLAY",
+    ] {
+        let Some(value) = std::env::var_os(name) else { continue };
         use std::os::unix::ffi::OsStrExt;
-        let mut bytes = key.as_os_str().as_bytes().to_vec();
+        let mut bytes = name.as_bytes().to_vec();
         bytes.push(b'=');
         bytes.extend_from_slice(value.as_os_str().as_bytes());
         environment.push(std::ffi::CString::new(bytes).map_err(|_| ())?);
     }
+    environment.push(std::ffi::CString::new("PATH=/usr/local/bin:/usr/bin:/bin").map_err(|_| ())?);
     let mut envp = environment
         .iter()
         .map(|entry| entry.as_ptr())
         .collect::<Vec<_>>();
     envp.push(std::ptr::null());
-    if unsafe { libc::execve(executable.as_ptr(), argv.as_ptr(), envp.as_ptr()) } == -1 {
-        Err(())
-    } else {
-        Ok(())
-    }
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_execveat,
+            executable,
+            executable_name.as_ptr(),
+            argv.as_ptr(),
+            envp.as_ptr(),
+            libc::AT_EMPTY_PATH,
+        )
+    };
+    unsafe { libc::close(executable) };
+    (result == 0).then_some(()).ok_or(())
 }

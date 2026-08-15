@@ -12,20 +12,18 @@ pub(crate) fn reconcile_same_boot_record(
             StartupRecoveryFailure::BoundaryIdentityChanged,
         );
     }
+    // A surviving worker is evidence that the original lifecycle still owns
+    // the PAM/logind session. Revalidate it here, but do not persist a
+    // runtime-release operation yet: durable finalization is ordered only
+    // after the payload, logind and VT boundaries are resolved.
     match rehydrate_process_identity(
         record.worker_pid,
         record.worker_starttime,
         record.worker_executable,
         record.worker_cgroup.as_deref(),
     ) {
-        PersistedProcessIdentity::OriginalStillAlive { pidfd } => {
-            if let Err(reason) = recover_validated_runtime_release(authority, record, ledger, pidfd)
-            {
-                return StartupRecoveryOutcome::Quarantined(reason);
-            }
-            PersistedProcessIdentity::OriginalGone
-        }
-        PersistedProcessIdentity::OriginalGone => PersistedProcessIdentity::OriginalGone,
+        PersistedProcessIdentity::OriginalStillAlive { .. }
+        | PersistedProcessIdentity::OriginalGone => {}
         PersistedProcessIdentity::PidReused | PersistedProcessIdentity::Indeterminate => {
             return StartupRecoveryOutcome::Quarantined(
                 StartupRecoveryFailure::WorkerIdentityIndeterminate,

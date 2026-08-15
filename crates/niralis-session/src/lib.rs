@@ -44,12 +44,13 @@ pub use pam_conversation::{
 };
 pub use protocol::{
     ControlTransactionIdentity, PayloadScopeIdentity, PayloadScopeRecoveryReason, SessionExecPlan,
-    SessionExecPlanValidationError, TerminalVtCleanupResult, WorkerControlRequest, WorkerEnvelope,
-    WorkerErrorCode, WorkerPamSessionRequest, WorkerRequest, WorkerResponse,
-    WorkerSessionFailureCode, WorkerTransactionIdentity, FIXTURE_SUPERVISOR_READ_FD_ENV,
-    FIXTURE_SUPERVISOR_TRANSPORT_ENV, FIXTURE_SUPERVISOR_WRITE_FD_ENV,
-    MAX_WORKER_CONTROL_MESSAGE_BYTES, MAX_WORKER_MESSAGE_BYTES, WORKER_CONTROL_PROTOCOL_VERSION,
-    WORKER_PROTOCOL_VERSION, WORKER_SUPERVISOR_FD_ENV,
+    SessionExecPlanValidationError, TerminalVtCleanupResult, VtCleanupInspectionFailure,
+    VtCleanupInspectionStage, VtCleanupSnapshot, VtModeSnapshot, VtTargetStateSnapshot,
+    WorkerControlRequest, WorkerEnvelope, WorkerErrorCode, WorkerPamSessionRequest, WorkerRequest,
+    WorkerResponse, WorkerSessionFailureCode, WorkerTransactionIdentity,
+    FIXTURE_SUPERVISOR_READ_FD_ENV, FIXTURE_SUPERVISOR_TRANSPORT_ENV,
+    FIXTURE_SUPERVISOR_WRITE_FD_ENV, MAX_WORKER_CONTROL_MESSAGE_BYTES, MAX_WORKER_MESSAGE_BYTES,
+    WORKER_CONTROL_PROTOCOL_VERSION, WORKER_PROTOCOL_VERSION, WORKER_SUPERVISOR_FD_ENV,
 };
 pub use recovery_admin::*;
 pub use scope_release::{

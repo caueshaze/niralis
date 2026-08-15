@@ -51,6 +51,19 @@ fn controlled_launcher(bin: &str) -> WorkerSessionLauncher {
     launcher
 }
 
+fn require_af_unix_test_environment() -> bool {
+    match niralis_session_worker::probe_af_unix_environment_support() {
+        niralis_session_worker::AfUnixEnvironmentProbe::Supported => true,
+        niralis_session_worker::AfUnixEnvironmentProbe::DeniedByEnvironment { operation, errno } => {
+            eprintln!("skipping inherited-control test: AF_UNIX {operation} denied by environment (errno={errno})");
+            false
+        }
+        niralis_session_worker::AfUnixEnvironmentProbe::UnexpectedFailure { operation, errno } => {
+            panic!("AF_UNIX probe failed unexpectedly: operation={operation} errno={errno}");
+        }
+    }
+}
+
 fn controlled_launcher_real_socketpair(bin: &str) -> WorkerSessionLauncher {
     let mut launcher = WorkerSessionLauncher::new(
         PathBuf::from(bin),

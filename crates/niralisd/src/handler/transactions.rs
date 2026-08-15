@@ -16,9 +16,16 @@ pub(super) struct TransactionKey {
     pub(super) seat: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct LaunchBinding {
+    pub(super) session_id: u128,
+    pub(super) catalog_generation: u64,
+    pub(super) desktop_entry_digest: [u8; 32],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum TransactionState {
-    PreCommit,
+    PreCommit { launch: Option<LaunchBinding> },
     Committed,
 }
 
@@ -26,8 +33,31 @@ pub(super) type TransactionTable = Mutex<HashMap<TransactionKey, TransactionStat
 
 pub(super) fn begin(table: &TransactionTable, binding: &niralis_session::LoginRequestBinding) {
     if let Ok(mut transactions) = table.lock() {
-        transactions.insert(key(binding), TransactionState::PreCommit);
+        transactions.insert(key(binding), TransactionState::PreCommit { launch: None });
     }
+}
+
+pub(super) fn bind_launch(
+    table: &TransactionTable,
+    binding: &niralis_session::LoginRequestBinding,
+    launch: &niralis_discovery::PreparedSessionLaunch,
+) -> bool {
+    let Ok(mut transactions) = table.lock() else {
+        return false;
+    };
+    let Some(TransactionState::PreCommit { launch: slot }) = transactions.get_mut(&key(binding))
+    else {
+        return false;
+    };
+    if slot.is_some() {
+        return false;
+    }
+    *slot = Some(LaunchBinding {
+        session_id: launch.session_id().as_u128(),
+        catalog_generation: launch.catalog_generation().as_u64(),
+        desktop_entry_digest: *launch.desktop_entry_digest(),
+    });
+    true
 }
 
 pub(super) fn finish(
@@ -58,7 +88,7 @@ pub(super) fn disconnect<L, U, D>(
         let cancelled = transactions
             .iter()
             .filter(|(key, state)| {
-                **state == TransactionState::PreCommit
+                matches!(**state, TransactionState::PreCommit { .. })
                     && key.connection_id == authority.connection_id().as_str()
                     && key.epoch == authority.connection_epoch()
                     && key.seat == authority.seat().as_str()
@@ -77,7 +107,7 @@ pub(super) fn disconnect<L, U, D>(
             !(key.connection_id == authority.connection_id().as_str()
                 && key.epoch == authority.connection_epoch()
                 && key.seat == authority.seat().as_str()
-                && *state == TransactionState::PreCommit)
+                && matches!(*state, TransactionState::PreCommit { .. }))
         });
     }
 }
@@ -105,7 +135,7 @@ where
         .map(|mut transactions| {
             matches!(
                 transactions.remove(&key(&binding)),
-                Some(TransactionState::PreCommit)
+                Some(TransactionState::PreCommit { .. })
             )
         })
         .unwrap_or(false);

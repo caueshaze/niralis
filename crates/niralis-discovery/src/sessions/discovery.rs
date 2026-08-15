@@ -32,7 +32,7 @@ pub(super) fn find_entry(
         .find(|entry| entry.session.id == id))
 }
 
-fn collect_entries(
+pub(super) fn collect_entries(
     config: &SessionDiscoveryConfig,
 ) -> Result<Vec<CanonicalSessionEntry>, DiscoveryError> {
     let mut entries = Vec::new();
@@ -45,7 +45,11 @@ fn collect_entries(
         }
     }
     let mut seen = std::collections::HashSet::new();
-    entries.retain(|entry| seen.insert(entry.session.id.clone()));
+    for entry in &entries {
+        if !seen.insert(entry.session.id.clone()) {
+            return Err(DiscoveryError::DuplicateSessionIdentity);
+        }
+    }
     Ok(entries)
 }
 

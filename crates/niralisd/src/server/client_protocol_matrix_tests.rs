@@ -98,7 +98,7 @@ mod matrix_tests {
                 1,
                 GreeterRequest::Login {
                     username: "test".to_owned(),
-                    session: "niri".to_owned(),
+                    session: niralis_protocol::SessionId::new_for_wire("niri".to_owned()),
                     secret: niralis_protocol::LoginSecret::new("not-for-logs".to_owned()),
                 },
             );

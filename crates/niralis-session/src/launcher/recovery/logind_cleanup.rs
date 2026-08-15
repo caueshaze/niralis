@@ -64,6 +64,7 @@ pub(crate) fn cleanup_logind_session(
 pub(crate) fn logind_session_absent(
     identity: &SupervisorLogindSessionIdentity,
 ) -> Result<bool, SupervisorRecoveryError> {
+    let owner = logind_owner().map_err(|_| SupervisorRecoveryError::LogindOwnerChanged)?;
     let connection = zbus::blocking::connection::Builder::system()
         .map_err(|_| SupervisorRecoveryError::LogindUnavailable)?
         .method_timeout(Duration::from_secs(2))
@@ -76,7 +77,8 @@ pub(crate) fn logind_session_absent(
         LOGIND_MANAGER_INTERFACE,
     )
     .map_err(|_| SupervisorRecoveryError::LogindUnavailable)?;
-    match manager.call::<_, _, OwnedObjectPath>("GetSession", &(identity.id.as_str(),)) {
+    let absent = match manager.call::<_, _, OwnedObjectPath>("GetSession", &(identity.id.as_str(),))
+    {
         Ok(path) if path.as_str() == identity.object_path => {
             let observer = LogindRemovalObserver::open(identity.id.as_str())?;
             match manager.call::<_, _, OwnedObjectPath>("GetSession", &(identity.id.as_str(),)) {
@@ -106,7 +108,11 @@ pub(crate) fn logind_session_absent(
             Ok(true)
         }
         Err(_) => Err(SupervisorRecoveryError::LogindUnavailable),
+    }?;
+    if logind_owner().map_err(|_| SupervisorRecoveryError::LogindOwnerChanged)? != owner {
+        return Err(SupervisorRecoveryError::LogindOwnerChanged);
     }
+    Ok(absent)
 }
 
 pub(crate) struct LogindRemovalObserver {

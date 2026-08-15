@@ -76,8 +76,28 @@ impl VirtualTerminalLease for StubVtLease {
     fn activate(&mut self, _wait: Duration) -> Result<(), VirtualTerminalError> {
         Ok(())
     }
+    fn prepare_supervisor_handoff(
+        &mut self,
+    ) -> Result<niralis_session::VtCleanupSnapshot, VirtualTerminalError> {
+        Ok(test_vt_cleanup_snapshot(self.vtnr.number()))
+    }
     fn release(&mut self) -> Result<(), VirtualTerminalError> {
         Ok(())
+    }
+}
+
+fn test_vt_cleanup_snapshot(target_vt: u32) -> niralis_session::VtCleanupSnapshot {
+    niralis_session::VtCleanupSnapshot {
+        target_vt,
+        previous_vt: 1,
+        before_close: Default::default(),
+        target_closed_at_boottime_ns: 1,
+        captured_at_boottime_ns: 1,
+        active_vt: 1,
+        state_mask: 1,
+        target_is_foreground: false,
+        target_in_use: Some(false),
+        inspection_failures: Vec::new(),
     }
 }
 

@@ -1,8 +1,7 @@
 use niralis_session::{
-    LoginBackendFactory, RecoveryAdminRequest, RecoveryAdminResponse, SessionExecPlan,
-    StartedSession, UnauthenticatedLoginRequest, UnboundLoginBackend, WorkerSessionLauncher,
+    LoginBackendFactory, RecoveryAdminRequest, RecoveryAdminResponse, StartedSession,
+    UnauthenticatedLoginRequest, UnboundLoginBackend, WorkerSessionLauncher,
 };
-use std::os::unix::ffi::OsStrExt;
 
 use super::{map_session_error, LoginAttempt, LoginBackend, LoginBackendError};
 
@@ -43,32 +42,14 @@ impl PamWorkerLoginBackend {
 
 impl LoginBackend for PamWorkerLoginBackend {
     fn login(&self, attempt: LoginAttempt) -> Result<StartedSession, LoginBackendError> {
+        let launch_plan = attempt.exec_plan();
         self.launcher
             .begin_login_with_conversation(
                 UnauthenticatedLoginRequest {
                     username: attempt.username,
                     session: attempt.session,
                     attempt_id: attempt.attempt_id,
-                    launch_plan: Some(SessionExecPlan {
-                        source_path: attempt
-                            .launch_spec
-                            .source_path
-                            .as_os_str()
-                            .as_bytes()
-                            .to_vec(),
-                        executable: attempt
-                            .launch_spec
-                            .executable
-                            .as_os_str()
-                            .as_bytes()
-                            .to_vec(),
-                        argv: attempt
-                            .launch_spec
-                            .argv
-                            .iter()
-                            .map(|arg| arg.as_bytes().to_vec())
-                            .collect(),
-                    }),
+                    launch_plan: Some(launch_plan),
                     pam_service: Some(self.pam_service.clone()),
                     connection: attempt.connection,
                 },

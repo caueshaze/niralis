@@ -3,7 +3,6 @@ use niralis_session::{
     LoginBackendFactory, SessionLauncher, StartedSession, UnauthenticatedLoginRequest,
     UnboundLoginBackend,
 };
-use std::os::unix::ffi::OsStrExt;
 use std::sync::Arc;
 
 use super::{map_session_error, LoginAttempt, LoginBackend, LoginBackendError};
@@ -71,30 +70,12 @@ where
     S: SessionLauncher,
 {
     fn login(&self, attempt: LoginAttempt) -> Result<StartedSession, LoginBackendError> {
+        let launch_plan = attempt.exec_plan();
         let request = UnauthenticatedLoginRequest {
             username: attempt.username,
             session: attempt.session,
             attempt_id: attempt.attempt_id,
-            launch_plan: Some(niralis_session::SessionExecPlan {
-                source_path: attempt
-                    .launch_spec
-                    .source_path
-                    .as_os_str()
-                    .as_bytes()
-                    .to_vec(),
-                executable: attempt
-                    .launch_spec
-                    .executable
-                    .as_os_str()
-                    .as_bytes()
-                    .to_vec(),
-                argv: attempt
-                    .launch_spec
-                    .argv
-                    .iter()
-                    .map(|arg| arg.as_bytes().to_vec())
-                    .collect(),
-            }),
+            launch_plan: Some(launch_plan),
             pam_service: None,
             connection: attempt.connection,
         };

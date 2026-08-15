@@ -75,6 +75,26 @@
         fn activate(&mut self, _: Duration) -> Result<(), crate::VirtualTerminalError> {
             panic!("unused by finalizer")
         }
+        fn prepare_supervisor_handoff(
+            &mut self,
+        ) -> Result<niralis_session::VtCleanupSnapshot, crate::VirtualTerminalError> {
+            self.events.lock().unwrap().push("vt_prepared");
+            if self.fail {
+                return Err(crate::VirtualTerminalError::CleanupFailed);
+            }
+            Ok(niralis_session::VtCleanupSnapshot {
+                target_vt: 2,
+                previous_vt: 1,
+                before_close: Default::default(),
+                target_closed_at_boottime_ns: 1,
+                captured_at_boottime_ns: 1,
+                active_vt: 1,
+                state_mask: 1,
+                target_is_foreground: false,
+                target_in_use: Some(false),
+                inspection_failures: Vec::new(),
+            })
+        }
         fn release(&mut self) -> Result<(), crate::VirtualTerminalError> {
             self.events.lock().unwrap().push("vt_released");
             if self.fail {

@@ -1,6 +1,13 @@
 use super::vt_verification::{validate_tty_device, validate_vt_identity};
 use super::*;
 
+#[repr(C)]
+struct VtState {
+    active: libc::c_ushort,
+    signal: libc::c_ushort,
+    state: libc::c_ushort,
+}
+
 pub(super) fn recover_virtual_terminal_raw(
     identity: &SupervisorVtIdentity,
 ) -> Result<(), SupervisorRecoveryError> {
@@ -80,9 +87,33 @@ pub(super) fn recover_virtual_terminal_raw(
         active_vt = active_vt_number(console_fd.as_raw_fd())?,
         "supervisor confirmed VT activation before disallocation"
     );
+    let proof =
+        super::vt_preconditions::prove_vt_reusable_preconditions(console_fd.as_raw_fd(), identity)?;
+    info!(
+        target_vt = proof.target_vt,
+        previous_vt = proof.previous_vt,
+        active_vt = proof.active_vt,
+        state_mask = proof.state_mask,
+        captured_at_boottime_ns = proof.captured_at_boottime_ns,
+        "supervisor proved VT reusable preconditions"
+    );
     disallocate_virtual_terminal_with_console(console_fd.as_raw_fd(), identity.number)?;
     info!("emergency VT recovery complete");
     Ok(())
+}
+
+fn vt_state(console_fd: RawFd) -> Result<VtState, SupervisorRecoveryError> {
+    const VT_GETSTATE: libc::c_ulong = 0x5603;
+    let mut state = VtState {
+        active: 0,
+        signal: 0,
+        state: 0,
+    };
+    if unsafe { libc::ioctl(console_fd, VT_GETSTATE, &mut state) } < 0 {
+        Err(SupervisorRecoveryError::VtActivationFailed(last_errno()))
+    } else {
+        Ok(state)
+    }
 }
 
 /// Live/provider compatibility entry point. SameBoot startup uses the typed
@@ -118,12 +149,6 @@ pub(crate) fn wait_for_previous_vt_activation(
     expected: u32,
 ) -> Result<(), SupervisorRecoveryError> {
     const VT_GETSTATE: libc::c_ulong = 0x5603;
-    #[repr(C)]
-    struct VtState {
-        active: libc::c_ushort,
-        signal: libc::c_ushort,
-        state: libc::c_ushort,
-    }
     let active = || {
         let mut state = VtState {
             active: 0,
@@ -193,23 +218,7 @@ pub(crate) fn wait_for_previous_vt_activation(
 }
 
 fn active_vt_number(console_fd: RawFd) -> Result<u32, SupervisorRecoveryError> {
-    const VT_GETSTATE: libc::c_ulong = 0x5603;
-    #[repr(C)]
-    struct VtState {
-        active: libc::c_ushort,
-        signal: libc::c_ushort,
-        state: libc::c_ushort,
-    }
-    let mut state = VtState {
-        active: 0,
-        signal: 0,
-        state: 0,
-    };
-    if unsafe { libc::ioctl(console_fd, VT_GETSTATE, &mut state) } < 0 {
-        Err(SupervisorRecoveryError::VtActivationFailed(last_errno()))
-    } else {
-        Ok(u32::from(state.active))
-    }
+    vt_state(console_fd).map(|state| u32::from(state.active))
 }
 
 pub(crate) fn restore_default_selinux_context(path: &CStr) -> Result<(), SupervisorRecoveryError> {

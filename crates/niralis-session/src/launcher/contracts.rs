@@ -32,6 +32,8 @@ pub struct WorkerSessionLauncher {
     fixture_inherited_supervisor_control: bool,
     #[cfg(any(feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
     fixture_recovery_provider: Option<Arc<SupervisorFixtureRecoveryProvider>>,
+    #[cfg(any(feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
+    fixture_recovery_directory: Option<Arc<TempDir>>,
 }
 
 #[derive(Debug)]
@@ -149,6 +151,7 @@ struct SupervisedWorker {
     control_path: PathBuf,
     _control_dir: TempDir,
     terminal_vt_reported_busy: bool,
+    terminal_vt_prepared: bool,
 }
 
 struct PendingWorkerLifecycle {

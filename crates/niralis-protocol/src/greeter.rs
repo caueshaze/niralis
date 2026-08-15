@@ -44,6 +44,25 @@ impl SeatId {
     }
 }
 
+/// Opaque catalog handle carried by the greeter.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionId(String);
+
+impl SessionId {
+    pub fn new_for_wire(value: String) -> Self {
+        Self(value)
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SessionId([opaque])")
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestId(pub u64);
 
@@ -83,7 +102,7 @@ pub enum GreeterRequest {
     GetSessions,
     Login {
         username: String,
-        session: String,
+        session: SessionId,
         secret: LoginSecret,
     },
     Cancel {

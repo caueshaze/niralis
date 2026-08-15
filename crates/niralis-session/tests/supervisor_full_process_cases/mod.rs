@@ -177,3 +177,45 @@ fn recovered_seat_accepts_a_second_login() {
     kill_process(second.worker);
     assert_recovered(fixture.wait_recovery(), 2);
 }
+
+#[test]
+fn clean_logout_reaps_worker_before_one_supervisor_vt_finalization_and_reuses_seat() {
+    let fixture = Fixture::clean_logout();
+    for expected in 1..=2 {
+        let session = fixture.launch_session().expect("fixture session starts");
+        let processes = fixture.receive_processes();
+        let _cleanup = ProcessCleanup::new(&processes);
+        fixture.register_payload(&processes);
+        fixture
+            .launcher
+            .terminate_session(session)
+            .expect("request cooperative fixture logout");
+        let snapshot = fixture.wait_recovery();
+        assert_eq!(snapshot.vt_recoveries, expected);
+        assert_eq!(snapshot.proofs, expected);
+        assert_eq!(snapshot.unrefs, expected);
+        assert_eq!(snapshot.emergency_kills, 0);
+    }
+}
+
+#[test]
+fn ebusy_after_prepared_handoff_runs_once_and_never_publishes_free() {
+    let fixture = Fixture::clean_logout_with_vt_ebusy();
+    let session = fixture.launch_session().expect("fixture session starts");
+    let processes = fixture.receive_processes();
+    let _cleanup = ProcessCleanup::new(&processes);
+    fixture.register_payload(&processes);
+    fixture
+        .launcher
+        .terminate_session(session)
+        .expect("request cooperative fixture logout");
+    let snapshot = fixture.wait_recovery();
+    assert_eq!(snapshot.vt_recoveries, 1);
+    assert_eq!(snapshot.emergency_kills, 0);
+    assert_eq!(fixture.launch(), Err(SessionError::SessionSeatUnavailable));
+    assert_eq!(
+        fixture.launch(),
+        Err(SessionError::SessionSeatUnavailable),
+        "quarantine must not retry the final VT effect"
+    );
+}

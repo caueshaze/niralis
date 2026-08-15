@@ -44,7 +44,7 @@ impl FullWorker {
             .supervisor
             .is_some()
             .then(|| self.acknowledge_terminal_vt_intent());
-        self.expect_after_supervisor_disconnect("VtReleased");
+        self.expect_after_supervisor_disconnect("VtPrepared");
         if let Some(attempt_id) = terminal_attempt {
             self.acknowledge_terminal_vt_result(attempt_id);
         }
@@ -75,7 +75,7 @@ impl FullWorker {
             .supervisor
             .is_some()
             .then(|| self.acknowledge_terminal_vt_intent());
-        self.expect("VtReleased");
+        self.expect("VtPrepared");
         if let Some(attempt_id) = terminal_attempt {
             self.acknowledge_terminal_vt_result(attempt_id);
         }
@@ -115,6 +115,7 @@ impl FullWorker {
         self.assert_event_absent("UnitUnrefAttempted");
         self.assert_event_absent("PamClose");
         self.assert_event_absent("VtReleased");
+        self.assert_event_absent("VtPrepared");
         self.assert_event_absent("WorkerReturning");
     }
 }

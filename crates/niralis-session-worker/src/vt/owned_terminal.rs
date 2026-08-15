@@ -96,6 +96,40 @@ impl VirtualTerminalLease for OwnedVirtualTerminal {
         }
     }
 
+    fn prepare_supervisor_handoff(
+        &mut self,
+    ) -> Result<niralis_session::VtCleanupSnapshot, VirtualTerminalError> {
+        let control_fd = self.control.as_raw_fd();
+        let (before_close, inspection_failures) = match &self.terminal {
+            OwnedTerminalHandleState::Held(terminal) => capture_target_state(terminal.as_raw_fd()),
+            _ => return Err(VirtualTerminalError::OperationFailed),
+        };
+        if matches!(self.terminal, OwnedTerminalHandleState::Held(_)) {
+            let mut operations = KernelVtReleaseOperations::new(control_fd, &mut self.terminal);
+            prepare_allocated_terminal(
+                &mut operations,
+                self.vtnr.number(),
+                self.previous_vtnr.number(),
+                VT_RELEASE_WAIT,
+            )?;
+        }
+        let target_closed_at_boottime_ns = boottime_ns();
+        let state = read_vt_state(control_fd).map_err(|errno| {
+            VirtualTerminalError::CleanupOperationFailed {
+                stage: "snapshot_after_close",
+                errno,
+            }
+        })?;
+        Ok(vt_cleanup_snapshot(
+            self.vtnr.number(),
+            self.previous_vtnr.number(),
+            before_close,
+            target_closed_at_boottime_ns,
+            inspection_failures,
+            state,
+        ))
+    }
+
     fn release(&mut self) -> Result<(), VirtualTerminalError> {
         if matches!(self.terminal, OwnedTerminalHandleState::Released) {
             return Ok(());

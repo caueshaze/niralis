@@ -162,28 +162,36 @@ fn finalize_session_after_empty_proof_with_vt_report(
         }
         Err(error) => return Err(error),
     };
-    info!("releasing session VT after durable supervisor intent");
-    match terminal.release() {
-        Ok(()) => {
-            if let Err(error) = complete_terminal_vt_cleanup(stream, worker_id, registration_nonce, attempt_id, niralis_session::TerminalVtCleanupResult::Released) {
-                if supervisor_channel_is_closed() {
-                    warn!(?error, "terminal report result lost to a disconnected supervisor");
-                    return finalize_terminal_after_supervisor_disconnect_completed_vt(&proof, forced);
-                }
-                return Err(error);
-            }
-            let delivery = TerminalReportDelivery::Delivered;
-            debug!(?delivery, "terminal VT cleanup result delivered to supervisor");
+    info!("preparing session VT for supervisor finalization after durable intent");
+    let snapshot = terminal.prepare_supervisor_handoff().map_err(|error| {
+        warn!(?error, "session VT preparation failed after durable intent");
+        SessionError::AuthenticatedSessionFailed
+    })?;
+    info!(
+        target_vt = snapshot.target_vt,
+        previous_vt = snapshot.previous_vt,
+        active_vt = snapshot.active_vt,
+        state_mask = snapshot.state_mask,
+        target_in_use = ?snapshot.target_in_use,
+        captured_at_boottime_ns = snapshot.captured_at_boottime_ns,
+        "worker closed target VT handle and captured handoff snapshot"
+    );
+    if let Err(error) = complete_terminal_vt_cleanup(
+        stream,
+        worker_id,
+        registration_nonce,
+        attempt_id,
+        niralis_session::TerminalVtCleanupResult::Prepared { snapshot },
+    ) {
+        if supervisor_channel_is_closed() {
+            warn!(?error, "terminal prepared result lost to a disconnected supervisor");
+            return finalize_terminal_after_supervisor_disconnect_completed_vt(&proof, forced);
         }
-        Err(crate::vt::VirtualTerminalError::CleanupOperationFailed { stage: "disallocate", errno }) if errno == libc::EBUSY => {
-            warn!(errno, "session VT disallocation is busy; supervisor quarantine is durable");
-            complete_terminal_vt_cleanup(stream, worker_id, registration_nonce, attempt_id, niralis_session::TerminalVtCleanupResult::VtDisallocateBusy)?;
-            emit_fixture_event("WorkerVtBusyAcknowledged");
-            return Ok(());
-        }
-        Err(error) => { warn!(?error, "session VT release failed after durable intent"); return Err(SessionError::AuthenticatedSessionFailed); }
+        return Err(error);
     }
-    if forced { info!("forced session finalization complete"); } else { info!("cooperative session finalization complete"); }
+    let delivery = TerminalReportDelivery::Delivered;
+    debug!(?delivery, "terminal VT prepared result delivered to supervisor");
+    if forced { info!("forced session finalization prepared for supervisor"); } else { info!("cooperative session finalization prepared for supervisor"); }
     emit_fixture_event("WorkerReturning");
     terminal_local_finalization_result(&proof, forced)
 }
@@ -193,9 +201,9 @@ fn finalize_terminal_after_supervisor_disconnect(
     proof: &crate::termination::BoundaryEmptyProof,
     forced: bool,
 ) -> Result<(), SessionError> {
-    info!("terminal session cleanup completed after supervisor disconnect");
-    terminal.release().map_err(|error| {
-        warn!(?error, "session VT release failed after supervisor disconnect");
+    info!("preparing terminal session cleanup after supervisor disconnect");
+    terminal.prepare_supervisor_handoff().map_err(|error| {
+        warn!(?error, "session VT preparation failed after supervisor disconnect");
         SessionError::AuthenticatedSessionFailed
     })?;
     let delivery = TerminalReportDelivery::UnavailableAfterSupervisorDisconnect;

@@ -124,6 +124,10 @@ gen_require(`
     type unconfined_t;
 ')
 corecmd_bin_spec_domtrans(niralis_t, unconfined_t)
+# niri-session is a distribution-provided shell launcher. The session child
+# has already selected the PAM user context with setexeccon(); this grants only
+# interpreter execution required to process that launcher.
+corecmd_exec_shell(niralis_t)
 # pam_selinux selected unconfined_u:unconfined_r:unconfined_t for this local
 # account.  The child supplies that complete context with setexeccon() before
 # execve(), so RBAC checks the final process type, rather than Niri's bin_t

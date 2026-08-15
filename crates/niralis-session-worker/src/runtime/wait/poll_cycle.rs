@@ -54,6 +54,29 @@
                 info!(?exit, "authoritative session leader exited");
                 coordinator.record_leader_exit(exit.clone());
                 leader_reaped = true;
+                // A short-lived scope can be terminal and have its cgroup
+                // removed before we would otherwise create cgroup.events.
+                // The invocation is still ref-held: validate that terminal
+                // state now, then let the empty proof accept the absent
+                // cgroup rather than classifying the late observer open as a
+                // transport failure.
+                match authoritative_scope.boundary_appears_terminal() {
+                    Ok(true) => {
+                        coordinator.record_cause(TerminationCause::LeaderExited(exit));
+                        emit_fixture_event("BoundaryCandidate");
+                        return Ok(SessionWaitResult::Graceful(
+                            coordinator.boundary_candidate(
+                                BoundaryTerminalObservation::LeaderExitRevalidated,
+                            ),
+                        ));
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        return Ok(SessionWaitResult::Graceful(
+                            coordinator.scope_error(error),
+                        ));
+                    }
+                }
                 trigger = Some(TerminationCause::LeaderExited(exit));
             }
         }

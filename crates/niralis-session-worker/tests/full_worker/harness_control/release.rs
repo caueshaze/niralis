@@ -140,7 +140,19 @@ impl FullWorker {
         assert_eq!(worker_id, "fixture-worker");
         assert_eq!(expected_worker_pid, self.child.id());
         assert_eq!(attempt_id, expected_attempt_id);
-        assert_eq!(result, niralis_session::TerminalVtCleanupResult::Released);
+        assert!(matches!(
+            result,
+            niralis_session::TerminalVtCleanupResult::Prepared {
+                snapshot: niralis_session::VtCleanupSnapshot {
+                    target_vt: 1,
+                    previous_vt: 2,
+                    active_vt: 2,
+                    target_is_foreground: false,
+                    target_in_use: Some(false),
+                    ..
+                }
+            }
+        ));
         niralis_session::write_control_request(
             &mut stream,
             WorkerControlRequest::TerminalVtCleanupResultAcknowledged {

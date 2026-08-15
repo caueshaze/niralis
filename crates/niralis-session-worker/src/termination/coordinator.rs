@@ -27,6 +27,11 @@ impl GracefulTerminationCoordinator {
             self.leader_exit = Some(exit);
         }
     }
+    pub fn record_cause(&mut self, cause: TerminationCause) {
+        if self.cause.is_none() {
+            self.cause = Some(cause);
+        }
+    }
     pub fn begin(
         &mut self,
         cause: TerminationCause,
@@ -39,7 +44,7 @@ impl GracefulTerminationCoordinator {
         if self.requested {
             return Ok(None);
         }
-        self.cause = Some(cause);
+        self.record_cause(cause);
         let observer = scope
             .create_boundary_observer()
             .map_err(|error| self.scope_error(error))?;
@@ -112,4 +117,3 @@ impl GracefulTerminationCoordinator {
         self.timer.consume()
     }
 }
-

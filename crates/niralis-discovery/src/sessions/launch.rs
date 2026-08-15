@@ -163,8 +163,12 @@ pub(super) fn resolve_executable(
 }
 
 fn is_executable(path: &Path) -> bool {
-    fs::metadata(path)
-        .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    fs::symlink_metadata(path)
+        .map(|metadata| {
+            metadata.is_file()
+                && !metadata.file_type().is_symlink()
+                && metadata.permissions().mode() & 0o111 != 0
+        })
         .unwrap_or(false)
 }
 

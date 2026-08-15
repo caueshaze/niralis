@@ -11,21 +11,58 @@ impl SupervisorLoopState {
             self.quarantined.push(worker.record);
             return;
         }
-        if status.success()
-            && finalize_clean_worker_exit(
+        if worker.terminal_vt_prepared && status.success() {
+            let identity = record_vt_identity(&worker.record);
+            let resources_gone = finalize_clean_worker_exit(
                 &mut worker.record,
                 status,
                 self.recovery_provider.as_ref(),
-            )
-            .is_ok()
-            && self
-                .resolve_clean_worker_record(&worker.record.lifecycle_id)
-                .is_ok()
-        {
-            debug!(?status, username = %worker.session.username, session_pid = worker.session_pid, "session worker exited and was reaped after verified clean finalization");
-            let _ = self
-                .admission
-                .release_running_after_a3_finalization(worker.admission);
+            );
+            let result = resources_gone.and_then(|proof| {
+                debug!(
+                    worker_pid = proof.worker_pid,
+                    unit = %proof.boundary.unit_name,
+                    invocation_id = %proof.boundary.invocation_id,
+                    logind_session_id = %proof.logind_session_id,
+                    logind_object_path = %proof.logind_object_path,
+                    "session resources gone proof established before VT finalization"
+                );
+                if !proof.worker_reaped || proof.worker_pid != worker.record.worker_pid {
+                    return Err(SupervisorRecoveryError::InvalidRecord);
+                }
+                identity
+                    .ok_or(SupervisorRecoveryError::InvalidRecord)
+                    .and_then(|identity| {
+                        self.finalize_prepared_terminal_vt(
+                            &worker.record.lifecycle_id,
+                            &identity,
+                            worker.record.worker_pid,
+                            worker.record.launcher_pid,
+                        )
+                    })
+            });
+            if result.is_ok()
+                && self
+                    .resolve_clean_worker_record(&worker.record.lifecycle_id)
+                    .is_ok()
+            {
+                info!(worker_id = %worker.worker_id, "supervisor finalized prepared VT after exact worker reap");
+                let _ = self
+                    .admission
+                    .release_running_after_a3_finalization(worker.admission);
+                return;
+            }
+            let reason = result.err().unwrap_or(SupervisorRecoveryError::InvalidRecord);
+            warn!(worker_id = %worker.worker_id, ?reason, "prepared VT finalization failed; preserving quarantine");
+            worker
+                .record
+                .quarantine(EmergencyRecoveryStage::VtRecovery, reason.clone());
+            let _ = self.admission.enter_quarantine_from_running(
+                worker.admission,
+                EmergencyRecoveryStage::VtRecovery,
+                reason,
+            );
+            self.quarantined.push(worker.record);
             return;
         }
         warn!(worker_pid = worker.record.worker_pid, status = %exit_status_label(status), phase = worker.record.phase_name(), session = %worker.record.session_name, username = %worker.record.requested_username, "session worker exited unexpectedly");

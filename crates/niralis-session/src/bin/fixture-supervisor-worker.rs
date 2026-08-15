@@ -4,9 +4,10 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{Child, Command, Stdio};
 
 use niralis_session::{
-    read_control_request, read_envelope, write_envelope, LogindSessionId, PayloadScopeIdentity,
-    StartedSession, WorkerControlRequest, WorkerEnvelope, WorkerPamSessionRequest, WorkerRequest,
-    WorkerResponse, WORKER_CONTROL_PROTOCOL_VERSION,
+    read_control_request, read_envelope, write_control_request, write_envelope, LogindSessionId,
+    PayloadScopeIdentity, StartedSession, TerminalVtCleanupResult, VtCleanupSnapshot,
+    WorkerControlRequest, WorkerEnvelope, WorkerPamSessionRequest, WorkerRequest, WorkerResponse,
+    WORKER_CONTROL_PROTOCOL_VERSION,
 };
 
 fn main() {
@@ -69,7 +70,7 @@ fn run() -> Result<(), ()> {
             expected_worker_pid: std::process::id(),
             session_pid: leader.id(),
             registration_nonce: identity.invocation_id.clone(),
-            scope_identity: identity,
+            scope_identity: identity.clone(),
         },
     )
     .map_err(|_| fail("prepared"))?;
@@ -135,9 +136,89 @@ fn run() -> Result<(), ()> {
         {
             terminate(&mut leader);
             terminate(&mut remaining_member);
+            prepare_terminal_handoff(&mut supervisor, &worker_id, &identity)?;
             return Ok(());
         }
     }
+}
+
+fn prepare_terminal_handoff(
+    supervisor: &mut UnixStream,
+    worker_id: &str,
+    identity: &PayloadScopeIdentity,
+) -> Result<(), ()> {
+    write_control_request(
+        supervisor,
+        WorkerControlRequest::TerminalVtCleanupIntent {
+            worker_id: worker_id.to_owned(),
+            expected_worker_pid: std::process::id(),
+            registration_nonce: identity.invocation_id.clone(),
+            scope_identity: identity.clone(),
+        },
+    )
+    .map_err(|_| fail("vt-intent-write"))?;
+    let acknowledged = read_control_request(supervisor).map_err(|_| fail("vt-intent-ack"))?;
+    let attempt_id = match acknowledged.message {
+        WorkerControlRequest::TerminalVtCleanupIntentAcknowledged {
+            worker_id: acknowledged_worker,
+            expected_worker_pid,
+            registration_nonce,
+            attempt_id,
+        } if acknowledged.version == WORKER_CONTROL_PROTOCOL_VERSION
+            && acknowledged_worker == worker_id
+            && expected_worker_pid == std::process::id()
+            && registration_nonce == identity.invocation_id =>
+        {
+            attempt_id
+        }
+        _ => {
+            fail("vt-intent-invalid");
+            return Err(());
+        }
+    };
+    write_control_request(
+        supervisor,
+        WorkerControlRequest::TerminalVtCleanupResult {
+            worker_id: worker_id.to_owned(),
+            expected_worker_pid: std::process::id(),
+            registration_nonce: identity.invocation_id.clone(),
+            attempt_id,
+            result: TerminalVtCleanupResult::Prepared {
+                snapshot: VtCleanupSnapshot {
+                    target_vt: 2,
+                    previous_vt: 1,
+                    before_close: Default::default(),
+                    target_closed_at_boottime_ns: 1,
+                    captured_at_boottime_ns: 1,
+                    active_vt: 1,
+                    state_mask: 1,
+                    target_is_foreground: false,
+                    target_in_use: Some(false),
+                    inspection_failures: Vec::new(),
+                },
+            },
+        },
+    )
+    .map_err(|_| fail("vt-result-write"))?;
+    let acknowledged = read_control_request(supervisor).map_err(|_| fail("vt-result-ack"))?;
+    if acknowledged.version != WORKER_CONTROL_PROTOCOL_VERSION
+        || !matches!(
+            acknowledged.message,
+            WorkerControlRequest::TerminalVtCleanupResultAcknowledged {
+                worker_id: ref acknowledged_worker,
+                expected_worker_pid,
+                registration_nonce: ref acknowledged_nonce,
+                attempt_id: acknowledged_attempt,
+            } if acknowledged_worker == worker_id
+                && expected_worker_pid == std::process::id()
+                && acknowledged_nonce == &identity.invocation_id
+                && acknowledged_attempt == attempt_id
+        )
+    {
+        fail("vt-result-invalid");
+        return Err(());
+    }
+    Ok(())
 }
 
 fn fail(stage: &str) {

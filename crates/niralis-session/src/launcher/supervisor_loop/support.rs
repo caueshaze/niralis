@@ -43,6 +43,15 @@ pub(crate) fn record_runtime_id(
     }
 }
 
+pub(crate) fn record_vt_identity(
+    record: &SupervisorSessionRecoveryRecord,
+) -> Option<SupervisorVtIdentity> {
+    match &record.state {
+        SupervisorRecoveryState::Started { payload, .. } => Some(payload.vt.clone()),
+        _ => None,
+    }
+}
+
 pub(crate) fn finalize_expected_prestarted_exit(
     record: &mut SupervisorSessionRecoveryRecord,
     status: ExitStatus,
@@ -62,18 +71,25 @@ pub(crate) fn finalize_clean_worker_exit(
     record: &mut SupervisorSessionRecoveryRecord,
     status: ExitStatus,
     provider: &dyn SupervisorRecoveryProvider,
-) -> Result<(), SupervisorRecoveryError> {
+) -> Result<SessionResourcesGoneProof, SupervisorRecoveryError> {
     if !status.success() {
         return Err(SupervisorRecoveryError::InvalidRecord);
     }
     let SupervisorRecoveryState::Started { payload, .. } = &mut record.state else {
         return Err(SupervisorRecoveryError::InvalidRecord);
     };
-    let _proof = payload.boundary.verify_empty(status)?;
+    let boundary = payload.boundary.verify_empty(status)?;
     if !provider.confirm_logind_absent(&payload.logind)? {
         return Err(SupervisorRecoveryError::LogindIdentityChanged);
     }
-    payload.boundary.release_live()
+    payload.boundary.release_live()?;
+    Ok(SessionResourcesGoneProof {
+        worker_pid: record.worker_pid,
+        worker_reaped: true,
+        boundary,
+        logind_session_id: payload.logind.id.as_str().to_owned(),
+        logind_object_path: payload.logind.object_path.clone(),
+    })
 }
 
 pub(crate) fn reap_pending_worker(child: &Arc<Mutex<Child>>) -> Result<ExitStatus, SessionError> {

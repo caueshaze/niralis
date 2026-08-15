@@ -73,6 +73,19 @@ async fn request_graceful_termination_invocation(
         .map_err(|error| {
             map_invocation_error(InvocationOperation::ReadPropertiesAfterRef, error)
         })?;
+    // The leader may exit between the pidfd observation and this request. A
+    // Ref-held terminal scope still proves the same invocation, but systemd
+    // may already have cleared Scope.ControlGroup. Do not signal an inactive
+    // unit or misclassify this verified terminal transition as replacement;
+    // the observer/proof path will establish an empty boundary.
+    if terminal_unit_state(&properties.active_state, &properties.sub_state) {
+        return validate_terminal_transition_properties(
+            identity,
+            pinned_unit,
+            control_group,
+            &properties,
+        );
+    }
     validate_pinned_properties(identity, pinned_unit, control_group, &properties)?;
     if properties.active_state != "active" || properties.sub_state != "running" {
         return Err(PayloadScopeError::InvalidIdentity);
@@ -106,4 +119,3 @@ async fn request_graceful_termination_invocation(
 }
 
 const MAX_CGROUP_STATE_BYTES: u64 = 4096;
-

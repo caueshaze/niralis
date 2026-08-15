@@ -37,6 +37,8 @@ impl WorkerSessionLauncher {
                 feature = "supervisor-test-fixtures"
             ))]
             fixture_recovery_provider: None,
+            #[cfg(any(feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
+            fixture_recovery_directory: None,
         })
     }
 
@@ -83,6 +85,8 @@ impl WorkerSessionLauncher {
                 feature = "supervisor-test-fixtures"
             ))]
             fixture_recovery_provider: None,
+            #[cfg(any(feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
+            fixture_recovery_directory: None,
         })
     }
 
@@ -117,11 +121,22 @@ impl WorkerSessionLauncher {
         let mut provider = SupervisorFixtureRecoveryProvider::successful();
         provider.mode = mode;
         provider.logind_already_gone = logind_already_gone;
+        if matches!(mode, SupervisorFixtureBoundaryMode::EbusyQuarantine) {
+            provider.vt_result = Err(SupervisorRecoveryError::VtDisallocateBusy);
+        }
         let provider = Arc::new(provider);
-        self.supervisor = Arc::new(WorkerSupervisor::new_with_recovery_provider(
+        let directory = tempfile::tempdir().expect("supervisor fixture recovery directory");
+        let ledger = PersistentRecoveryLedger::open(
+            directory.path().join("records"),
+            directory.path().join("lock"),
+        )
+        .expect("supervisor fixture recovery ledger");
+        self.supervisor = Arc::new(WorkerSupervisor::new_with_persistent_ledger(
             provider.clone(),
+            ledger,
         ));
         self.fixture_recovery_provider = Some(provider);
+        self.fixture_recovery_directory = Some(Arc::new(directory));
     }
 
     #[cfg(any(

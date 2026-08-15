@@ -85,6 +85,12 @@ enum CliError {
     RecoveryRequiresRoot,
     #[error("recovery administration protocol error: {0}")]
     RecoveryProtocol(String),
+    #[error("login session unavailable: {0}")]
+    LoginSessionUnavailable(String),
+    #[error("login failed: {0}")]
+    LoginFailed(String),
+    #[error("daemon rejected login: {0}")]
+    LoginError(String),
 }
 
 fn main() {
@@ -149,7 +155,7 @@ fn run() -> Result<(), CliError> {
     };
 
     let response = send_request(&cli.socket, &request)?;
-    print_response(&response);
+    print_response(&response)?;
 
     Ok(())
 }

@@ -64,6 +64,7 @@ fn transition_record() -> PersistentRecoveryRecord {
         pam_status: "opened_by_worker".to_owned(),
         operation_ledger: DurableOperationLedger::default(),
         quarantine_reason: None,
+        vt_cleanup_snapshot: None,
         vt_busy_provenance: None,
         vt_recovery_attempts: Vec::new(),
     }

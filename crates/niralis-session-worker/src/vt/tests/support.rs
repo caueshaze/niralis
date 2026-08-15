@@ -74,9 +74,24 @@
         fn activate(&mut self, _wait: Duration) -> Result<(), VirtualTerminalError> {
             Ok(())
         }
+        fn prepare_supervisor_handoff(
+            &mut self,
+        ) -> Result<niralis_session::VtCleanupSnapshot, VirtualTerminalError> {
+            Ok(niralis_session::VtCleanupSnapshot {
+                target_vt: self.vtnr.number(),
+                previous_vt: 1,
+                before_close: Default::default(),
+                target_closed_at_boottime_ns: 1,
+                captured_at_boottime_ns: 1,
+                active_vt: 1,
+                state_mask: 1,
+                target_is_foreground: false,
+                target_in_use: Some(false),
+                inspection_failures: Vec::new(),
+            })
+        }
         fn release(&mut self) -> Result<(), VirtualTerminalError> {
             self.releases.fetch_add(1, Ordering::SeqCst);
             self.release_result.clone()
         }
     }
-

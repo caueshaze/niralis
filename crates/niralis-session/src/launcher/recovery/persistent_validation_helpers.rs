@@ -29,5 +29,7 @@ pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn allow_non_root_test_storage() -> bool {
-    cfg!(test) || cfg!(feature = "supervisor-test-fixtures")
+    cfg!(test)
+        || cfg!(feature = "integration-test-control")
+        || cfg!(feature = "supervisor-test-fixtures")
 }

@@ -194,7 +194,10 @@ impl SupervisorRecoveryProvider for SupervisorFixtureRecoveryProvider {
         _session_name: &str,
         _previous_vt: &PreviousVtIdentity,
     ) -> Result<SupervisorPrePayloadRecoveryResult, SupervisorRecoveryError> {
-        Err(SupervisorRecoveryError::InvalidRecord)
+        Ok(SupervisorPrePayloadRecoveryResult {
+            logind_result: SupervisorLogindCleanupResult::AlreadyGone,
+            logind_session_observed: false,
+        })
     }
 
     fn cleanup_logind(

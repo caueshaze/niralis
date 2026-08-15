@@ -346,6 +346,33 @@ fn terminal_vt_cleanup_messages_bind_identity_nonce_and_attempt() {
         scope_identity: identity,
     };
     assert!(serde_json::to_vec(&intent).unwrap().len() < crate::MAX_WORKER_CONTROL_MESSAGE_BYTES);
+
+    let prepared = crate::WorkerControlRequest::TerminalVtCleanupResult {
+        worker_id: "worker-terminal-1".into(),
+        expected_worker_pid: 123,
+        registration_nonce: "registration-nonce".into(),
+        attempt_id: 9,
+        result: crate::TerminalVtCleanupResult::Prepared {
+            snapshot: crate::VtCleanupSnapshot {
+                target_vt: 2,
+                previous_vt: 1,
+                before_close: Default::default(),
+                target_closed_at_boottime_ns: 98,
+                captured_at_boottime_ns: 99,
+                active_vt: 1,
+                state_mask: 1,
+                target_is_foreground: false,
+                target_in_use: Some(false),
+                inspection_failures: Vec::new(),
+            },
+        },
+    };
+    let encoded = serde_json::to_vec(&prepared).unwrap();
+    assert!(encoded.len() < crate::MAX_WORKER_CONTROL_MESSAGE_BYTES);
+    assert_eq!(
+        serde_json::from_slice::<crate::WorkerControlRequest>(&encoded).unwrap(),
+        prepared
+    );
 }
 
 #[test]

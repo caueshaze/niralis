@@ -141,6 +141,7 @@ impl SupervisorLoopState {
             control_path,
             _control_dir: control_dir,
             terminal_vt_reported_busy: false,
+            terminal_vt_prepared: false,
         });
         let reader = self
             .children

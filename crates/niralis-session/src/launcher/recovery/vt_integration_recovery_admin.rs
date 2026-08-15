@@ -89,6 +89,7 @@ fn quarantined_admin_record(
             ..Default::default()
         },
         quarantine_reason: Some("vt_disallocate_busy".to_owned()),
+        vt_cleanup_snapshot: None,
         vt_busy_provenance: Some(provenance),
         vt_recovery_attempts: Vec::new(),
     }

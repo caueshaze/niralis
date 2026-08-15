@@ -60,6 +60,7 @@ fn record() -> PersistentRecoveryRecord {
             ..Default::default()
         },
         quarantine_reason: Some("vt_disallocate_busy".into()),
+        vt_cleanup_snapshot: None,
         vt_busy_provenance: Some(provenance()),
         vt_recovery_attempts: Vec::new(),
     }

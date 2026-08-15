@@ -4,7 +4,9 @@ pub mod users;
 
 pub use error::DiscoveryError;
 pub use sessions::{
-    DesktopSessionDirectory, ResolvedSessionLaunchSpec, SessionDirectory, SessionDiscoveryConfig,
-    SessionSourceTrustPolicy,
+    DesktopSessionDirectory, ExecutableIdentity, FileIdentity, PreparedSessionLaunch,
+    ResolvedSessionLaunchSpec, SessionCatalog, SessionCatalogGeneration, SessionDirectory,
+    SessionDiscoveryConfig, SessionId, SessionSourceTrustPolicy, ValidatedSessionEntry,
+    ValidatedSessionSelection,
 };
 pub use users::{NssUserDirectory, UserDirectory, UserDiscoveryConfig};

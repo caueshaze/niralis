@@ -2,8 +2,8 @@ use std::path::PathBuf;
 
 use clap::Parser;
 use niralis_discovery::{
-    DesktopSessionDirectory, NssUserDirectory, SessionDirectory, SessionDiscoveryConfig,
-    SessionSourceTrustPolicy, UserDirectory, UserDiscoveryConfig,
+    NssUserDirectory, SessionDirectory, SessionDiscoveryConfig, SessionSourceTrustPolicy,
+    UserDirectory, UserDiscoveryConfig,
 };
 use niralisd::config::{AuthBackend, Config, DEFAULT_CONFIG_PATH};
 use niralisd::handler::DaemonHandler;
@@ -36,7 +36,7 @@ fn run() -> MainResult<()> {
 
     let login_backend = build_login_backend(&config)?;
     let user_directory = build_user_directory(&config);
-    let session_directory = build_session_directory(&config);
+    let session_directory = build_session_directory(&config)?;
     let handler = DaemonHandler::new(
         config.clone(),
         login_backend,
@@ -56,8 +56,8 @@ fn build_user_directory(config: &Config) -> Box<dyn UserDirectory> {
     }))
 }
 
-fn build_session_directory(config: &Config) -> Box<dyn SessionDirectory> {
-    Box::new(DesktopSessionDirectory::new(SessionDiscoveryConfig {
+fn build_session_directory(config: &Config) -> MainResult<Box<dyn SessionDirectory>> {
+    let directory = niralis_discovery::DesktopSessionDirectory::new(SessionDiscoveryConfig {
         wayland_dirs: config.sessions.wayland_dirs.clone(),
         include_x11: config.sessions.include_x11,
         x11_dirs: config.sessions.x11_dirs.clone(),
@@ -67,7 +67,8 @@ fn build_session_directory(config: &Config) -> Box<dyn SessionDirectory> {
         } else {
             SessionSourceTrustPolicy::Permissive
         },
-    }))
+    });
+    Ok(Box::new(directory.load_catalog()?))
 }
 
 fn init_logging(log_level: &str) -> MainResult<()> {

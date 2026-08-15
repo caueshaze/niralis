@@ -107,6 +107,47 @@
     }
 
     #[test]
+    fn terminal_scope_at_leader_exit_does_not_open_a_late_observer() {
+        let _lock = lock_signal_tests();
+        let signals = crate::termination::WorkerSignalFd::install().unwrap();
+        set_worker_signal_fd(signals.as_raw_fd());
+        let runner = EventRunner {
+            pidfd: event_fd(),
+            status: Mutex::new(Some(std::process::ExitStatus::from_raw(0))),
+        };
+        let scope = EventScope::new(runner.pidfd.as_raw_fd(), false, None);
+        scope.terminal.store(true, AtomicOrdering::SeqCst);
+        write_event(runner.pidfd.as_raw_fd());
+        let result = wait_for_session_with_grace(
+            SessionWaitContext {
+                listener: None,
+                child_runner: &runner,
+                worker_id: "worker".into(),
+                session_pid: 1,
+                session_pgid: 1,
+                authoritative_scope: &scope,
+                expected_control_uid: unsafe { libc::getuid() },
+            },
+            Duration::from_millis(100),
+        )
+        .unwrap();
+        assert!(matches!(
+            result,
+            SessionWaitResult::Graceful(
+                crate::termination::GracefulTerminationOutcome::BoundaryTerminalCandidate {
+                    cause: crate::termination::TerminationCause::LeaderExited(
+                        crate::termination::LeaderExit::ExitedZero
+                    ),
+                    observation: crate::termination::BoundaryTerminalObservation::LeaderExitRevalidated,
+                    ..
+                }
+            )
+        ));
+        assert_eq!(scope.requests.load(AtomicOrdering::SeqCst), 0);
+        set_worker_signal_fd(-1);
+    }
+
+    #[test]
     fn replacement_during_observation_is_recovery_required() {
         let _lock = lock_signal_tests();
         let signals = crate::termination::WorkerSignalFd::install().unwrap();

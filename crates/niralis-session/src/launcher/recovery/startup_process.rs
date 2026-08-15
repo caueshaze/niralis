@@ -4,7 +4,10 @@ use std::os::unix::fs::MetadataExt;
 
 #[derive(Debug)]
 pub(crate) enum PersistedProcessIdentity {
-    OriginalStillAlive { pidfd: OwnedFd },
+    OriginalStillAlive {
+        #[allow(dead_code)]
+        pidfd: OwnedFd,
+    },
     OriginalGone,
     PidReused,
     Indeterminate,

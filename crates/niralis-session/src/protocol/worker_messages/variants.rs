@@ -102,11 +102,63 @@ pub enum WorkerControlRequest {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TerminalVtCleanupResult {
     Released,
     VtDisallocateBusy,
+    Prepared { snapshot: VtCleanupSnapshot },
+}
+
+/// Read-only kernel VT state captured after the worker restored the previous
+/// VT and closed its target-terminal descriptor.  The snapshot deliberately
+/// uses only the already-open `/dev/tty0` control descriptor: reopening the
+/// target tty here would perturb the refcount being diagnosed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VtCleanupSnapshot {
+    pub target_vt: u32,
+    pub previous_vt: u32,
+    pub before_close: VtTargetStateSnapshot,
+    pub target_closed_at_boottime_ns: u64,
+    pub captured_at_boottime_ns: u64,
+    pub active_vt: u32,
+    pub state_mask: u16,
+    pub target_is_foreground: bool,
+    pub target_in_use: Option<bool>,
+    pub inspection_failures: Vec<VtCleanupInspectionFailure>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VtTargetStateSnapshot {
+    pub captured_at_boottime_ns: u64,
+    pub vt_mode: Option<VtModeSnapshot>,
+    pub kd_mode: Option<i32>,
+    pub session_id: Option<i32>,
+    pub foreground_pgid: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VtModeSnapshot {
+    pub mode: i8,
+    pub waitv: i8,
+    pub relsig: i16,
+    pub acqsig: i16,
+    pub frsig: i16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VtCleanupInspectionFailure {
+    pub stage: VtCleanupInspectionStage,
+    pub errno: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VtCleanupInspectionStage {
+    VtGetMode,
+    KdGetMode,
+    SessionId,
+    ForegroundPgid,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

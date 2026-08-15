@@ -1,5 +1,8 @@
 #[test]
 fn test_control_smoke_graceful_terminates_owned_runtime() {
+    if !require_af_unix_test_environment() {
+        return;
+    }
     let launcher = controlled_launcher(env!("CARGO_BIN_EXE_fixture-control-graceful"));
     let (started, runtime_id) = launcher
         .start_pam_session_for_test(
@@ -18,6 +21,9 @@ fn test_control_smoke_graceful_terminates_owned_runtime() {
 
 #[test]
 fn test_control_smoke_stubborn_escalates_after_grace_period() {
+    if !require_af_unix_test_environment() {
+        return;
+    }
     let launcher = controlled_launcher(env!("CARGO_BIN_EXE_fixture-control-stubborn"));
     let (_, runtime_id) = launcher
         .start_pam_session_for_test(

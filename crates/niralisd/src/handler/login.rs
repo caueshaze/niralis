@@ -38,6 +38,19 @@ where
         info!(username = %username, "requested session is unavailable");
         return session_unavailable();
     };
+    let prepared_launch = match handler.session_directory.prepare_launch(&session) {
+        Ok(plan) => plan,
+        Err(error) => {
+            debug!(session_id = %session, error = %error, resolution_stage = "prepared_launch", "session launch preparation unavailable");
+            return session_unavailable();
+        }
+    };
+    if let (Some(binding), Some(prepared_launch)) = (connection.as_ref(), prepared_launch.as_ref())
+    {
+        if !super::transactions::bind_launch(&handler.transactions, binding, prepared_launch) {
+            return session_unavailable();
+        }
+    }
     let session = launch_spec.session.clone();
 
     match handler.login_backend.login(LoginAttempt {
@@ -45,6 +58,7 @@ where
         password,
         session: session.clone(),
         launch_spec,
+        prepared_launch,
         attempt_id: next_login_attempt_id(),
         connection,
         conversation,

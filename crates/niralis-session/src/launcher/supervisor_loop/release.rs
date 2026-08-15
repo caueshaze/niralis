@@ -202,7 +202,12 @@ impl SupervisorLoopState {
             &previous_vt,
         ) {
             Ok(pre_payload) => {
-                info!(worker_pid = entry.record.worker_pid, worker_exit = %exit_status_label(status), "PAM cleanup unavailable after worker death");
+                info!(
+                    worker_pid = entry.record.worker_pid,
+                    worker_exit = %exit_status_label(status),
+                    logind_session_observed = pre_payload.logind_session_observed,
+                    "pre-payload worker recovery completed; PAM cleanup unavailable after worker death"
+                );
                 entry.record.state = SupervisorRecoveryState::Recovered {
                     outcome: SupervisorEmergencyRecoveryOutcome::Recovered {
                         containment_proof:

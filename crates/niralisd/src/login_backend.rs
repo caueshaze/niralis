@@ -2,11 +2,12 @@ mod local;
 mod pam_worker;
 
 use niralis_auth::MockAuthenticator;
-use niralis_discovery::ResolvedSessionLaunchSpec;
+use niralis_discovery::{PreparedSessionLaunch, ResolvedSessionLaunchSpec};
 use niralis_protocol::SessionInfo;
 use niralis_session::{
     LoginRequestBinding, RecoveryAdminRequest, RecoveryAdminResponse, StartedSession,
 };
+use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use thiserror::Error;
@@ -24,9 +25,36 @@ pub struct LoginAttempt {
     pub password: Zeroizing<String>,
     pub session: SessionInfo,
     pub launch_spec: ResolvedSessionLaunchSpec,
+    pub prepared_launch: Option<PreparedSessionLaunch>,
     pub attempt_id: u64,
     pub connection: Option<LoginRequestBinding>,
     pub conversation: Option<Arc<dyn niralis_session::PamConversationTransport>>,
+}
+
+impl LoginAttempt {
+    pub(crate) fn exec_plan(&self) -> niralis_session::SessionExecPlan {
+        if let Some(prepared) = self.prepared_launch.as_ref() {
+            return niralis_session::SessionExecPlan {
+                source_path: prepared.desktop_entry().as_os_str().as_bytes().to_vec(),
+                executable: prepared.executable().as_os_str().as_bytes().to_vec(),
+                argv: prepared
+                    .argv()
+                    .iter()
+                    .map(|arg| arg.as_bytes().to_vec())
+                    .collect(),
+            };
+        }
+        niralis_session::SessionExecPlan {
+            source_path: self.launch_spec.source_path.as_os_str().as_bytes().to_vec(),
+            executable: self.launch_spec.executable.as_os_str().as_bytes().to_vec(),
+            argv: self
+                .launch_spec
+                .argv
+                .iter()
+                .map(|arg| arg.as_bytes().to_vec())
+                .collect(),
+        }
+    }
 }
 
 static NEXT_LOGIN_ATTEMPT_ID: AtomicU64 = AtomicU64::new(1);

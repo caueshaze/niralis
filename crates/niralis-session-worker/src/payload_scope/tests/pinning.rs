@@ -48,6 +48,31 @@
     }
 
     #[test]
+    fn terminal_scope_before_graceful_request_is_not_signaled() {
+        let backend = ScriptedInvocationBackend::new(vec![
+            ScriptedInvocationStep::new(
+                InvocationOperation::ResolveByInvocation,
+                ScriptedInvocationResponse::Resolved(path_a()),
+            ),
+            ScriptedInvocationStep::new(
+                InvocationOperation::ReadPropertiesAfterRef,
+                ScriptedInvocationResponse::Properties(
+                    terminal_properties_with_cleared_control_group(),
+                ),
+            ),
+        ]);
+        async_io::block_on(request_graceful_termination_invocation(
+            &backend,
+            &identity_a(),
+            &pinned_a(),
+            CONTROL_GROUP,
+        ))
+        .unwrap();
+        backend.assert_signals(&[]);
+        backend.assert_consumed();
+    }
+
+    #[test]
     fn pinned_unit_never_reinterprets_reused_name() {
         let backend = ScriptedInvocationBackend::new(vec![
             ScriptedInvocationStep::new(
@@ -183,4 +208,3 @@
         );
         backend.assert_consumed();
     }
-

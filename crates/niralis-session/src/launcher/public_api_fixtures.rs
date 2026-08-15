@@ -43,6 +43,7 @@ impl WorkerSessionLauncher {
             fixture_inherited_supervisor_control: false,
             fixture_supervisor_transport: false,
             fixture_recovery_provider: None,
+            fixture_recovery_directory: None,
         })
     }
 
@@ -78,6 +79,7 @@ impl WorkerSessionLauncher {
             fixture_supervisor_transport: false,
             fixture_inherited_supervisor_control: false,
             fixture_recovery_provider: None,
+            fixture_recovery_directory: None,
         })
     }
 }

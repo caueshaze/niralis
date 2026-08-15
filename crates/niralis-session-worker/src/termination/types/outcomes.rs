@@ -57,6 +57,7 @@ pub enum TerminationCause {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BoundaryTerminalObservation {
     CgroupEventRevalidated,
+    LeaderExitRevalidated,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,4 +200,3 @@ pub enum GracefulFinalizationDecision {
         reason: RecoveryReason,
     },
 }
-

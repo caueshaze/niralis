@@ -16,6 +16,7 @@ fn full_worker_replacement_during_proof_enters_recovery() {
     worker.assert_event_absent("UnitUnrefAttempted");
     worker.assert_event_absent("PamClose");
     worker.assert_event_absent("VtReleased");
+    worker.assert_event_absent("VtPrepared");
     worker.assert_event_absent("WorkerReturning");
     worker.teardown_retained_worker();
 }
@@ -96,7 +97,7 @@ fn full_worker_cooperative_finalization_order() {
         "PamCloseStarted",
         "PamCloseCompleted",
         "PamDropped",
-        "VtReleased",
+        "VtPrepared",
         "WorkerReturning",
     ];
     let positions: Vec<_> = expected

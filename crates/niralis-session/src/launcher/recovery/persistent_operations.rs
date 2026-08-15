@@ -58,7 +58,7 @@ impl PersistentRecoveryLedger {
     pub(crate) fn worker_vt_cleanup_intent(&mut self, id: &str, attempt_id: u64) -> io::Result<()> {
         let mut next = self.record_for_operation(id)?;
         next.pam_status = "closed_by_worker_confirmed".to_owned();
-        next.operation_ledger.vt_disallocate =
+        next.operation_ledger.vt_cleanup_prepare =
             DurableOperationState::IntentPersisted { attempt_id };
         self.commit_transition(next, "started")?;
         info!(
@@ -75,7 +75,23 @@ impl PersistentRecoveryLedger {
         result: crate::TerminalVtCleanupResult,
     ) -> io::Result<()> {
         let mut next = self.record_for_operation(id)?;
-        let state = match result {
+        let expected = match &result {
+            crate::TerminalVtCleanupResult::Prepared { .. } => {
+                next.operation_ledger.vt_cleanup_prepare
+            }
+            crate::TerminalVtCleanupResult::Released
+            | crate::TerminalVtCleanupResult::VtDisallocateBusy => {
+                next.operation_ledger.vt_disallocate
+            }
+        };
+        if !matches!(expected, DurableOperationState::IntentPersisted { attempt_id: expected } if expected == attempt_id)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "terminal VT result does not match its durable intent",
+            ));
+        }
+        let state = match &result {
             crate::TerminalVtCleanupResult::Released => {
                 next.operation_ledger.vt_disallocate =
                     DurableOperationState::Confirmed { attempt_id };
@@ -87,6 +103,12 @@ impl PersistentRecoveryLedger {
                     failure_class: libc::EBUSY,
                 };
                 "vt_disallocate_failed_busy"
+            }
+            crate::TerminalVtCleanupResult::Prepared { snapshot } => {
+                next.operation_ledger.vt_cleanup_prepare =
+                    DurableOperationState::Confirmed { attempt_id };
+                next.vt_cleanup_snapshot = Some(snapshot.clone());
+                "started"
             }
         };
         self.commit_transition(next, state)?;
@@ -196,6 +218,7 @@ impl PersistentRecoveryLedger {
             "logind_termination" => next.operation_ledger.logind_termination = state,
             "selinux_restore" => next.operation_ledger.selinux_restore = state,
             "vt_activation" => next.operation_ledger.vt_activation = state,
+            "vt_cleanup_prepare" => next.operation_ledger.vt_cleanup_prepare = state,
             "vt_disallocate" => next.operation_ledger.vt_disallocate = state,
             "runtime_release" => next.operation_ledger.runtime_release = state,
             "record_resolution" => next.operation_ledger.record_resolution = state,

@@ -12,6 +12,7 @@ use crate::DiscoveryError;
 #[derive(Debug, Clone)]
 pub(super) struct CanonicalSessionEntry {
     pub session: SessionInfo,
+    pub catalog_path: PathBuf,
     pub source_path: PathBuf,
     pub exec: String,
     pub try_exec: Option<String>,
@@ -69,6 +70,7 @@ pub(super) fn parse_desktop_session(
 
     Ok(Some(CanonicalSessionEntry {
         session: SessionInfo { id, name, kind },
+        catalog_path: path.to_path_buf(),
         source_path: fs::canonicalize(path).map_err(|source| DiscoveryError::ReadDesktopEntry {
             path: path.to_path_buf(),
             source,

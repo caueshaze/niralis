@@ -127,6 +127,7 @@ fn full_worker_recovery_after_ack_before_commit_preserves_identity() {
     worker.assert_event_absent("UnitUnrefAttempted");
     worker.assert_event_absent("PamClose");
     worker.assert_event_absent("VtReleased");
+    worker.assert_event_absent("VtPrepared");
     worker.assert_event_absent("WorkerReturning");
     assert_no_post_cancel_launch(&worker);
 }

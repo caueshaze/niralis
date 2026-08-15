@@ -148,6 +148,7 @@ mod vt_busy_holders;
 mod vt_busy_support;
 #[cfg(all(test, feature = "vt-integration-tests"))]
 mod vt_integration_tests;
+mod vt_preconditions;
 mod vt_recovery_effects;
 mod vt_verification;
 pub(crate) use boundary::*;

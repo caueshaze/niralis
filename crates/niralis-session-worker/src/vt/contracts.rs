@@ -59,6 +59,9 @@ pub trait VirtualTerminalLease: Send {
     fn vtnr(&self) -> VirtualTerminalId;
     fn duplicate_terminal_fd(&self) -> Result<OwnedFd, VirtualTerminalError>;
     fn activate(&mut self, wait: Duration) -> Result<(), VirtualTerminalError>;
+    fn prepare_supervisor_handoff(
+        &mut self,
+    ) -> Result<niralis_session::VtCleanupSnapshot, VirtualTerminalError>;
     fn release(&mut self) -> Result<(), VirtualTerminalError>;
 }
 
@@ -72,6 +75,7 @@ pub trait VirtualTerminalAllocator: Send + Sync {
 pub struct VirtualTerminalGuard {
     lease: Option<Box<dyn VirtualTerminalLease>>,
     release_result: Option<Result<(), VirtualTerminalError>>,
+    supervisor_handoff_prepared: bool,
 }
 
 impl VirtualTerminalGuard {
@@ -79,6 +83,7 @@ impl VirtualTerminalGuard {
         Self {
             lease: Some(lease),
             release_result: None,
+            supervisor_handoff_prepared: false,
         }
     }
 
@@ -102,11 +107,25 @@ impl VirtualTerminalGuard {
         self.release_result = Some(result.clone());
         result
     }
+
+    pub fn prepare_supervisor_handoff(
+        &mut self,
+    ) -> Result<niralis_session::VtCleanupSnapshot, VirtualTerminalError> {
+        let snapshot = self
+            .lease
+            .as_deref_mut()
+            .expect("VT lease present")
+            .prepare_supervisor_handoff()?;
+        self.supervisor_handoff_prepared = true;
+        Ok(snapshot)
+    }
 }
 
 impl Drop for VirtualTerminalGuard {
     fn drop(&mut self) {
-        let _ = self.release();
+        if !self.supervisor_handoff_prepared {
+            let _ = self.release();
+        }
     }
 }
 

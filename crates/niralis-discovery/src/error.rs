@@ -22,4 +22,10 @@ pub enum DiscoveryError {
     MalformedDesktopEntry { path: PathBuf },
     #[error("session launch specification is invalid")]
     InvalidLaunchSpec,
+    #[error("duplicate session identity")]
+    DuplicateSessionIdentity,
+    #[error("session selection belongs to an old catalog generation")]
+    StaleSessionSelection,
+    #[error("session launch preparation detected a changed identity")]
+    SessionSelectionChanged,
 }

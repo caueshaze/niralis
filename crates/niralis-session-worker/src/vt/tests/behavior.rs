@@ -51,6 +51,69 @@
     }
 
     #[test]
+    fn supervisor_handoff_prepares_without_disallocating() {
+        let mut control = FakeVtControl::with_active([2, 1]);
+        prepare_allocated_terminal(&mut control, 2, 1, Duration::ZERO).unwrap();
+        assert_eq!(
+            control.operations,
+            [
+                VtOperation::Active,
+                VtOperation::Activate(1),
+                VtOperation::Active,
+                VtOperation::CloseTerminal,
+            ]
+        );
+    }
+
+    #[test]
+    fn prepared_guard_drop_never_runs_worker_disallocation() {
+        let releases = Arc::new(AtomicUsize::new(0));
+        {
+            let mut guard = VirtualTerminalGuard::new(Box::new(FakeLease {
+                seat: SeatId::new("seat0".to_owned()).unwrap(),
+                vtnr: VirtualTerminalId::new(2).unwrap(),
+                releases: releases.clone(),
+                release_result: Ok(()),
+            }));
+            let snapshot = guard.prepare_supervisor_handoff().unwrap();
+            assert_eq!(snapshot.target_vt, 2);
+        }
+        assert_eq!(releases.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn vt_state_mask_reports_kernel_in_use_bit_when_representable() {
+        let snapshot = vt_cleanup_snapshot(
+            2,
+            1,
+            Default::default(),
+            1,
+            Vec::new(),
+            VtState {
+                active: 1,
+                signal: 0,
+                state: 1_u16 << 2,
+            },
+        );
+        assert_eq!(snapshot.target_in_use, Some(true));
+        assert!(!snapshot.target_is_foreground);
+
+        let unrepresentable = vt_cleanup_snapshot(
+            16,
+            1,
+            Default::default(),
+            1,
+            Vec::new(),
+            VtState {
+                active: 1,
+                signal: 0,
+                state: 0,
+            },
+        );
+        assert_eq!(unrepresentable.target_in_use, None);
+    }
+
+    #[test]
     fn already_inactive_owned_vt_does_not_override_current_terminal() {
         let mut control = FakeVtControl::with_active([3]);
         release_allocated_terminal(&mut control, 2, 1, Duration::ZERO).unwrap();

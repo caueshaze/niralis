@@ -88,7 +88,23 @@ impl SupervisorRecoveryProvider for LinuxSupervisorRecoveryProvider {
         session_name: &str,
         previous_vt: &PreviousVtIdentity,
     ) -> Result<SupervisorPrePayloadRecoveryResult, SupervisorRecoveryError> {
-        let identity = resolve_logind_identity_by_leader(worker_pid, session_name)?;
+        let owner_before = logind_owner()?;
+        let identity = match resolve_logind_identity_by_leader(worker_pid, session_name) {
+            Ok(identity) => identity,
+            Err(SupervisorRecoveryError::InvalidRecord) => {
+                if logind_owner()? != owner_before {
+                    return Err(SupervisorRecoveryError::LogindIdentityChanged);
+                }
+                return Ok(SupervisorPrePayloadRecoveryResult {
+                    logind_result: SupervisorLogindCleanupResult::AlreadyGone,
+                    logind_session_observed: false,
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        if logind_owner()? != owner_before {
+            return Err(SupervisorRecoveryError::LogindIdentityChanged);
+        }
         if identity.username != expected_username || identity.vt_number == previous_vt.number {
             return Err(SupervisorRecoveryError::VtIdentityChanged);
         }
@@ -101,7 +117,10 @@ impl SupervisorRecoveryProvider for LinuxSupervisorRecoveryProvider {
         };
         let logind_result = cleanup_logind_session(&identity)?;
         recover_virtual_terminal(&vt)?;
-        Ok(SupervisorPrePayloadRecoveryResult { logind_result })
+        Ok(SupervisorPrePayloadRecoveryResult {
+            logind_result,
+            logind_session_observed: true,
+        })
     }
     fn cleanup_logind(
         &self,

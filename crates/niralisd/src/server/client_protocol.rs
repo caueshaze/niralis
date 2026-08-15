@@ -66,7 +66,7 @@ where H: RequestHandler {
             GreeterRequest::GetUsers => NiralisRequest::GetUsers,
             GreeterRequest::GetSessions => NiralisRequest::GetSessions,
             GreeterRequest::Login { username, session, secret } => NiralisRequest::Login {
-                username, password: secret.consume().to_string(), session,
+                username, password: secret.consume().to_string(), session: session.as_str().to_owned(),
             },
             GreeterRequest::Cancel { request_id: target } => {
                 let result = handler.cancel_authenticated(&authority, request_id.0, target.0);

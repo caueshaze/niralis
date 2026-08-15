@@ -53,6 +53,7 @@ pub(super) fn seed_record(
             logind_termination: DurableOperationState::IntentPersisted { attempt_id: 3 },
             selinux_restore: DurableOperationState::NotStarted,
             vt_activation: DurableOperationState::NotStarted,
+            vt_cleanup_prepare: DurableOperationState::NotStarted,
             vt_disallocate: DurableOperationState::Indeterminate {
                 attempt_id: 4,
                 stage: 1,
@@ -61,6 +62,7 @@ pub(super) fn seed_record(
             record_resolution: DurableOperationState::NotStarted,
         },
         quarantine_reason: None,
+        vt_cleanup_snapshot: None,
         vt_busy_provenance: None,
         vt_recovery_attempts: Vec::new(),
     }

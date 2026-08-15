@@ -100,7 +100,7 @@ fn send_request(socket: &PathBuf, request: &NiralisRequest) -> Result<NiralisRes
             session,
         } => GreeterRequest::Login {
             username: username.clone(),
-            session: session.clone(),
+            session: niralis_protocol::SessionId::new_for_wire(session.clone()),
             secret: LoginSecret::new(password.clone()),
         },
         NiralisRequest::Shutdown | NiralisRequest::Reboot => {
@@ -154,7 +154,21 @@ fn read_greeter_line(
     Ok(())
 }
 
-fn print_response(response: &NiralisResponse) {
+fn response_error(response: &NiralisResponse) -> Option<CliError> {
+    match response {
+        NiralisResponse::SessionUnavailable { message } => {
+            Some(CliError::LoginSessionUnavailable(message.clone()))
+        }
+        NiralisResponse::LoginFailed { message } => Some(CliError::LoginFailed(message.clone())),
+        NiralisResponse::Error { message } => Some(CliError::LoginError(message.clone())),
+        _ => None,
+    }
+}
+
+fn print_response(response: &NiralisResponse) -> Result<(), CliError> {
+    if let Some(error) = response_error(response) {
+        return Err(error);
+    }
     match response {
         NiralisResponse::Status { status } => {
             println!("version: {}", status.version);
@@ -187,11 +201,9 @@ fn print_response(response: &NiralisResponse) {
                 }
             );
         }
-        NiralisResponse::SessionUnavailable { message } => {
-            eprintln!("niralisctl: {message}");
-        }
-        NiralisResponse::LoginFailed { message } | NiralisResponse::Error { message } => {
-            println!("{message}");
-        }
+        NiralisResponse::SessionUnavailable { .. }
+        | NiralisResponse::LoginFailed { .. }
+        | NiralisResponse::Error { .. } => unreachable!("negative response was handled above"),
     }
+    Ok(())
 }

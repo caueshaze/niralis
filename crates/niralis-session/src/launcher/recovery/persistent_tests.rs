@@ -3,8 +3,10 @@ use std::os::unix::fs::PermissionsExt;
 use tempfile::tempdir;
 #[path = "persistent_tests_storage.rs"]
 mod storage;
+#[path = "persistent_tests_terminal_vt.rs"]
+mod terminal_vt;
 
-fn record(id: &str) -> PersistentRecoveryRecord {
+pub(super) fn record(id: &str) -> PersistentRecoveryRecord {
     PersistentRecoveryRecord {
         format_version: RECOVERY_FORMAT_VERSION,
         lifecycle_id: id.to_owned(),
@@ -41,6 +43,7 @@ fn record(id: &str) -> PersistentRecoveryRecord {
         pam_status: "opened_by_worker".to_owned(),
         operation_ledger: DurableOperationLedger::default(),
         quarantine_reason: None,
+        vt_cleanup_snapshot: None,
         vt_busy_provenance: None,
         vt_recovery_attempts: Vec::new(),
     }
@@ -60,40 +63,6 @@ fn durable_transition_reloads_with_monotonic_sequence() {
     let item = ledger.records().next().unwrap();
     assert_eq!(item.sequence, 2);
     assert_eq!(item.state, "started");
-}
-
-#[test]
-fn worker_vt_cleanup_journal_transitions_preserve_started_state_and_operation_result() {
-    let dir = tempdir().unwrap();
-    let records = dir.path().join("records");
-    let mut ledger = PersistentRecoveryLedger::open(&records, dir.path().join("lock")).unwrap();
-    ledger.create(record("lifecycle-terminal-vt")).unwrap();
-
-    ledger
-        .worker_vt_cleanup_intent("lifecycle-terminal-vt", 2)
-        .unwrap();
-    let item = ledger.records().next().unwrap();
-    assert_eq!(item.state, "started");
-    assert_eq!(item.sequence, 2);
-    assert_eq!(
-        item.operation_ledger.vt_disallocate,
-        DurableOperationState::IntentPersisted { attempt_id: 2 }
-    );
-
-    ledger
-        .worker_vt_cleanup_result(
-            "lifecycle-terminal-vt",
-            2,
-            crate::TerminalVtCleanupResult::Released,
-        )
-        .unwrap();
-    let item = ledger.records().next().unwrap();
-    assert_eq!(item.state, "started");
-    assert_eq!(item.sequence, 3);
-    assert_eq!(
-        item.operation_ledger.vt_disallocate,
-        DurableOperationState::Confirmed { attempt_id: 2 }
-    );
 }
 
 #[test]

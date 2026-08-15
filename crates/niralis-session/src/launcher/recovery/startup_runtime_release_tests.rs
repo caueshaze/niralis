@@ -72,6 +72,7 @@ fn runtime_release_record(
             ..DurableOperationLedger::default()
         },
         quarantine_reason: None,
+        vt_cleanup_snapshot: None,
         vt_busy_provenance: None,
         vt_recovery_attempts: Vec::new(),
     }

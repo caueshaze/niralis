@@ -127,7 +127,7 @@ mod tests {
         let ownership = RefCell::new(None); let greeter = identity(464, 465);
         let listener = match bind_socket_with(&socket_path, &greeter, |_, uid, gid| {
             *ownership.borrow_mut() = Some((uid, gid)); Ok(())
-        }, |_, _, _| Ok(())) {
+        }, socket_permissions::set_socket_path_ownership) {
             Ok(listener) => listener,
             Err(NiralisdError::Io(error)) if error.raw_os_error() == Some(libc::EPERM) => return,
             Err(error) => panic!("socket configuration should succeed: {error}"),

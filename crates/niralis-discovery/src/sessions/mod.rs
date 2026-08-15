@@ -1,6 +1,9 @@
+mod catalog;
 mod desktop_entry;
 mod discovery;
+mod identity;
 mod launch;
+mod prepared;
 mod trust;
 
 #[cfg(test)]
@@ -13,6 +16,11 @@ use niralis_protocol::SessionInfo;
 
 use crate::DiscoveryError;
 
+pub use catalog::{
+    ExecutableIdentity, FileIdentity, PreparedSessionLaunch, SessionCatalog,
+    SessionCatalogGeneration, SessionId, ValidatedSessionEntry, ValidatedSessionSelection,
+};
+
 pub trait SessionDirectory: Send + Sync {
     fn list_sessions(&self) -> Result<Vec<SessionInfo>, DiscoveryError>;
 
@@ -22,6 +30,10 @@ pub trait SessionDirectory: Send + Sync {
         &self,
         id: &str,
     ) -> Result<Option<ResolvedSessionLaunchSpec>, DiscoveryError>;
+
+    fn prepare_launch(&self, _id: &str) -> Result<Option<PreparedSessionLaunch>, DiscoveryError> {
+        Ok(None)
+    }
 }
 
 impl<T> SessionDirectory for Box<T>
@@ -41,6 +53,10 @@ where
         id: &str,
     ) -> Result<Option<ResolvedSessionLaunchSpec>, DiscoveryError> {
         (**self).resolve_launch_spec(id)
+    }
+
+    fn prepare_launch(&self, id: &str) -> Result<Option<PreparedSessionLaunch>, DiscoveryError> {
+        (**self).prepare_launch(id)
     }
 }
 
@@ -92,6 +108,10 @@ pub struct DesktopSessionDirectory {
 impl DesktopSessionDirectory {
     pub fn new(config: SessionDiscoveryConfig) -> Self {
         Self { config }
+    }
+
+    pub fn load_catalog(&self) -> Result<SessionCatalog, DiscoveryError> {
+        SessionCatalog::load(&self.config)
     }
 }
 

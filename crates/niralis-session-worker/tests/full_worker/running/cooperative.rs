@@ -117,6 +117,7 @@ fn full_worker_forced_deadline_preserves_ownership() {
     worker.assert_event_absent("UnitUnrefAttempted");
     worker.assert_event_absent("PamClose");
     worker.assert_event_absent("VtReleased");
+    worker.assert_event_absent("VtPrepared");
     worker.assert_event_absent("WorkerReturning");
     worker.teardown_non_cooperative();
 }
@@ -160,4 +161,3 @@ fn full_worker_bus_loss_after_forced_kill_preserves_ownership_without_retry() {
     );
     worker.teardown_retained_worker();
 }
-

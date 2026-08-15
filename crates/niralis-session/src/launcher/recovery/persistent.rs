@@ -15,13 +15,24 @@ pub(crate) enum RecoveryBootRelation {
     PreviousBoot,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum DurableOperationState {
+    #[default]
     NotStarted,
-    IntentPersisted { attempt_id: u64 },
-    Confirmed { attempt_id: u64 },
-    Failed { attempt_id: u64, failure_class: i32 },
-    Indeterminate { attempt_id: u64, stage: u8 },
+    IntentPersisted {
+        attempt_id: u64,
+    },
+    Confirmed {
+        attempt_id: u64,
+    },
+    Failed {
+        attempt_id: u64,
+        failure_class: i32,
+    },
+    Indeterminate {
+        attempt_id: u64,
+        stage: u8,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +43,8 @@ pub(crate) struct DurableOperationLedger {
     pub(crate) logind_termination: DurableOperationState,
     pub(crate) selinux_restore: DurableOperationState,
     pub(crate) vt_activation: DurableOperationState,
+    #[serde(default)]
+    pub(crate) vt_cleanup_prepare: DurableOperationState,
     pub(crate) vt_disallocate: DurableOperationState,
     pub(crate) runtime_release: DurableOperationState,
     pub(crate) record_resolution: DurableOperationState,
@@ -46,6 +59,7 @@ impl Default for DurableOperationLedger {
             logind_termination: state,
             selinux_restore: state,
             vt_activation: state,
+            vt_cleanup_prepare: state,
             vt_disallocate: state,
             runtime_release: state,
             record_resolution: state,
@@ -93,6 +107,8 @@ pub(crate) struct PersistentRecoveryRecord {
     pub(crate) pam_status: String,
     pub(crate) operation_ledger: DurableOperationLedger,
     pub(crate) quarantine_reason: Option<String>,
+    #[serde(default)]
+    pub(crate) vt_cleanup_snapshot: Option<crate::VtCleanupSnapshot>,
     #[serde(default)]
     pub(crate) vt_busy_provenance: Option<crate::VtBusyProvenance>,
     #[serde(default)]
@@ -147,6 +163,7 @@ impl PersistentRecoveryRecord {
             pam_status: "opened_by_worker".to_owned(),
             operation_ledger: DurableOperationLedger::default(),
             quarantine_reason: None,
+            vt_cleanup_snapshot: None,
             vt_busy_provenance: None,
             vt_recovery_attempts: Vec::new(),
         }

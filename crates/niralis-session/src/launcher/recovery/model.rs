@@ -146,6 +146,8 @@ pub(crate) enum SupervisorRecoveryError {
     LogindCleanupIndeterminate,
     LogindRemovalTimedOut,
     VtIdentityChanged,
+    VtReusablePreconditionUnproven,
+    VtReusablePreconditionTimedOut,
     VtOpenFailed(i32),
     VtKernelRestoreFailed(i32),
     SelinuxRestoreFailed(i32),
@@ -219,6 +221,25 @@ pub(crate) struct SupervisorVtIdentity {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VtReusablePreconditionProof {
+    pub(crate) target_vt: u32,
+    pub(crate) previous_vt: u32,
+    pub(crate) active_vt: u32,
+    pub(crate) state_mask: u16,
+    pub(crate) captured_at_boottime_ns: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SessionResourcesGoneProof {
+    pub(crate) worker_pid: u32,
+    pub(crate) worker_reaped: bool,
+    pub(crate) boundary: SupervisorEmergencyBoundaryProof,
+    pub(crate) logind_session_id: String,
+    pub(crate) logind_object_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SupervisorPrePayloadRecoveryResult {
     pub(crate) logind_result: SupervisorLogindCleanupResult,
+    pub(crate) logind_session_observed: bool,
 }

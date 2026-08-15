@@ -192,6 +192,23 @@ impl VirtualTerminalLease for FixtureVtLease {
     fn activate(&mut self, _: Duration) -> Result<(), VirtualTerminalError> {
         Ok(())
     }
+    fn prepare_supervisor_handoff(
+        &mut self,
+    ) -> Result<niralis_session::VtCleanupSnapshot, VirtualTerminalError> {
+        emit_fixture_event("VtPrepared");
+        Ok(niralis_session::VtCleanupSnapshot {
+            target_vt: 1,
+            previous_vt: 2,
+            before_close: Default::default(),
+            target_closed_at_boottime_ns: 1,
+            captured_at_boottime_ns: 1,
+            active_vt: 2,
+            state_mask: 1,
+            target_is_foreground: false,
+            target_in_use: Some(false),
+            inspection_failures: Vec::new(),
+        })
+    }
     fn release(&mut self) -> Result<(), VirtualTerminalError> {
         if !self.released {
             self.released = true;
