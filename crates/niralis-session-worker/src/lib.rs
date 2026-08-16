@@ -10,6 +10,7 @@ mod runtime;
 mod runtime_tests;
 mod selinux;
 mod session_child;
+mod session_environment;
 mod smoke;
 mod termination;
 mod user_bus;
@@ -60,6 +61,7 @@ pub use session_child::{
     SessionProbeHandoff, SessionProcessIdentityProof, SessionRuntimeEnvironmentProof,
     SESSION_CHILD_PROTOCOL_VERSION, SESSION_EXEC_PROBE_VERSION,
 };
+pub use session_environment::{SessionEnvironment, SessionEnvironmentError};
 pub use smoke::{authorize_real_graphical_smoke, RealGraphicalSmokeGuardError};
 pub use termination::WorkerSignalFd;
 pub use termination::{

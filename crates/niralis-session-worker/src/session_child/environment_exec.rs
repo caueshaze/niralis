@@ -22,6 +22,10 @@ fn write_ready_response(
         runtime,
         terminal_proof,
     } = payload;
+    let runtime_environment = match observed_runtime_environment(&runtime) {
+        Ok(environment) => environment,
+        Err(()) => return 1,
+    };
     let response = SessionChildEnvelope {
         version: SESSION_CHILD_PROTOCOL_VERSION,
         message: SessionChildResponse::Ready {
@@ -44,26 +48,7 @@ fn write_ready_response(
                 sid: child_pid,
                 pgid: child_pid,
             },
-            runtime_environment: Box::new(SessionRuntimeEnvironmentProof {
-                home: runtime.home.clone(),
-                user: canonical_username.clone(),
-                logname: canonical_username.clone(),
-                shell: runtime.shell.clone(),
-                path: DEFAULT_SESSION_PATH.to_owned(),
-                session_type: runtime.session_type.clone(),
-                session_class: runtime.session_class.clone(),
-                session_desktop: runtime.session_desktop.clone(),
-                session_id: runtime.session_id.clone(),
-                runtime_dir: runtime.runtime_dir.clone(),
-                seat: runtime.seat.clone(),
-                vtnr: runtime.vtnr,
-                dbus_session_bus_address: runtime.dbus_session_bus_address.clone(),
-                imported_locale: runtime.imported_locale.clone(),
-                forbidden_variables_present: Vec::new(),
-                user_bus_connected: true,
-                cwd: runtime.home,
-                exec_plan: runtime.exec_plan.clone(),
-            }),
+            runtime_environment: Box::new(runtime_environment),
             exec_probe_version: SESSION_EXEC_PROBE_VERSION,
             terminal_proof: Box::new(terminal_proof),
         },
@@ -89,70 +74,55 @@ fn write_ready_response(
     0
 }
 
+fn observed_runtime_environment(
+    runtime: &SessionChildRuntimeContext,
+) -> Result<SessionRuntimeEnvironmentProof, ()> {
+    let value = |key: &str| std::env::var(key).map_err(|_| ());
+    let imported_locale = runtime
+        .environment
+        .entries()
+        .iter()
+        .filter(|(key, _)| key == "LANG" || key == "LANGUAGE" || key.starts_with("LC_"))
+        .cloned()
+        .collect();
+    let forbidden_variables_present = std::env::vars()
+        .filter_map(|(key, _)| (!runtime.environment.entries().iter().any(|(allowed, _)| allowed == &key)).then_some(key))
+        .collect();
+    Ok(SessionRuntimeEnvironmentProof {
+        home: SessionChildUnixPath::new(std::path::Path::new(&value("HOME")?)).map_err(|_| ())?,
+        user: value("USER")?,
+        logname: value("LOGNAME")?,
+        shell: SessionChildUnixPath::new(std::path::Path::new(&value("SHELL")?)).map_err(|_| ())?,
+        path: value("PATH")?,
+        session_type: value("XDG_SESSION_TYPE")?,
+        session_class: value("XDG_SESSION_CLASS")?,
+        session_desktop: value("XDG_SESSION_DESKTOP")?,
+        session_id: value("XDG_SESSION_ID")?,
+        runtime_dir: SessionChildUnixPath::new(std::path::Path::new(&value("XDG_RUNTIME_DIR")?)).map_err(|_| ())?,
+        seat: value("XDG_SEAT")?,
+        vtnr: value("XDG_VTNR")?.parse().map_err(|_| ())?,
+        dbus_session_bus_address: std::env::var("DBUS_SESSION_BUS_ADDRESS").ok(),
+        imported_locale,
+        forbidden_variables_present,
+        user_bus_connected: true,
+        cwd: runtime.home.clone(),
+        exec_plan: runtime.exec_plan.clone(),
+    })
+}
+
 fn install_runtime_environment(
     runtime: &SessionChildRuntimeContext,
-    username: &str,
+    _username: &str,
 ) -> Result<(), ()> {
+    if !runtime.environment.is_complete() {
+        return Err(());
+    }
     unsafe {
         libc::clearenv();
     }
-    let mut entries = vec![
-        (
-            "HOME".to_owned(),
-            runtime.home.to_path_buf().map_err(|_| ())?,
-        ),
-        ("USER".to_owned(), std::path::PathBuf::from(username)),
-        ("LOGNAME".to_owned(), std::path::PathBuf::from(username)),
-        (
-            "SHELL".to_owned(),
-            runtime.shell.to_path_buf().map_err(|_| ())?,
-        ),
-        (
-            "PATH".to_owned(),
-            std::path::PathBuf::from(DEFAULT_SESSION_PATH),
-        ),
-        (
-            "XDG_SESSION_TYPE".to_owned(),
-            std::path::PathBuf::from(&runtime.session_type),
-        ),
-        (
-            "XDG_SESSION_CLASS".to_owned(),
-            std::path::PathBuf::from(&runtime.session_class),
-        ),
-        (
-            "XDG_SESSION_DESKTOP".to_owned(),
-            std::path::PathBuf::from(&runtime.session_desktop),
-        ),
-        (
-            "XDG_SESSION_ID".to_owned(),
-            std::path::PathBuf::from(&runtime.session_id),
-        ),
-        (
-            "XDG_RUNTIME_DIR".to_owned(),
-            runtime.runtime_dir.to_path_buf().map_err(|_| ())?,
-        ),
-        (
-            "XDG_SEAT".to_owned(),
-            std::path::PathBuf::from(&runtime.seat),
-        ),
-        (
-            "XDG_VTNR".to_owned(),
-            std::path::PathBuf::from(runtime.vtnr.to_string()),
-        ),
-    ];
-    if let Some(address) = &runtime.dbus_session_bus_address {
-        entries.push((
-            "DBUS_SESSION_BUS_ADDRESS".to_owned(),
-            std::path::PathBuf::from(address),
-        ));
-    }
-    for (key, value) in &runtime.imported_locale {
-        entries.push((key.clone(), std::path::PathBuf::from(value)));
-    }
-    use std::os::unix::ffi::OsStrExt;
-    for (key, value) in entries {
-        let key = std::ffi::CString::new(key).map_err(|_| ())?;
-        let value = std::ffi::CString::new(value.as_os_str().as_bytes()).map_err(|_| ())?;
+    for (key, value) in runtime.environment.entries() {
+        let key = std::ffi::CString::new(key.as_str()).map_err(|_| ())?;
+        let value = std::ffi::CString::new(value.as_bytes()).map_err(|_| ())?;
         if unsafe { libc::setenv(key.as_ptr(), value.as_ptr(), 1) } != 0 {
             return Err(());
         }
@@ -174,6 +144,7 @@ fn exec_probe(
     }
     let handoff = SessionProbeHandoff {
         exec_plan: runtime.exec_plan.clone(),
+        environment: runtime.environment.clone(),
         selinux_exec_context: runtime.selinux_exec_context.clone(),
     };
     let payload = serde_json::to_vec(&handoff).map_err(|_| ())?;

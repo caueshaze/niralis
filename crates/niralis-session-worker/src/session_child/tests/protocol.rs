@@ -54,6 +54,7 @@ fn runtime() -> SessionChildRuntimeContext {
         vtnr: 1,
         dbus_session_bus_address: None,
         imported_locale: Vec::new(),
+        environment: valid_environment(),
         selinux_exec_context: None,
         probe_path: SessionChildUnixPath {
             bytes: b"/probe".to_vec(),
@@ -64,6 +65,26 @@ fn runtime() -> SessionChildRuntimeContext {
             argv: vec![b"true".to_vec()],
         },
     }
+}
+
+fn valid_environment() -> crate::SessionEnvironment {
+    crate::SessionEnvironment::new(vec![
+        ("HOME".into(), "/home/test".into()),
+        ("USER".into(), "canonical-user".into()),
+        ("LOGNAME".into(), "canonical-user".into()),
+        ("SHELL".into(), "/bin/bash".into()),
+        ("PATH".into(), super::DEFAULT_SESSION_PATH.into()),
+        ("XDG_RUNTIME_DIR".into(), "/run/user/1000".into()),
+        ("XDG_SESSION_TYPE".into(), "wayland".into()),
+        ("XDG_SESSION_CLASS".into(), "user".into()),
+        ("XDG_SESSION_DESKTOP".into(), "niri".into()),
+        ("XDG_CURRENT_DESKTOP".into(), "niri".into()),
+        ("DESKTOP_SESSION".into(), "niri".into()),
+        ("XDG_SESSION_ID".into(), "niri".into()),
+        ("XDG_SEAT".into(), "seat0".into()),
+        ("XDG_VTNR".into(), "1".into()),
+    ])
+    .expect("valid sealed test environment")
 }
 
 impl PrivilegeDropper for StubDropper {
@@ -99,7 +120,7 @@ fn request(uid: u32) -> Vec<u8> {
 
 #[test]
 fn protocol_round_trip_preserves_probe_and_ready() {
-    assert_eq!(SESSION_CHILD_PROTOCOL_VERSION, 9);
+    assert_eq!(SESSION_CHILD_PROTOCOL_VERSION, 10);
     let request = SessionChildEnvelope {
         version: SESSION_CHILD_PROTOCOL_VERSION,
         message: SessionChildRequest::ApplyCredentials {
@@ -132,14 +153,15 @@ fn protocol_round_trip_preserves_probe_and_ready() {
 fn sealed_probe_handoff_round_trips_without_changing_child_protocol_version() {
     let handoff = SessionProbeHandoff {
         exec_plan: runtime().exec_plan,
+        environment: valid_environment(),
         selinux_exec_context: None,
     };
     let encoded = serde_json::to_vec(&handoff).expect("handoff should serialize");
     let decoded: SessionProbeHandoff =
         serde_json::from_slice(&encoded).expect("handoff should deserialize");
     assert_eq!(decoded, handoff);
-    assert_eq!(SESSION_CHILD_PROTOCOL_VERSION, 9);
-    assert_eq!(SESSION_EXEC_PROBE_VERSION, 2);
+    assert_eq!(SESSION_CHILD_PROTOCOL_VERSION, 10);
+    assert_eq!(SESSION_EXEC_PROBE_VERSION, 3);
 }
 
 #[test]

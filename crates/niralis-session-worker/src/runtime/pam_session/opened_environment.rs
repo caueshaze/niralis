@@ -25,7 +25,7 @@
                         &identity,
                         credentials.identity.uid,
                         expected_type,
-                        &session.session.id,
+                        &catalog_desktop,
                         terminal.lease().seat().as_str(),
                         terminal.lease().vtnr().number(),
                     ) =>
@@ -136,6 +136,37 @@
                 pam_selinux_exec_context_present = selinux_exec_context.is_some(),
                 "prepared SELinux exec-context handoff for session child"
             );
+            let session_type = match session.session.kind {
+                niralis_protocol::SessionKind::Wayland => "wayland",
+                niralis_protocol::SessionKind::X11 => "x11",
+            };
+            let environment = match crate::session_environment::build_session_environment(
+                &credentials.identity,
+                &runtime_dir,
+                session_type,
+                "user",
+                &catalog_desktop,
+                logind.id.as_str(),
+                terminal.lease().seat().as_str(),
+                terminal.lease().vtnr().number(),
+                &pam_environment.imported_locale,
+            ) {
+                Ok(value) => value,
+                Err(error) => {
+                    warn!(?error, "worker rejected invalid session environment inputs");
+                    drop(transaction);
+                    write_envelope(
+                        writer,
+                        WorkerResponse::SessionFailed {
+                            code: WorkerSessionFailureCode::RuntimeEnvironmentFailed,
+                        },
+                    )?;
+                    return Err(SessionError::AuthenticatedSessionFailed);
+                }
+            };
+            let dbus_session_bus_address = environment
+                .value("DBUS_SESSION_BUS_ADDRESS")
+                .map(ToOwned::to_owned);
             let runtime = match (
                 SessionChildUnixPath::new(&credentials.identity.home),
                 SessionChildUnixPath::new(&credentials.identity.shell),
@@ -144,21 +175,18 @@
                 (Ok(home), Ok(shell), Ok(probe_path)) => SessionChildRuntimeContext {
                     home,
                     shell,
-                    session_type: match session.session.kind {
-                        niralis_protocol::SessionKind::Wayland => "wayland",
-                        niralis_protocol::SessionKind::X11 => "x11",
-                    }
-                    .to_owned(),
+                    session_type: session_type.to_owned(),
                     session_class: "user".to_owned(),
-                    session_desktop: session.session.id.clone(),
+                    session_desktop: catalog_desktop.clone(),
                     session_id: logind.id.as_str().to_owned(),
                     runtime_dir: SessionChildUnixPath {
                         bytes: pam_environment.runtime_dir.bytes,
                     },
                     seat: terminal.lease().seat().as_str().to_owned(),
                     vtnr: terminal.lease().vtnr().number(),
-                    dbus_session_bus_address: None,
+                    dbus_session_bus_address,
                     imported_locale: pam_environment.imported_locale,
+                    environment,
                     selinux_exec_context: selinux_exec_context.clone(),
                     probe_path,
                     exec_plan: launch_plan,

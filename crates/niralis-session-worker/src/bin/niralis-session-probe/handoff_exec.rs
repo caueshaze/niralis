@@ -50,16 +50,20 @@ fn write_final_exec_failure(stage: &str) {
     }
 }
 
-fn exec_final(plan: &niralis_session::SessionExecPlan) -> Result<(), ()> {
-    plan.validate().map_err(|_| ())?;
-    let executable = unsafe {
+fn exec_final(
+    plan: &niralis_session::SessionExecPlan,
+    environment: &niralis_session_worker::SessionEnvironment,
+) -> Result<(), &'static str> {
+    plan.validate().map_err(|_| "exec_plan_validation")?;
+    let executable_path = executable_path(&plan.executable)?;
+    let mut executable = unsafe {
         libc::open(
-            plan.executable.as_ptr().cast(),
+            executable_path.as_ptr(),
             libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW,
         )
     };
     if executable < 0 {
-        return Err(());
+        return Err("executable_open");
     }
     let mut stat = unsafe { std::mem::zeroed::<libc::stat>() };
     let valid_executable = unsafe { libc::fstat(executable, &mut stat) == 0 }
@@ -67,43 +71,164 @@ fn exec_final(plan: &niralis_session::SessionExecPlan) -> Result<(), ()> {
         && (stat.st_mode & 0o111) != 0;
     if !valid_executable {
         unsafe { libc::close(executable) };
-        return Err(());
+        return Err("executable_type");
     }
-    let executable_name = std::ffi::CString::new(Vec::<u8>::new()).map_err(|_| ())?;
+    let is_script = executable_is_script(executable).map_err(|_| "script_inspection")?;
+    if is_script {
+        let script = readable_descriptor_for(executable).map_err(|_| "script_descriptor")?;
+        unsafe { libc::close(executable) };
+        executable = script;
+    }
+    let executable_name =
+        std::ffi::CString::new(Vec::<u8>::new()).map_err(|_| "executable_name")?;
     let args = plan
         .argv
         .iter()
-        .map(|arg| std::ffi::CString::new(arg.clone()).map_err(|_| ()))
+        .map(|arg| std::ffi::CString::new(arg.clone()).map_err(|_| "argv_encoding"))
         .collect::<Result<Vec<_>, _>>()?;
     let mut argv = args.iter().map(|arg| arg.as_ptr()).collect::<Vec<_>>();
     argv.push(std::ptr::null());
-    let mut environment = Vec::new();
-    for name in [
-        "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "WAYLAND_DISPLAY",
-    ] {
-        let Some(value) = std::env::var_os(name) else { continue };
-        use std::os::unix::ffi::OsStrExt;
+    let mut entries = Vec::new();
+    for (name, value) in environment.entries() {
         let mut bytes = name.as_bytes().to_vec();
         bytes.push(b'=');
-        bytes.extend_from_slice(value.as_os_str().as_bytes());
-        environment.push(std::ffi::CString::new(bytes).map_err(|_| ())?);
+        bytes.extend_from_slice(value.as_bytes());
+        entries.push(std::ffi::CString::new(bytes).map_err(|_| "environment_encoding")?);
     }
-    environment.push(std::ffi::CString::new("PATH=/usr/local/bin:/usr/bin:/bin").map_err(|_| ())?);
-    let mut envp = environment
+    let mut envp = entries
         .iter()
         .map(|entry| entry.as_ptr())
         .collect::<Vec<_>>();
     envp.push(std::ptr::null());
-    let result = unsafe {
-        libc::syscall(
-            libc::SYS_execveat,
-            executable,
-            executable_name.as_ptr(),
-            argv.as_ptr(),
-            envp.as_ptr(),
-            libc::AT_EMPTY_PATH,
-        )
+    let result = if is_script {
+        // execveat(AT_EMPTY_PATH) cannot execute a #! script: the kernel must
+        // reopen the script for its interpreter, but has no pathname for it.
+        // Duplicate the already validated inode to a readable descriptor and
+        // keep it open across exec. Its procfs link continues to name that
+        // exact inode even if its catalogue path is replaced after validation.
+        exec_script_from_descriptor(executable, argv.as_ptr(), envp.as_ptr())
+            .map_err(|_| "script_descriptor")?
+    } else {
+        unsafe {
+            libc::syscall(
+                libc::SYS_execveat,
+                executable,
+                executable_name.as_ptr(),
+                argv.as_ptr(),
+                envp.as_ptr(),
+                libc::AT_EMPTY_PATH,
+            )
+        }
     };
     unsafe { libc::close(executable) };
-    (result == 0).then_some(()).ok_or(())
+    (result == 0)
+        .then_some(())
+        .ok_or(if is_script { "script_exec" } else { "binary_exec" })
+}
+
+fn executable_path(executable: &[u8]) -> Result<std::ffi::CString, &'static str> {
+    std::ffi::CString::new(executable).map_err(|_| "executable_path")
+}
+
+fn executable_is_script(executable: libc::c_int) -> Result<bool, ()> {
+    let readable = readable_descriptor_for(executable)?;
+    let mut prefix = [0_u8; 2];
+    let read = unsafe { libc::read(readable, prefix.as_mut_ptr().cast(), prefix.len()) };
+    unsafe { libc::close(readable) };
+    if read < 0 {
+        return Err(());
+    }
+    Ok(prefix == *b"#!")
+}
+
+fn readable_descriptor_for(executable: libc::c_int) -> Result<libc::c_int, ()> {
+    let descriptor_path = std::ffi::CString::new(format!("/proc/self/fd/{executable}"))
+        .map_err(|_| ())?;
+    let readable = unsafe { libc::open(descriptor_path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    (readable >= 0).then_some(readable).ok_or(())
+}
+
+fn exec_script_from_descriptor(
+    executable: libc::c_int,
+    argv: *const *const libc::c_char,
+    envp: *const *const libc::c_char,
+) -> Result<libc::c_long, ()> {
+    if unsafe { libc::fcntl(executable, libc::F_SETFD, 0) } < 0 {
+        return Err(());
+    }
+    let path = std::ffi::CString::new(format!("/proc/self/fd/{executable}")).map_err(|_| ())?;
+    Ok(unsafe { libc::execve(path.as_ptr(), argv, envp) as libc::c_long })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        exec_script_from_descriptor, executable_is_script, executable_path, readable_descriptor_for,
+    };
+    use std::os::unix::ffi::OsStrExt;
+
+    fn open_path(path: &std::path::Path) -> libc::c_int {
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("path without NUL");
+        unsafe { libc::open(path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW) }
+    }
+
+    #[test]
+    fn recognizes_shebang_scripts_without_classifying_elf_like_files_as_scripts() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let script = directory.path().join("session-script");
+        let binary = directory.path().join("session-binary");
+        std::fs::write(&script, b"#!/bin/sh\nexit 0\n").expect("write script");
+        std::fs::write(&binary, b"\x7fELF").expect("write binary-like file");
+
+        let script_fd = open_path(&script);
+        let binary_fd = open_path(&binary);
+        assert!(script_fd >= 0 && binary_fd >= 0, "open test files");
+        assert!(executable_is_script(script_fd).expect("inspect script"));
+        assert!(!executable_is_script(binary_fd).expect("inspect binary"));
+        unsafe {
+            libc::close(script_fd);
+            libc::close(binary_fd);
+        }
+    }
+
+    #[test]
+    fn executable_path_is_nul_terminated_before_adjacent_non_nul_bytes() {
+        let bytes = b"/usr/bin/niri-session".to_vec();
+        let path = executable_path(&bytes).expect("valid executable path");
+        let mut adjacent = path.into_bytes_with_nul();
+        adjacent.extend_from_slice(b"not-part-of-the-path");
+
+        assert_eq!(&adjacent[..bytes.len()], bytes.as_slice());
+        assert_eq!(adjacent[bytes.len()], 0);
+        assert_eq!(&adjacent[bytes.len() + 1..], b"not-part-of-the-path");
+    }
+
+    #[test]
+    fn executes_a_shebang_script_from_a_readable_pinned_descriptor() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let script = directory.path().join("session-script");
+        std::fs::write(&script, b"#!/bin/sh\nexit 0\n").expect("write script");
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("mark script executable");
+        let path_fd = open_path(&script);
+        assert!(path_fd >= 0, "open script");
+        let script_fd = readable_descriptor_for(path_fd).expect("duplicate readable descriptor");
+        unsafe { libc::close(path_fd) };
+
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "fork test child");
+        if pid == 0 {
+            let argv0 = std::ffi::CString::new("session-script").expect("argv");
+            let path = std::ffi::CString::new("PATH=/usr/bin:/bin").expect("environment");
+            let argv = [argv0.as_ptr(), std::ptr::null()];
+            let envp = [path.as_ptr(), std::ptr::null()];
+            let _ = exec_script_from_descriptor(script_fd, argv.as_ptr(), envp.as_ptr());
+            unsafe { libc::_exit(127) };
+        }
+        unsafe { libc::close(script_fd) };
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(libc::WIFEXITED(status));
+        assert_eq!(libc::WEXITSTATUS(status), 0);
+    }
 }

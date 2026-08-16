@@ -173,6 +173,7 @@ install_artifact target/release/niralis-session-worker /usr/libexec/niralis-sess
 install_artifact target/release/niralis-session-child /usr/libexec/niralis-session-child
 install_artifact target/release/niralis-session-probe /usr/libexec/niralis-session-probe
 "${root[@]}" install -Dm0644 systemd/niralisd.service /etc/systemd/system/niralisd.service
+"${root[@]}" install -Dm0644 systemd/user/niri.service.d/90-niralis-session-environment.conf /etc/systemd/user/niri.service.d/90-niralis-session-environment.conf
 
 # The persistent ledger tree is provisioned by root before niralisd starts.
 # SELinux labels it separately from /run/niralis when --selinux is enabled.

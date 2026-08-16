@@ -117,7 +117,7 @@ impl UnixIdentityResolver for FixtureIdentityResolver {
             username: "fixture-user".into(),
             uid: 1000,
             gid: 1000,
-            home: "/tmp".into(),
+            home: "/".into(),
             shell: "/bin/sh".into(),
         })
     }

@@ -234,8 +234,8 @@ fn main() {
             std::process::exit(1);
         }
     }
-    if exec_final(&handoff.exec_plan).is_err() {
-        write_final_exec_failure("execve");
+    if let Err(stage) = exec_final(&handoff.exec_plan, &handoff.environment) {
+        write_final_exec_failure(stage);
         std::process::exit(1);
     }
     std::process::exit(1);

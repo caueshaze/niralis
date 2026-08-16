@@ -79,7 +79,7 @@
                             &child_identity,
                             credentials.identity.uid,
                             expected_type,
-                            &session.session.id,
+                            &catalog_desktop,
                             terminal.lease().seat().as_str(),
                             terminal.lease().vtnr().number(),
                         ) => {}

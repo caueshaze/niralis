@@ -32,7 +32,7 @@ pub(super) fn request() -> WorkerEnvelope<WorkerRequest> {
             launcher_pid: 0,
             transaction: Box::new(niralis_session::WorkerTransactionIdentity { transaction_id: String::new(), admission_attempt_id: 1, lifecycle_id: String::new(), seat: "seat0".into(), seat_generation: 1, stage: "reserved".into() }),
             launch_plan: Box::new(niralis_session::SessionExecPlan {
-                source_path: b"/source.desktop".to_vec(),
+                source_path: b"/niri.desktop".to_vec(),
                 executable: b"/bin/true".to_vec(),
                 argv: vec![b"true".to_vec()],
             }),

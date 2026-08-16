@@ -37,7 +37,7 @@ fn real_launcher_stdin_eof_is_benign_and_dedicated_ack_allows_commit() {
         },
     };
     let plan = SessionExecPlan {
-        source_path: b"/fixture.desktop".to_vec(),
+        source_path: b"/niri.desktop".to_vec(),
         executable: b"/bin/true".to_vec(),
         argv: vec![b"true".to_vec()],
     };
@@ -91,8 +91,8 @@ fn phase_gate_is_not_runtime_selectable() {
     assert!(!protocol.contains("WorkerLaunchPhase"));
     assert_eq!(niralis_session::WORKER_PROTOCOL_VERSION, 14);
     assert_eq!(niralis_session::WORKER_CONTROL_PROTOCOL_VERSION, 8);
-    assert_eq!(niralis_session_worker::SESSION_CHILD_PROTOCOL_VERSION, 9);
-    assert_eq!(niralis_session_worker::SESSION_EXEC_PROBE_VERSION, 2);
+    assert_eq!(niralis_session_worker::SESSION_CHILD_PROTOCOL_VERSION, 10);
+    assert_eq!(niralis_session_worker::SESSION_EXEC_PROBE_VERSION, 3);
 }
 
 #[test]

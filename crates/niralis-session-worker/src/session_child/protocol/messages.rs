@@ -23,6 +23,7 @@ pub struct FinalExecFailure {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionProbeHandoff {
     pub exec_plan: SessionExecPlan,
+    pub environment: crate::SessionEnvironment,
     pub selinux_exec_context: Option<PamSelinuxExecContext>,
 }
 

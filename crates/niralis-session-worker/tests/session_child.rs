@@ -81,6 +81,7 @@ fn expectation() -> SessionChildExpectation {
             vtnr: 0,
             dbus_session_bus_address: None,
             imported_locale: Vec::new(),
+            environment: valid_environment(),
             selinux_exec_context: None,
             probe_path: SessionChildUnixPath {
                 bytes: b"/probe".to_vec(),
@@ -93,6 +94,13 @@ fn expectation() -> SessionChildExpectation {
         },
         terminal: None,
     }
+}
+
+fn valid_environment() -> niralis_session_worker::SessionEnvironment {
+    serde_json::from_str(
+        r#"{"entries":[["HOME","/home/test"],["USER","canonical-user"],["LOGNAME","canonical-user"],["SHELL","/bin/bash"],["PATH","/usr/local/bin:/usr/bin:/bin"],["XDG_RUNTIME_DIR","/run/user/1000"],["XDG_SESSION_TYPE","wayland"],["XDG_SESSION_CLASS","user"],["XDG_SESSION_DESKTOP","niri"],["XDG_CURRENT_DESKTOP","niri"],["DESKTOP_SESSION","niri"],["XDG_SESSION_ID","niri"],["XDG_SEAT","seat0"],["XDG_VTNR","1"]]}"#,
+    )
+    .expect("valid sealed test environment")
 }
 
 #[test]

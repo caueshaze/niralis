@@ -188,6 +188,7 @@
         "resolved canonical Unix credentials"
     );
     let canonical_username = credentials.identity.username.clone();
+    let catalog_desktop = include!("pre_open_catalog.rs");
 
     let expected_type = match request.session.kind {
         niralis_protocol::SessionKind::Wayland => "wayland",
@@ -199,7 +200,7 @@
             niralis_protocol::SessionKind::X11 => niralis_auth::PamSessionType::X11,
         },
         session_class: niralis_auth::PamSessionClass::User,
-        session_desktop: request.session.id.clone(),
+        session_desktop: catalog_desktop.clone(),
         seat: Some(terminal.lease().seat().clone()),
         vtnr: Some(terminal.lease().vtnr()),
         tty: Some(format!("/dev/tty{}", terminal.lease().vtnr().number())),

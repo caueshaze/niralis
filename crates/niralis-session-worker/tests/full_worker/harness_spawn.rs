@@ -119,7 +119,7 @@ impl FullWorker {
                 },
                 connection: None,
                 launch_plan: Box::new(SessionExecPlan {
-                    source_path: b"/fixture.desktop".to_vec(),
+                    source_path: b"/niri.desktop".to_vec(),
                     executable: b"/bin/true".to_vec(),
                     argv: vec![b"true".to_vec()],
                 }),

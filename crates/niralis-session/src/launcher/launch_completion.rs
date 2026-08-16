@@ -208,7 +208,7 @@ impl WorkerSessionLauncher {
                     logind_session_id,
                     transaction,
                 } if session == expected
-                    && matches!(fixture_version, 1 | 2)
+                    && matches!(fixture_version, 1..=3)
                     && (started_worker_id == worker_id || started_worker_id.is_empty())
                     && session_pgid == session_pid
                     && valid_transaction(
