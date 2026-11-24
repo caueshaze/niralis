@@ -141,6 +141,11 @@ impl WorkerSessionLauncher {
             };
             let prepared = authenticated.prepare();
             if !prepared.validate_expected(&worker_id, &expected.session.id) {
+                let error = if prepared.persistence_failed() {
+                    SessionError::PersistentRecoveryUnavailable
+                } else {
+                    SessionError::WorkerProtocolFailed
+                };
                 let (_, lease) = prepared
                     .take_admission_lease()
                     .map_err(|_| SessionError::WorkerProtocolFailed)?;
@@ -149,7 +154,7 @@ impl WorkerSessionLauncher {
                     .expect("PAM launch seat reservation")
                     .0
                     .lease = Some(lease);
-                return Err(SessionError::WorkerProtocolFailed);
+                return Err(error);
             }
             Some(prepared)
         } else {

@@ -30,6 +30,7 @@ pub(super) struct LoginTransaction {
     attempt_id: u64,
     session_selection_id: String,
     deadline: Instant,
+    persistence_failed: bool,
     lease: Option<AdmissionLease>,
     phase: TransactionPhase,
 }
@@ -103,6 +104,7 @@ impl LoginTransaction {
             attempt_id: lease.attempt_id(),
             session_selection_id,
             deadline,
+            persistence_failed: false,
             lease: Some(lease),
             phase: TransactionPhase::Reserved,
         }
@@ -246,7 +248,9 @@ impl GreeterConnectionIdentity {
 impl AuthenticationPermit {
     pub(super) fn authenticated(mut self) -> AuthenticatedTransaction {
         if let Some(lease) = self.backend.transaction.lease.as_mut() {
-            let _ = lease.update_precommit_runtime("authenticated", None, None);
+            self.backend.transaction.persistence_failed = lease
+                .update_precommit_runtime("authenticated", None, None)
+                .is_err();
         }
         self.backend.transaction.phase = TransactionPhase::Authenticated;
         self.backend.expected_stage = "authenticated";
@@ -259,8 +263,12 @@ impl AuthenticationPermit {
 
 impl AuthenticatedTransaction {
     pub(super) fn prepare(mut self) -> SessionPreparationPermit {
-        if let Some(lease) = self.backend.transaction.lease.as_mut() {
-            let _ = lease.update_precommit_runtime("preparing_launch", None, None);
+        if !self.backend.transaction.persistence_failed {
+            if let Some(lease) = self.backend.transaction.lease.as_mut() {
+                self.backend.transaction.persistence_failed = lease
+                    .update_precommit_runtime("preparing_launch", None, None)
+                    .is_err();
+            }
         }
         self.backend.transaction.phase = TransactionPhase::Prepared;
         self.backend.expected_stage = "prepared";
@@ -273,10 +281,15 @@ impl AuthenticatedTransaction {
 
 impl SessionPreparationPermit {
     pub(super) fn validate_expected(&self, greeter: &str, session: &str) -> bool {
-        self.backend.transaction.validate_expected(greeter, session)
+        !self.backend.transaction.persistence_failed
+            && self.backend.transaction.validate_expected(greeter, session)
             && self.backend.expected_stage == "prepared"
             && self.backend.expected_sequence == 2
             && self.backend.channel.worker_id == self.backend.transaction.lifecycle_id
+    }
+
+    pub(super) fn persistence_failed(&self) -> bool {
+        self.backend.transaction.persistence_failed
     }
 
     pub(super) fn take_admission_lease(
@@ -787,6 +800,52 @@ mod tests {
             .commit(&mut controller, RecoveryAdmissionState::Clear)
             .unwrap();
         assert!(!format!("{receipt:?}").is_empty());
+    }
+
+    #[test]
+    fn stage_persistence_failure_blocks_preparation() {
+        use crate::launcher::precommit_runtime::PreCommitRuntimeStore;
+        let dir = tempfile::tempdir().unwrap();
+        let records = dir.path().join("records");
+        let store = Arc::new(Mutex::new(
+            PreCommitRuntimeStore::open(&records, dir.path().join("lock")).unwrap(),
+        ));
+        let mut controller = controller();
+        let mut lease = controller
+            .reserve(
+                "tx-1".into(),
+                RecoveryAdmissionState::Clear,
+                CapturedPreviousVt { number: 1 },
+            )
+            .unwrap();
+        let binding = store
+            .lock()
+            .unwrap()
+            .create_reserved("tx-1", lease.attempt_id(), lease.seat(), lease.generation())
+            .unwrap();
+        lease.attach_precommit_runtime(binding, store).unwrap();
+        let tx = LoginTransaction::from_admission(
+            lease,
+            GreeterConnectionIdentity::private("greeter-1".into()),
+            "niri".into(),
+            Instant::now() + std::time::Duration::from_secs(1),
+        );
+        let backend = tx
+            .attach_backend(
+                UnboundLocalLoginBackend::private(),
+                ValidatedWorkerChannel::private("tx-1".into(), std::process::id()),
+            )
+            .unwrap();
+        let permit = backend.authentication().unwrap();
+        std::fs::rename(records.join("tx-1.json"), dir.path().join("preserved.json")).unwrap();
+        std::fs::write(records.join("tx-1.json"), b"changed").unwrap();
+        let prepared = permit.authenticated().prepare();
+        assert!(prepared.persistence_failed());
+        assert!(!prepared.validate_expected("tx-1", "niri"));
+        assert_eq!(
+            std::fs::read(records.join("tx-1.json")).unwrap(),
+            b"changed"
+        );
     }
 
     #[test]

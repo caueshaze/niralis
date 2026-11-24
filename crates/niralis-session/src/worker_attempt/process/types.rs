@@ -19,8 +19,9 @@ pub(crate) struct WorkerAttempt {
     retained_by_supervisor: bool,
     supervisor_channel: Option<UnixStream>,
     fixture_supervisor_transport: Option<FixtureSupervisorTransportHandle>,
+    pending_writer: Option<(ChildStdin, WorkerRequest)>,
     writer: Option<JoinHandle<()>>,
-    writer_rx: Receiver<Result<(), SessionError>>,
+    writer_rx: Option<Receiver<Result<(), SessionError>>>,
     reader: Option<JoinHandle<()>>,
     reader_rx: Receiver<Result<WorkerEnvelope<WorkerResponse>, SessionError>>,
 }
@@ -123,7 +124,8 @@ impl WorkerAttempt {
         )?;
         let stdin = child.stdin.take().ok_or(SessionError::WorkerIoFailed)?;
         let stdout = child.stdout.take().ok_or(SessionError::WorkerIoFailed)?;
-        let (writer, writer_rx) = spawn_writer(stdin, request);
+        // Do not send the worker request before precommit authority and the
+        // supervisor's pending lease have been durably established.
         let (reader, reader_rx) = spawn_reader(stdout);
 
         Ok(Self {
@@ -131,15 +133,22 @@ impl WorkerAttempt {
             retained_by_supervisor: false,
             supervisor_channel: Some(supervisor_channel),
             fixture_supervisor_transport: fixture_transport,
-            writer: Some(writer),
-            writer_rx,
+            pending_writer: Some((stdin, request)),
+            writer: None,
+            writer_rx: None,
             reader: Some(reader),
             reader_rx,
         })
     }
 
     pub(crate) fn wait_writer(&mut self, deadline: Instant) -> Result<(), SessionError> {
-        wait_thread_result(&self.writer_rx, deadline, &self.child)
+        if let Some((stdin, request)) = self.pending_writer.take() {
+            let (writer, receiver) = spawn_writer(stdin, request);
+            self.writer = Some(writer);
+            self.writer_rx = Some(receiver);
+        }
+        let receiver = self.writer_rx.as_ref().ok_or(SessionError::WorkerIoFailed)?;
+        wait_thread_result(receiver, deadline, &self.child)
     }
 
     pub(crate) fn wait_reader(
