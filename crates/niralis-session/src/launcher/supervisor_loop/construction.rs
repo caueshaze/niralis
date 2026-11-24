@@ -62,9 +62,6 @@ impl WorkerSupervisor {
         let admission = SeatRegistry::from_logind_snapshot(snapshot);
         let (sender, receiver) = mpsc::channel();
         let ledger = Arc::new(Mutex::new(ledger));
-        if let Some(store) = &precommit_store {
-            install_process_runtime_store(store.clone());
-        }
         let join = thread::spawn(move || {
             let mut state = SupervisorLoopState::new(
                 admission,
@@ -88,13 +85,10 @@ impl WorkerSupervisor {
         mut ledger: PersistentRecoveryLedger,
         recovery_admin_host: RecoveryAdminHostRef,
     ) -> Self {
-        let precommit_store = open_precommit_store(&ledger);
+        let precommit_store = Some(open_fixture_precommit_store(&ledger));
         StartupRecoveryCoordinator::new(recovery_provider.as_ref()).reconcile(&mut ledger);
         let (sender, receiver) = mpsc::channel();
         let ledger = Arc::new(Mutex::new(ledger));
-        if let Some(store) = &precommit_store {
-            install_process_runtime_store(store.clone());
-        }
         let join = thread::spawn(move || {
             SupervisorLoopState::new(
                 SeatRegistry::default(),
@@ -121,13 +115,10 @@ impl WorkerSupervisor {
         recovery_provider: Arc<dyn SupervisorRecoveryProvider>,
         mut ledger: PersistentRecoveryLedger,
     ) -> Self {
-        let precommit_store = open_precommit_store(&ledger);
+        let precommit_store = Some(open_fixture_precommit_store(&ledger));
         StartupRecoveryCoordinator::new(recovery_provider.as_ref()).reconcile(&mut ledger);
         let (sender, receiver) = mpsc::channel();
         let ledger = Arc::new(Mutex::new(ledger));
-        if let Some(store) = &precommit_store {
-            install_process_runtime_store(store.clone());
-        }
         let join = thread::spawn(move || {
             SupervisorLoopState::new(
                 SeatRegistry::default(),
@@ -157,6 +148,22 @@ fn open_precommit_store(
         let _ = store.reconcile_startup(Some(ledger));
         Arc::new(Mutex::new(store))
     })
+}
+
+#[cfg(any(
+    test,
+    feature = "integration-test-control",
+    feature = "supervisor-test-fixtures"
+))]
+fn open_fixture_precommit_store(
+    ledger: &PersistentRecoveryLedger,
+) -> Arc<Mutex<PreCommitRuntimeStore>> {
+    let parent = ledger.directory.parent().expect("fixture ledger parent");
+    let mut store =
+        PreCommitRuntimeStore::open(parent.join("admission"), parent.join("admission.lock"))
+            .expect("isolated fixture precommit store must be available");
+    let _ = store.reconcile_startup(Some(ledger));
+    Arc::new(Mutex::new(store))
 }
 
 #[cfg(all(test, feature = "supervisor-test-fixtures"))]

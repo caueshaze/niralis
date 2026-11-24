@@ -816,11 +816,15 @@ fn recovery_vs_cancel_twenty_times() {
         let pending = Arc::new(Mutex::new(Some(pending)));
         let barrier = Arc::new(Barrier::new(3));
         let c1 = Arc::clone(&controller);
+        let p1 = Arc::clone(&pending);
         let b1 = Arc::clone(&barrier);
         let recovery = std::thread::spawn(move || {
             b1.wait();
+            let Some(p) = p1.lock().unwrap().take() else {
+                return false;
+            };
             let result = c1.lock().unwrap().pending_recovery(
-                "attempt",
+                p,
                 "worker_spawned",
                 WorkerExitClassification::UnexpectedExitBeforeStarted,
             );
@@ -1463,4 +1467,162 @@ fn stale_receipt_seat0_x_new_generation_seat1_twenty_of_twenty() {
         assert!(use_receipt.join().unwrap());
         assert!(next_generation.join().unwrap().is_ok());
     }
+}
+
+#[test]
+fn regression_precommit_pending_recovery_removes_record_before_free() {
+    use crate::launcher::precommit_runtime::PreCommitRuntimeStore;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Mutex::new(
+        PreCommitRuntimeStore::open(tmp.path().join("admission"), tmp.path().join("lock")).unwrap(),
+    ));
+    let mut controller = controller();
+    let mut lease = reserve(&mut controller, "v129-recovery");
+    let binding = store
+        .lock()
+        .unwrap()
+        .create_reserved(
+            "v129-recovery",
+            lease.attempt_id(),
+            lease.seat(),
+            lease.generation(),
+        )
+        .unwrap();
+    lease
+        .attach_precommit_runtime(binding, store.clone())
+        .unwrap();
+    let (pending, _) = controller
+        .promote(lease, RecoveryAdmissionState::Clear)
+        .unwrap();
+    let recovery = controller
+        .pending_recovery(
+            pending,
+            "pending",
+            WorkerExitClassification::UnexpectedExitBeforeStarted,
+        )
+        .unwrap();
+    controller.release_after_a3_finalization(recovery).unwrap();
+    assert!(
+        !tmp.path().join("admission/v129-recovery.json").exists(),
+        "completed recovery left its admission record"
+    );
+}
+
+#[test]
+fn removal_failure_never_releases_recovering_seat() {
+    use crate::launcher::precommit_runtime::PreCommitRuntimeStore;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Mutex::new(
+        PreCommitRuntimeStore::open(tmp.path().join("admission"), tmp.path().join("lock")).unwrap(),
+    ));
+    let mut controller = controller();
+    let mut lease = reserve(&mut controller, "removal-failure");
+    let binding = store
+        .lock()
+        .unwrap()
+        .create_reserved(
+            "removal-failure",
+            lease.attempt_id(),
+            lease.seat(),
+            lease.generation(),
+        )
+        .unwrap();
+    lease
+        .attach_precommit_runtime(binding, store.clone())
+        .unwrap();
+    let pending = controller
+        .promote(lease, RecoveryAdmissionState::Clear)
+        .unwrap()
+        .0;
+    let recovery = controller
+        .pending_recovery(
+            pending,
+            "worker_spawned",
+            WorkerExitClassification::UnexpectedExitBeforeStarted,
+        )
+        .unwrap();
+    let original = tmp.path().join("admission/removal-failure.json");
+    std::fs::rename(&original, tmp.path().join("preserved.json")).unwrap();
+    std::fs::write(&original, b"replacement").unwrap();
+    assert!(controller.release_after_a3_finalization(recovery).is_err());
+    assert!(!controller.is_free());
+    assert_eq!(std::fs::read(&original).unwrap(), b"replacement");
+    assert!(tmp.path().join("preserved.json").exists());
+}
+
+#[test]
+fn repeated_recoveries_do_not_accumulate_and_store_reopens() {
+    use crate::launcher::precommit_runtime::PreCommitRuntimeStore;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("admission");
+    let lock = tmp.path().join("lock");
+    let store = Arc::new(Mutex::new(
+        PreCommitRuntimeStore::open(&dir, &lock).unwrap(),
+    ));
+    let mut controller = controller();
+    for i in 0..5 {
+        let id = format!("attempt-{i}");
+        let mut lease = reserve(&mut controller, &id);
+        let binding = store
+            .lock()
+            .unwrap()
+            .create_reserved(&id, lease.attempt_id(), lease.seat(), lease.generation())
+            .unwrap();
+        lease
+            .attach_precommit_runtime(binding, store.clone())
+            .unwrap();
+        let pending = controller
+            .promote(lease, RecoveryAdmissionState::Clear)
+            .unwrap()
+            .0;
+        let recovery = controller
+            .pending_recovery(
+                pending,
+                "worker_spawned",
+                WorkerExitClassification::UnexpectedExitBeforeStarted,
+            )
+            .unwrap();
+        controller.release_after_a3_finalization(recovery).unwrap();
+        assert!(controller.is_free());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    }
+    drop(store);
+    let mut reopened = PreCommitRuntimeStore::open(&dir, &lock).unwrap();
+    let summary = reopened.reconcile_startup(None);
+    assert_eq!(summary.quarantined, 0);
+    assert_eq!(summary.cleared, 0);
+    assert!(!reopened.startup_quarantined());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+}
+
+#[test]
+fn two_precommit_stores_are_isolated() {
+    use crate::launcher::precommit_runtime::PreCommitRuntimeStore;
+    let tmp = tempfile::tempdir().unwrap();
+    let first = Arc::new(Mutex::new(
+        PreCommitRuntimeStore::open(tmp.path().join("a"), tmp.path().join("a.lock")).unwrap(),
+    ));
+    let second = Arc::new(Mutex::new(
+        PreCommitRuntimeStore::open(tmp.path().join("b"), tmp.path().join("b.lock")).unwrap(),
+    ));
+    let mut a = controller();
+    let mut b = controller();
+    let mut la = reserve(&mut a, "same-id");
+    let mut lb = reserve(&mut b, "same-id");
+    let ba = first
+        .lock()
+        .unwrap()
+        .create_reserved("same-id", la.attempt_id(), la.seat(), la.generation())
+        .unwrap();
+    let bb = second
+        .lock()
+        .unwrap()
+        .create_reserved("same-id", lb.attempt_id(), lb.seat(), lb.generation())
+        .unwrap();
+    la.attach_precommit_runtime(ba, first).unwrap();
+    lb.attach_precommit_runtime(bb, second).unwrap();
+    a.cancel(AdmissionRollbackLease::Reserved(la)).unwrap();
+    assert!(!tmp.path().join("a/same-id.json").exists());
+    assert!(tmp.path().join("b/same-id.json").exists());
+    b.cancel(AdmissionRollbackLease::Reserved(lb)).unwrap();
 }

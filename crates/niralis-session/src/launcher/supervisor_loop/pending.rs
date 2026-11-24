@@ -31,7 +31,7 @@ impl SupervisorLoopState {
                     lease.generation(),
                 )
                 .map_err(|_| SessionError::PersistentRecoveryUnavailable)?;
-            lease.attach_precommit_runtime(binding)?;
+            lease.attach_precommit_runtime(binding, store.clone())?;
         }
         Ok(lease)
     }

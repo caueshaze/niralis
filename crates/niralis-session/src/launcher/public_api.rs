@@ -139,6 +139,11 @@ impl WorkerSessionLauncher {
         self.fixture_recovery_directory = Some(Arc::new(directory));
     }
 
+    #[cfg(any(feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
+    pub fn fixture_admission_directory_for_test(&self) -> Option<PathBuf> {
+        self.fixture_recovery_directory.as_ref().map(|dir| dir.path().join("admission"))
+    }
+
     #[cfg(any(
         test,
         feature = "integration-test-control",

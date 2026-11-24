@@ -304,9 +304,9 @@ impl WorkerSessionLauncher {
         };
 
         let writer_failed = matches!(writer_result, Err(SessionError::WorkerIoFailed));
-        let reader_failed = matches!(response_result, Err(SessionError::WorkerIoFailed));
-        let status_failed = matches!(status_result, Err(SessionError::WorkerIoFailed));
-        if writer_failed || reader_failed || status_failed {
+        let reader_failed = response_result.is_err();
+        let status_failed = status_result.is_err();
+        if writer_result.is_err() || reader_failed || status_failed {
             attempt.kill_and_reap();
         }
         attempt.finish();

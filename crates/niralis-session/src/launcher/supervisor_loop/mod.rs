@@ -220,3 +220,6 @@ pub(crate) fn dispatch_recovery_admin_for_test(
 
 #[cfg(all(test, feature = "supervisor-test-fixtures"))]
 mod admin_tests;
+
+#[cfg(test)]
+mod v129_recovery_tests;

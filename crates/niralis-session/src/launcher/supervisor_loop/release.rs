@@ -126,24 +126,25 @@ impl SupervisorLoopState {
                 .is_ok()
             };
         if expected_cleanup_verified {
-            let _ = self.persist_resolve(&seat, &worker_id);
-            let _ = self
-                .admission
-                .cancel(AdmissionRollbackLease::Pending(lease));
+            if entry.record.payload_identity().is_some() {
+                self.persist_resolve(&seat, &worker_id)?;
+            }
+            self.admission
+                .cancel(AdmissionRollbackLease::Pending(lease))?;
             return Ok(());
         }
         if entry.record.payload_identity().is_some() {
             warn!(worker_id, status = %exit_status_label(status), "worker died with supervisor-owned payload recovery record retained");
             let classification = mark_worker_exited_unexpectedly(&mut entry.record, status);
             let recovery = self.admission.pending_recovery(
-                &lease,
+                lease,
                 entry.record.phase_name(),
                 classification,
             )?;
             self.recover_payload_entry(entry, status, recovery)
         } else {
             let recovery = self.admission.pending_recovery(
-                &lease,
+                lease,
                 entry.record.phase_name(),
                 WorkerExitClassification::UnexpectedExitBeforeStarted,
             )?;

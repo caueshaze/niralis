@@ -1,5 +1,4 @@
 use super::*;
-use std::sync::{Arc, Mutex, OnceLock};
 
 mod filesystem;
 mod proc_identity;
@@ -22,13 +21,3 @@ pub(crate) use types::{
     DEFAULT_PRECOMMIT_RUNTIME_DIR, DEFAULT_PRECOMMIT_RUNTIME_LOCK, MAX_PRECOMMIT_RECORD_BYTES,
     PRECOMMIT_FORMAT_VERSION,
 };
-
-static PROCESS_RUNTIME_STORE: OnceLock<Arc<Mutex<PreCommitRuntimeStore>>> = OnceLock::new();
-
-pub(crate) fn install_process_runtime_store(store: Arc<Mutex<PreCommitRuntimeStore>>) {
-    let _ = PROCESS_RUNTIME_STORE.set(store);
-}
-
-pub(crate) fn process_runtime_store() -> Option<&'static Arc<Mutex<PreCommitRuntimeStore>>> {
-    PROCESS_RUNTIME_STORE.get()
-}

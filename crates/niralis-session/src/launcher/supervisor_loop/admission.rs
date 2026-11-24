@@ -6,6 +6,22 @@ use crate::launcher::seat_execution::{
 };
 use std::collections::BTreeMap;
 
+#[derive(Debug)]
+struct AttachedPrecommitRuntime {
+    binding: PreCommitRuntimeBinding,
+    store: std::sync::Arc<std::sync::Mutex<PreCommitRuntimeStore>>,
+}
+
+impl AttachedPrecommitRuntime {
+    fn remove(&self) -> Result<(), SessionError> {
+        self.store
+            .lock()
+            .map_err(|_| SessionError::PersistentRecoveryUnavailable)?
+            .remove(&self.binding)
+            .map_err(|_| SessionError::PersistentRecoveryUnavailable)
+    }
+}
+
 /// The only capability that can move a seat from `Free` into a pre-commit
 /// lifecycle.  It is deliberately neither `Clone` nor `Copy`.
 #[derive(Debug)]
@@ -16,7 +32,7 @@ pub(in crate::launcher) struct AdmissionLease {
     generation: u64,
     previous_vt: CapturedPreviousVt,
     device_inventory: Option<ValidatedSeatDeviceInventory>,
-    precommit_runtime: Option<PreCommitRuntimeBinding>,
+    precommit_runtime: Option<AttachedPrecommitRuntime>,
 }
 
 #[derive(Debug)]
@@ -26,7 +42,7 @@ pub(in crate::launcher) struct PendingLifecycleLease {
     lifecycle_id: String,
     generation: u64,
     device_inventory: Option<ValidatedSeatDeviceInventory>,
-    precommit_runtime: Option<PreCommitRuntimeBinding>,
+    precommit_runtime: Option<AttachedPrecommitRuntime>,
 }
 
 #[derive(Debug)]
@@ -36,7 +52,7 @@ pub(in crate::launcher) struct LaunchCommitReceipt {
     lifecycle_id: String,
     generation: u64,
     device_inventory: Option<ValidatedSeatDeviceInventory>,
-    precommit_runtime: Option<PreCommitRuntimeBinding>,
+    precommit_runtime: Option<AttachedPrecommitRuntime>,
 }
 
 #[derive(Debug)]
@@ -51,6 +67,7 @@ pub(in crate::launcher) struct RecoverySeatReceipt {
     seat: String,
     lifecycle_id: String,
     generation: u64,
+    precommit_runtime: Option<AttachedPrecommitRuntime>,
 }
 
 /// A3-only capability proving that the durable recovery chain removed exactly
@@ -507,12 +524,13 @@ impl SeatRegistry {
 
     pub(in crate::launcher) fn pending_recovery(
         &mut self,
-        lease: &PendingLifecycleLease,
+        lease: PendingLifecycleLease,
         phase: &'static str,
         reason: WorkerExitClassification,
     ) -> Result<RecoverySeatReceipt, SessionError> {
-        self.existing_mut(lease.seat())?
-            .pending_recovery(lease.lifecycle_id(), phase, reason)
+        let seat = lease.seat().to_owned();
+        self.existing_mut(&seat)?
+            .pending_recovery(lease, phase, reason)
     }
 
     pub(in crate::launcher) fn release_after_a3_finalization(
@@ -846,6 +864,7 @@ impl SeatAdmissionController {
             seat: receipt.seat,
             lifecycle_id: receipt.lifecycle_id,
             generation: receipt.generation,
+            precommit_runtime: None,
         })
     }
 
@@ -928,13 +947,16 @@ impl SeatAdmissionController {
 
     pub(super) fn release_after_a3_finalization(
         &mut self,
-        receipt: RecoverySeatReceipt,
+        mut receipt: RecoverySeatReceipt,
     ) -> Result<(), SessionError> {
         if receipt.seat != self.seat
             || receipt.generation != self.generation
             || !matches!(&self.lifecycle, SeatLifecycle::Recovering { lifecycle_id, .. } if lifecycle_id == &receipt.lifecycle_id)
         {
             return Err(SessionError::SessionSeatUnavailable);
+        }
+        if let Some(binding) = receipt.precommit_runtime.take() {
+            binding.remove()?;
         }
         if self.present {
             self.lifecycle = SeatLifecycle::Free;
@@ -986,24 +1008,24 @@ impl SeatAdmissionController {
     }
     pub(super) fn pending_recovery(
         &mut self,
-        lifecycle_id: &str,
+        lease: PendingLifecycleLease,
         phase: &'static str,
         reason: WorkerExitClassification,
     ) -> Result<RecoverySeatReceipt, SessionError> {
-        if !matches!(&self.phase, AdmissionPhase::PendingLifecycle { lifecycle_id: current, .. } if current == lifecycle_id)
-        {
+        if !self.matches_pending(&lease) {
             return Err(SessionError::SessionSeatUnavailable);
         }
         self.phase = AdmissionPhase::Free;
         self.lifecycle = SeatLifecycle::Recovering {
-            lifecycle_id: lifecycle_id.to_owned(),
+            lifecycle_id: lease.lifecycle_id.clone(),
             phase,
             reason,
         };
         Ok(RecoverySeatReceipt {
-            seat: self.seat.clone(),
-            lifecycle_id: lifecycle_id.to_owned(),
-            generation: self.generation,
+            seat: lease.seat,
+            lifecycle_id: lease.lifecycle_id,
+            generation: lease.generation,
+            precommit_runtime: lease.precommit_runtime,
         })
     }
 
@@ -1163,11 +1185,12 @@ impl AdmissionLease {
     pub(in crate::launcher) fn attach_precommit_runtime(
         &mut self,
         binding: PreCommitRuntimeBinding,
+        store: std::sync::Arc<std::sync::Mutex<PreCommitRuntimeStore>>,
     ) -> Result<(), SessionError> {
         if binding.lifecycle_id() != self.lifecycle_id {
             return Err(SessionError::WorkerProtocolFailed);
         }
-        self.precommit_runtime = Some(binding);
+        self.precommit_runtime = Some(AttachedPrecommitRuntime { binding, store });
         Ok(())
     }
 
@@ -1177,17 +1200,16 @@ impl AdmissionLease {
         worker_id: Option<&str>,
         worker_pid: Option<u32>,
     ) -> Result<(), SessionError> {
-        let Some(binding) = self.precommit_runtime.take() else {
+        let Some(attached) = self.precommit_runtime.as_mut() else {
             return Ok(());
         };
-        let store = process_runtime_store().ok_or(SessionError::PersistentRecoveryUnavailable)?;
-        let mut store = store
+        let next = attached
+            .store
             .lock()
+            .map_err(|_| SessionError::PersistentRecoveryUnavailable)?
+            .update_stage(attached.binding.clone(), stage, worker_id, worker_pid)
             .map_err(|_| SessionError::PersistentRecoveryUnavailable)?;
-        let binding = store
-            .update_stage(binding, stage, worker_id, worker_pid)
-            .map_err(|_| SessionError::PersistentRecoveryUnavailable)?;
-        self.precommit_runtime = Some(binding);
+        attached.binding = next;
         Ok(())
     }
 
@@ -1195,12 +1217,7 @@ impl AdmissionLease {
         let Some(binding) = self.precommit_runtime.take() else {
             return Ok(());
         };
-        let store = process_runtime_store().ok_or(SessionError::PersistentRecoveryUnavailable)?;
-        store
-            .lock()
-            .map_err(|_| SessionError::PersistentRecoveryUnavailable)?
-            .remove(&binding)
-            .map_err(|_| SessionError::PersistentRecoveryUnavailable)
+        binding.remove()
     }
 }
 
@@ -1217,12 +1234,7 @@ impl PendingLifecycleLease {
         let Some(binding) = self.precommit_runtime.take() else {
             return Ok(());
         };
-        let store = process_runtime_store().ok_or(SessionError::PersistentRecoveryUnavailable)?;
-        store
-            .lock()
-            .map_err(|_| SessionError::PersistentRecoveryUnavailable)?
-            .remove(&binding)
-            .map_err(|_| SessionError::PersistentRecoveryUnavailable)
+        binding.remove()
     }
 }
 
@@ -1233,16 +1245,16 @@ impl LaunchCommitReceipt {
     pub(in crate::launcher) fn mark_precommit_handoff_committed(
         &mut self,
     ) -> Result<(), SessionError> {
-        let Some(binding) = self.precommit_runtime.take() else {
+        let Some(attached) = self.precommit_runtime.as_mut() else {
             return Ok(());
         };
-        let store = process_runtime_store().ok_or(SessionError::PersistentRecoveryUnavailable)?;
-        let binding = store
+        let next = attached
+            .store
             .lock()
             .map_err(|_| SessionError::PersistentRecoveryUnavailable)?
-            .mark_handoff_committed(binding)
+            .mark_handoff_committed(attached.binding.clone())
             .map_err(|_| SessionError::PersistentRecoveryUnavailable)?;
-        self.precommit_runtime = Some(binding);
+        attached.binding = next;
         Ok(())
     }
 
@@ -1250,12 +1262,7 @@ impl LaunchCommitReceipt {
         let Some(binding) = self.precommit_runtime.take() else {
             return Ok(());
         };
-        let store = process_runtime_store().ok_or(SessionError::PersistentRecoveryUnavailable)?;
-        store
-            .lock()
-            .map_err(|_| SessionError::PersistentRecoveryUnavailable)?
-            .remove(&binding)
-            .map_err(|_| SessionError::PersistentRecoveryUnavailable)
+        binding.remove()
     }
 }
 
