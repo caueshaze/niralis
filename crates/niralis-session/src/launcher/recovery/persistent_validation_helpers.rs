@@ -3,7 +3,13 @@ use std::fs::File;
 use std::io;
 
 pub(crate) fn validate_record(record: &PersistentRecoveryRecord) -> io::Result<()> {
-    if !matches!(record.format_version, 1 | 2 | RECOVERY_FORMAT_VERSION)
+    let retained_before_v3 = record.format_version < 3
+        && matches!(
+            record.operation_ledger.vt_disallocate,
+            DurableVtFinalizationState::Retained { .. }
+        );
+    if !matches!(record.format_version, 1 | 2 | 3 | RECOVERY_FORMAT_VERSION)
+        || retained_before_v3
         || record.lifecycle_id.is_empty()
         || record.sequence == 0
         || record.created_boot_id.is_empty()

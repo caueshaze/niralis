@@ -4,7 +4,7 @@ impl PersistentRecoveryRecord {
     pub(crate) fn durable_vt_context(&self) -> Option<&DurableVtContext> {
         match &self.console_identity {
             DurableConsoleIdentity::VtBacked(context)
-                if self.format_version == RECOVERY_FORMAT_VERSION
+                if matches!(self.format_version, 3 | RECOVERY_FORMAT_VERSION)
                     && context.schema_version == 1 =>
             {
                 Some(context)

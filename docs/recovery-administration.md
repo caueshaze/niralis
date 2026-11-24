@@ -5,9 +5,11 @@ recovery reaches the legacy `vt_disallocate_busy` quarantine. It is an
 incident/recovery interface, not a normal login or greeter API. The operation
 name remains for protocol compatibility; it restores terminal context and
 releases recovery authority while retaining the kernel VT structure for reuse.
-The text summary from `niralisctl` states this conservative result for V1.2.14+
-daemons and warns that older daemons may still deallocate the VT. Keep the CLI
-and daemon on matching revisions; mixed daemon/CLI revisions are unsupported.
+The administrative protocol is version 2. CLI and daemon require an exact
+version match. A v2 daemon rejects v1 requests before dispatching an operation;
+a v2 CLI sends one v2 request and does not retry using v1. Install daemon and
+CLI together. Mixed versions are rejected, and the main greeter protocol is
+unchanged.
 
 ## Access boundary
 
@@ -55,10 +57,25 @@ appropriate and does not restore state or release the seat. A crash after a pers
 `Indeterminate`; a later command requires the exact
 `--acknowledge-indeterminate ATTEMPT_ID`.
 
-`RetryAccepted` means this daemon completed the accepted recovery attempt; it
-does not mean that the legacy command name's deallocation occurred. In
-V1.2.14+ the VT structure is retained. No downgrade procedure is supported or
-validated; do not run an older daemon against a ledger written by a newer one.
+`RetryAccepted` means the daemon accepted and durably recorded the attempt; it
+does not mean finalization completed or the seat was released. Inspect the
+record for the final operation state and seat state. The legacy command name
+`retry-vt-disallocate` is retained, while the conservative policy restores
+terminal context and retains the kernel VT structure for reuse.
+
+Recovery ledgers use format v4 for new records. The current reader accepts v1,
+v2, v3 and v4; reading an older record does not rewrite it. A deliberate update
+that records the `Retained` outcome upgrades a v3 record to v4. `Confirmed`
+continues to mean that a historical finalization was confirmed; it is not
+reinterpreted as retention. Invalid and future-version records are preserved
+and cause fail-closed quarantine. Historical destructive operations are never
+replayed during ledger loading or update.
+
+Deploy a matching v2 CLI and daemon as one coordinated package/revision. Older
+daemons reject the v2 administrative request, and older ledger readers reject
+v4 records while preserving them. Downgrade is unsupported because there is no
+validated procedure to reconcile v4 data with an older daemon; do not run an
+older daemon against a ledger written by a newer one.
 
 Do not repeat a command after `EBUSY`, `Rejected`, or `Indeterminate` merely
 because time passed. Inspect the durable result and resolve the external cause

@@ -1,8 +1,64 @@
 #[cfg(test)]
 mod tests {
-    use super::{read_password_line, response_error, retry_accepted_summary};
+    use super::{
+        read_password_line, response_error, retry_accepted_summary,
+        send_recovery_request_on_socket, CliError,
+    };
     use niralis_protocol::{NiralisResponse, SessionInfo, SessionKind};
+    use niralis_session::{
+        RecoveryAdminEnvelope, RecoveryAdminRequest, RecoveryAdminResponse,
+        RecoveryOperationState, RecoveryOperationLedger, RecoveryVtInspection,
+        RECOVERY_ADMIN_PROTOCOL_VERSION,
+    };
     use std::io::Cursor;
+    use std::os::fd::{FromRawFd, OwnedFd};
+
+    fn seqpacket_pair() -> (OwnedFd, OwnedFd) {
+        let mut fds = [-1; 2];
+        let result = unsafe {
+            libc::socketpair(
+                libc::AF_UNIX,
+                libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC,
+                0,
+                fds.as_mut_ptr(),
+            )
+        };
+        assert_eq!(result, 0);
+        // SAFETY: socketpair returned two fresh descriptors.
+        unsafe {
+            (
+                OwnedFd::from_raw_fd(fds[0]),
+                OwnedFd::from_raw_fd(fds[1]),
+            )
+        }
+    }
+
+    fn recv_packet(fd: &OwnedFd) -> Vec<u8> {
+        let mut buffer = vec![0_u8; 16 * 1024];
+        let received = unsafe {
+            libc::recv(
+                std::os::fd::AsRawFd::as_raw_fd(fd),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                libc::MSG_TRUNC,
+            )
+        };
+        assert!(received > 0 && received as usize <= buffer.len());
+        buffer.truncate(received as usize);
+        buffer
+    }
+
+    fn send_packet(fd: &OwnedFd, bytes: &[u8]) {
+        let sent = unsafe {
+            libc::send(
+                std::os::fd::AsRawFd::as_raw_fd(fd),
+                bytes.as_ptr().cast(),
+                bytes.len(),
+                0,
+            )
+        };
+        assert_eq!(sent as usize, bytes.len());
+    }
 
     #[test]
     fn password_stdin_preserves_password_bytes_except_line_ending() {
@@ -66,9 +122,105 @@ mod tests {
 
         assert_eq!(
             summary,
-            "recovery attempt 7 finalized record-abc at sequence 12; V1.2.14+ daemons finalize conservatively and retain the kernel VT structure (no VT deallocation). Keep daemon and CLI on matching revisions; older daemons may deallocate."
+            "recovery protocol v2: RetryAccepted recorded attempt 7 for record-abc at sequence 12; this confirms request acceptance only, not VT finalization or seat release. Inspect the record to verify Retained/Failed and seat state."
         );
-        assert!(!summary.contains("VT_DISALLOCATE"));
-        assert!(!summary.contains("deallocated"));
+        assert!(summary.contains("request acceptance only"));
+        assert!(!summary.contains("finalized successfully"));
+    }
+
+    #[test]
+    fn cli_v2_sends_one_v2_request_and_decodes_v2_retained_response() {
+        let (client, server) = seqpacket_pair();
+        let server_thread = std::thread::spawn(move || {
+            let packet = recv_packet(&server);
+            let request: RecoveryAdminEnvelope<RecoveryAdminRequest> =
+                serde_json::from_slice(&packet).unwrap();
+            assert_eq!(request.version, 2);
+            assert!(matches!(request.message, RecoveryAdminRequest::InspectVt { .. }));
+            send_packet(
+                &server,
+                &serde_json::to_vec(&RecoveryAdminEnvelope {
+                    version: 2,
+                    message: RecoveryAdminResponse::Inspection(Box::new(RecoveryVtInspection {
+                        seat: "seat0".to_owned(),
+                        record_id: "record-a".to_owned(),
+                        sequence: 4,
+                        target_vt: 7,
+                        quarantine_reason: None,
+                        operation_ledger: RecoveryOperationLedger {
+                            payload_kill: RecoveryOperationState::NotStarted,
+                            supervisor_unref: RecoveryOperationState::NotStarted,
+                            logind_termination: RecoveryOperationState::NotStarted,
+                            selinux_restore: RecoveryOperationState::NotStarted,
+                            vt_activation: RecoveryOperationState::NotStarted,
+                            vt_disallocate: RecoveryOperationState::Retained { attempt_id: 3 },
+                            runtime_release: RecoveryOperationState::Confirmed { attempt_id: 4 },
+                            record_resolution: RecoveryOperationState::Confirmed { attempt_id: 5 },
+                        },
+                        provenance: None,
+                        attempts: Vec::new(),
+                    })),
+                })
+                .unwrap(),
+            );
+        });
+        let request = RecoveryAdminRequest::InspectVt {
+            seat: "seat0".to_owned(),
+            record_id: "record-a".to_owned(),
+        };
+
+        let response = send_recovery_request_on_socket(&client, &request).unwrap();
+
+        assert!(matches!(
+            response,
+            RecoveryAdminResponse::Inspection(inspection)
+                if inspection.operation_ledger.vt_disallocate == RecoveryOperationState::Retained { attempt_id: 3 }
+        ));
+        server_thread.join().unwrap();
+        assert_eq!(RECOVERY_ADMIN_PROTOCOL_VERSION, 2);
+    }
+
+    #[test]
+    fn cli_v2_does_not_fallback_when_daemon_replies_with_v1() {
+        let (client, server) = seqpacket_pair();
+        let server_thread = std::thread::spawn(move || {
+            let packet = recv_packet(&server);
+            let request: RecoveryAdminEnvelope<RecoveryAdminRequest> =
+                serde_json::from_slice(&packet).unwrap();
+            assert_eq!(request.version, 2);
+            send_packet(
+                &server,
+                &serde_json::to_vec(&RecoveryAdminEnvelope {
+                    version: 1,
+                    message: RecoveryAdminResponse::Rejected {
+                        reason: "unsupported recovery administration protocol version".to_owned(),
+                        sequence: None,
+                    },
+                })
+                .unwrap(),
+            );
+            let mut buffer = [0_u8; 32];
+            let second = unsafe {
+                libc::recv(
+                    std::os::fd::AsRawFd::as_raw_fd(&server),
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len(),
+                    0,
+                )
+            };
+            assert_eq!(second, 0, "client sent an unexpected fallback request");
+        });
+        let request = RecoveryAdminRequest::RetryVtDisallocate {
+            seat: "seat0".to_owned(),
+            record_id: "record-a".to_owned(),
+            record_sequence: 3,
+            acknowledge_indeterminate: None,
+        };
+
+        let error = send_recovery_request_on_socket(&client, &request).unwrap_err();
+        drop(client);
+
+        assert!(matches!(error, CliError::RecoveryProtocol(ref reason) if reason == "unsupported response version"));
+        server_thread.join().unwrap();
     }
 }

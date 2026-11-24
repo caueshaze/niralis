@@ -21,6 +21,10 @@ fn all_fact_and_policy_categories_remain_explicit() {
         previous_boot_vt_operation_policy(DurableVtFinalizationState::Retained { attempt_id: 1 }),
         PreviousBootOperationPolicy::HistoricalRetained
     );
+    assert_eq!(
+        previous_boot_vt_operation_policy(DurableVtFinalizationState::Confirmed { attempt_id: 1 }),
+        PreviousBootOperationPolicy::HistoricalConfirmed
+    );
     let _ = PreviousBootOperationPolicy::CurrentBootInspectionRequired;
     let _ = CurrentIdentityObservation::Ambiguous;
     let _ = CurrentSeatRuntimeState::ClaimedByCurrentLifecycle;

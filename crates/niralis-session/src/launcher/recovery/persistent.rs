@@ -1,7 +1,7 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
-pub(crate) const RECOVERY_FORMAT_VERSION: u32 = 3;
+pub(crate) const RECOVERY_FORMAT_VERSION: u32 = 4;
 pub(crate) const MAX_RECOVERY_RECORD_BYTES: u64 = 128 * 1024;
 pub(crate) const MAX_RECOVERY_RECORDS: usize = 64;
 pub(crate) const DEFAULT_RECOVERY_DIR: &str = "/var/lib/niralis/recovery";

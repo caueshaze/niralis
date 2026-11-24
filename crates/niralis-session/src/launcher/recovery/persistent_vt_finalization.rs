@@ -40,7 +40,14 @@ impl PersistentRecoveryLedger {
             ));
         }
         next.operation_ledger.vt_disallocate = DurableVtFinalizationState::Retained { attempt_id };
+        Self::stamp_retained_schema(&mut next);
         let current = next.state.clone();
         self.commit_transition(next, &current)
+    }
+
+    fn stamp_retained_schema(record: &mut PersistentRecoveryRecord) {
+        if record.format_version == 3 {
+            record.format_version = RECOVERY_FORMAT_VERSION;
+        }
     }
 }

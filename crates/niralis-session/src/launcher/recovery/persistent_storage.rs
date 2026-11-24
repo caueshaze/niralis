@@ -203,8 +203,6 @@ impl PersistentRecoveryLedger {
         Ok(())
     }
     pub(crate) fn commit(&mut self, record: PersistentRecoveryRecord) -> io::Result<()> {
-        // A3.4.3a treats old ledgers as evidence.  Do not migrate a record
-        // merely because it was observed during startup.
         validate_record(&record)?;
         let path = self.record_path(&record.lifecycle_id)?;
         let tmp = self.directory.join(format!(".{}.tmp", record.lifecycle_id));

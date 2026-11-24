@@ -46,7 +46,7 @@ fn print_recovery_response(response: &RecoveryAdminResponse, json: bool) -> Resu
 
 fn retry_accepted_summary(attempt_id: u64, record_id: &str, sequence: u64) -> String {
     format!(
-        "recovery attempt {attempt_id} finalized {record_id} at sequence {sequence}; V1.2.14+ daemons finalize conservatively and retain the kernel VT structure (no VT deallocation). Keep daemon and CLI on matching revisions; older daemons may deallocate."
+        "recovery protocol v2: RetryAccepted recorded attempt {attempt_id} for {record_id} at sequence {sequence}; this confirms request acceptance only, not VT finalization or seat release. Inspect the record to verify Retained/Failed and seat state."
     )
 }
 

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub const RECOVERY_ADMIN_PROTOCOL_VERSION: u16 = 1;
+pub const RECOVERY_ADMIN_PROTOCOL_VERSION: u16 = 2;
 pub const MAX_RECOVERY_ADMIN_PACKET_BYTES: usize = 16 * 1024;
 pub const MAX_VT_BUSY_HOLDERS: usize = 32;
 pub const MAX_VT_INSPECTION_FAILURES: usize = 32;
@@ -151,4 +151,53 @@ pub enum RecoveryAdminResponse {
 pub struct RecoveryAdminEnvelope<T> {
     pub version: u16,
     pub message: T,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protocol_v2_round_trips_retained_response() {
+        let response = RecoveryAdminEnvelope {
+            version: RECOVERY_ADMIN_PROTOCOL_VERSION,
+            message: RecoveryAdminResponse::Inspection(Box::new(RecoveryVtInspection {
+                seat: "seat0".to_owned(),
+                record_id: "record-a".to_owned(),
+                sequence: 9,
+                target_vt: 7,
+                quarantine_reason: None,
+                operation_ledger: RecoveryOperationLedger {
+                    payload_kill: RecoveryOperationState::NotStarted,
+                    supervisor_unref: RecoveryOperationState::NotStarted,
+                    logind_termination: RecoveryOperationState::NotStarted,
+                    selinux_restore: RecoveryOperationState::NotStarted,
+                    vt_activation: RecoveryOperationState::NotStarted,
+                    vt_disallocate: RecoveryOperationState::Retained { attempt_id: 4 },
+                    runtime_release: RecoveryOperationState::Confirmed { attempt_id: 5 },
+                    record_resolution: RecoveryOperationState::Confirmed { attempt_id: 6 },
+                },
+                provenance: None,
+                attempts: Vec::new(),
+            })),
+        };
+        let encoded = serde_json::to_vec(&response).unwrap();
+        let decoded: RecoveryAdminEnvelope<RecoveryAdminResponse> =
+            serde_json::from_slice(&encoded).unwrap();
+
+        assert_eq!(decoded.version, 2);
+        assert_eq!(decoded.message, response.message);
+    }
+
+    #[test]
+    fn historical_confirmed_remains_distinct_from_retained() {
+        let historical = r#"{"Confirmed":{"attempt_id":17}}"#;
+        let confirmed = serde_json::from_str::<RecoveryOperationState>(historical).unwrap();
+        let retained = RecoveryOperationState::Retained { attempt_id: 17 };
+        assert_eq!(
+            confirmed,
+            RecoveryOperationState::Confirmed { attempt_id: 17 }
+        );
+        assert_ne!(confirmed, retained);
+    }
 }

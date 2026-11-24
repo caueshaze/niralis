@@ -192,6 +192,13 @@ fn send_recovery_request(
     {
         return Err(io::Error::last_os_error().into());
     }
+    send_recovery_request_on_socket(&socket, request)
+}
+
+fn send_recovery_request_on_socket(
+    socket: &OwnedFd,
+    request: &RecoveryAdminRequest,
+) -> Result<RecoveryAdminResponse, CliError> {
     let request = serde_json::to_vec(&RecoveryAdminEnvelope {
         version: RECOVERY_ADMIN_PROTOCOL_VERSION,
         message: request,

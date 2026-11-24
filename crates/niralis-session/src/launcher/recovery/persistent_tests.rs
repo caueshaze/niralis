@@ -1,6 +1,8 @@
 use super::*;
 use std::os::unix::fs::PermissionsExt;
 use tempfile::tempdir;
+#[path = "persistent_tests_compat.rs"]
+mod compat;
 #[path = "persistent_tests_storage.rs"]
 mod storage;
 #[path = "persistent_tests_terminal_vt.rs"]
@@ -116,11 +118,17 @@ fn unknown_format_is_rejected_without_deletion() {
     let records = dir.path().join("records");
     fs::create_dir_all(&records).unwrap();
     let path = records.join("bad.json");
-    fs::write(&path, br#"{\"format_version\":99}"#).unwrap();
+    let bytes = br#"{"format_version":99}"#;
+    fs::write(&path, bytes).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     let ledger = PersistentRecoveryLedger::open(&records, dir.path().join("lock")).unwrap();
     assert!(ledger.startup_quarantined());
     assert!(path.exists());
+    assert!(ledger.read_results().iter().any(|result| matches!(
+        result,
+        DurableRecoveryRecordReadResult::UnsupportedVersion { version: 99, .. }
+    )));
+    assert_eq!(fs::read(path).unwrap(), bytes);
 }
 
 #[cfg(any(test, feature = "supervisor-test-fixtures"))]

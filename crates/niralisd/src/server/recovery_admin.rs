@@ -91,27 +91,7 @@ where
             "invalid recovery administration packet size",
         ));
     }
-    let response = match serde_json::from_slice::<RecoveryAdminEnvelope<RecoveryAdminRequest>>(
-        &buffer[..received],
-    ) {
-        Ok(envelope) if envelope.version == RECOVERY_ADMIN_PROTOCOL_VERSION => {
-            match handler.handle_recovery_admin(envelope.message) {
-                Ok(message) => message,
-                Err(reason) => RecoveryAdminResponse::Rejected {
-                    reason,
-                    sequence: None,
-                },
-            }
-        }
-        Ok(_) => RecoveryAdminResponse::Rejected {
-            reason: "unsupported recovery administration protocol version".to_owned(),
-            sequence: None,
-        },
-        Err(_) => RecoveryAdminResponse::Rejected {
-            reason: "invalid recovery administration request".to_owned(),
-            sequence: None,
-        },
-    };
+    let response = response_for_packet(&buffer[..received], handler);
     let encoded = serde_json::to_vec(&RecoveryAdminEnvelope {
         version: RECOVERY_ADMIN_PROTOCOL_VERSION,
         message: response,
@@ -142,6 +122,35 @@ where
     }
     Ok(())
 }
+
+fn response_for_packet<H>(bytes: &[u8], handler: &H) -> RecoveryAdminResponse
+where
+    H: RecoveryAdminHandler,
+{
+    match serde_json::from_slice::<RecoveryAdminEnvelope<RecoveryAdminRequest>>(bytes) {
+        Ok(envelope) if envelope.version == RECOVERY_ADMIN_PROTOCOL_VERSION => {
+            match handler.handle_recovery_admin(envelope.message) {
+                Ok(message) => message,
+                Err(reason) => RecoveryAdminResponse::Rejected {
+                    reason,
+                    sequence: None,
+                },
+            }
+        }
+        Ok(_) => RecoveryAdminResponse::Rejected {
+            reason: "unsupported recovery administration protocol version".to_owned(),
+            sequence: None,
+        },
+        Err(_) => RecoveryAdminResponse::Rejected {
+            reason: "invalid recovery administration request".to_owned(),
+            sequence: None,
+        },
+    }
+}
+
+#[cfg(test)]
+#[path = "recovery_admin_tests.rs"]
+mod tests;
 
 fn peer_credentials(connection: &OwnedFd) -> io::Result<libc::ucred> {
     let mut credentials: libc::ucred = unsafe { zeroed() };
