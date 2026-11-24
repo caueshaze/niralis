@@ -14,6 +14,7 @@ test_names=(
     'launcher::recovery::systemd_pin::systemd_integration_tests::real_invocation_bound_unit_kill_empties_scope'
     'launcher::recovery::systemd_pin::systemd_integration_tests::real_unknown_scope_is_detected_without_kill'
     'launcher::recovery::systemd_pin::systemd_integration_tests::real_known_scope_matches_durable_invocation_identity'
+    'launcher::recovery::systemd_pin::systemd_integration_tests::real_divergent_invocation_id_is_rejected_without_kill_and_quarantined_by_inventory'
 )
 current_uid="$(id -u)"
 

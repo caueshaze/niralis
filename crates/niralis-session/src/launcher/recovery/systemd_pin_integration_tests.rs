@@ -138,6 +138,8 @@ fn real_known_scope_matches_durable_invocation_identity() {
     );
 }
 
+include!("systemd_pin_divergent_test.rs");
+
 fn matching_scope_record(scope: &SystemdScopeFixture) -> PersistentRecoveryRecord {
     PersistentRecoveryRecord {
         format_version: RECOVERY_FORMAT_VERSION,
