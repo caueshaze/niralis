@@ -22,9 +22,16 @@ fn write_ready_response(
         runtime,
         terminal_proof,
     } = payload;
-    let runtime_environment = match observed_runtime_environment(&runtime) {
-        Ok(environment) => environment,
-        Err(()) => return 1,
+    let runtime_environment = if child_pid == std::process::id() {
+        match observed_runtime_environment(&runtime) {
+            Ok(environment) => environment,
+            Err(()) => return 1,
+        }
+    } else {
+        match observed_synthetic_runtime_environment(&runtime) {
+            Ok(environment) => environment,
+            Err(()) => return 1,
+        }
     };
     let response = SessionChildEnvelope {
         version: SESSION_CHILD_PROTOCOL_VERSION,
@@ -77,16 +84,51 @@ fn write_ready_response(
 fn observed_runtime_environment(
     runtime: &SessionChildRuntimeContext,
 ) -> Result<SessionRuntimeEnvironmentProof, ()> {
-    let value = |key: &str| std::env::var(key).map_err(|_| ());
-    let imported_locale = runtime
-        .environment
-        .entries()
+    let observed_vars: Vec<(String, String)> = std::env::vars().collect();
+    observed_runtime_environment_from_vars(runtime, &observed_vars)
+}
+
+fn observed_synthetic_runtime_environment(
+    runtime: &SessionChildRuntimeContext,
+) -> Result<SessionRuntimeEnvironmentProof, ()> {
+    if !runtime.environment.is_complete() {
+        return Err(());
+    }
+    observed_runtime_environment_from_vars(runtime, runtime.environment.entries())
+}
+
+fn observed_runtime_environment_from_vars(
+    runtime: &SessionChildRuntimeContext,
+    observed_vars: &[(String, String)],
+) -> Result<SessionRuntimeEnvironmentProof, ()> {
+    let value = |key: &str| {
+        observed_vars
+            .iter()
+            .find_map(|(candidate, value)| (candidate == key).then(|| value.clone()))
+            .ok_or(())
+    };
+    let session_desktop = value("XDG_SESSION_DESKTOP")?;
+    if value("XDG_CURRENT_DESKTOP")? != session_desktop
+        || value("DESKTOP_SESSION")? != session_desktop
+    {
+        return Err(());
+    }
+    let mut imported_locale: Vec<(String, String)> = observed_vars
         .iter()
         .filter(|(key, _)| key == "LANG" || key == "LANGUAGE" || key.starts_with("LC_"))
         .cloned()
         .collect();
-    let forbidden_variables_present = std::env::vars()
-        .filter_map(|(key, _)| (!runtime.environment.entries().iter().any(|(allowed, _)| allowed == &key)).then_some(key))
+    imported_locale.sort_by(|left, right| left.0.cmp(&right.0));
+    let forbidden_variables_present = observed_vars
+        .iter()
+        .filter(|(key, _)| {
+            !runtime
+                .environment
+                .entries()
+                .iter()
+                .any(|(allowed, _)| allowed == key)
+        })
+        .map(|(key, _)| key.clone())
         .collect();
     Ok(SessionRuntimeEnvironmentProof {
         home: SessionChildUnixPath::new(std::path::Path::new(&value("HOME")?)).map_err(|_| ())?,
@@ -96,12 +138,15 @@ fn observed_runtime_environment(
         path: value("PATH")?,
         session_type: value("XDG_SESSION_TYPE")?,
         session_class: value("XDG_SESSION_CLASS")?,
-        session_desktop: value("XDG_SESSION_DESKTOP")?,
+        session_desktop,
         session_id: value("XDG_SESSION_ID")?,
-        runtime_dir: SessionChildUnixPath::new(std::path::Path::new(&value("XDG_RUNTIME_DIR")?)).map_err(|_| ())?,
+        runtime_dir: SessionChildUnixPath::new(std::path::Path::new(&value("XDG_RUNTIME_DIR")?))
+            .map_err(|_| ())?,
         seat: value("XDG_SEAT")?,
         vtnr: value("XDG_VTNR")?.parse().map_err(|_| ())?,
-        dbus_session_bus_address: std::env::var("DBUS_SESSION_BUS_ADDRESS").ok(),
+        dbus_session_bus_address: observed_vars.iter().find_map(|(candidate, value)| {
+            (candidate == "DBUS_SESSION_BUS_ADDRESS").then(|| value.clone())
+        }),
         imported_locale,
         forbidden_variables_present,
         user_bus_connected: true,

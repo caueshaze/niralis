@@ -212,26 +212,24 @@ fn child_core_writes_ready_from_observed_applied_credentials() {
         calls: AtomicUsize::new(0),
         target: Mutex::new(None),
     };
+    let expectation = sealed_expectation(runtime());
     let mut output = Vec::new();
-    let code = super::run_child_process_with_dropper(
-        Cursor::new(request(1000)),
-        &mut output,
-        &dropper,
-        42,
-    );
+    let code =
+        super::run_child_process_with_dropper(Cursor::new(request(1000)), &mut output, &dropper, 42);
     assert_eq!(code, 0);
     assert_eq!(dropper.calls.load(Ordering::SeqCst), 1);
     assert_eq!(dropper.target.lock().unwrap().as_ref().unwrap().uid, 1000);
     let response: SessionChildEnvelope<SessionChildResponse> =
         serde_json::from_slice(&output[..output.len() - 1]).expect("response should parse");
-    match response.message {
-        SessionChildResponse::Ready {
-            applied_credentials,
-            ..
-        } => {
-            assert_eq!(applied_credentials.uid, 1000);
-            assert_eq!(applied_credentials.supplementary_gids, vec![10, 20]);
-        }
-        other => panic!("unexpected response: {other:?}"),
-    }
+    let report = super::validate_ready_response(response.message, &expectation, 42, false)
+        .expect("ready response from child core must satisfy strict validation");
+    assert_eq!(report.applied_credentials.uid, 1000);
+    assert_eq!(report.applied_credentials.supplementary_gids, vec![10, 20]);
+    assert_eq!(report.runtime_environment.home, expectation.runtime.home);
+    assert_eq!(report.runtime_environment.user, "canonical-user");
+    assert_eq!(report.runtime_environment.logname, "canonical-user");
+    assert_eq!(report.runtime_environment.session_desktop, "niri");
+    assert_eq!(report.runtime_environment.seat, "seat0");
+    assert_eq!(report.runtime_environment.vtnr, 1);
+    assert!(report.runtime_environment.forbidden_variables_present.is_empty());
 }

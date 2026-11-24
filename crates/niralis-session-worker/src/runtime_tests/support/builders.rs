@@ -45,7 +45,7 @@ pub(super) fn identity() -> UnixIdentity {
         username: "caue".to_owned(),
         uid: 1000,
         gid: 1000,
-        home: "/home/caue".into(),
+        home: "/".into(),
         shell: "/bin/bash".into(),
     }
 }

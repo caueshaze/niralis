@@ -195,6 +195,11 @@ pub(crate) fn run_child_process_with_dependencies(
         return 1;
     }
 
+    if !runtime.environment.is_complete() {
+        let _ = write_rejection(&mut writer, SessionChildErrorCode::InvalidRuntimeContext);
+        return 1;
+    }
+
     write_ready_response(
         &mut writer,
         ReadyResponsePayload {
