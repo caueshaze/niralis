@@ -1,3 +1,4 @@
+use super::persistent_vt_finalization::generic_operation_to_vt_state;
 use super::*;
 use std::io;
 
@@ -75,17 +76,18 @@ impl PersistentRecoveryLedger {
         result: crate::TerminalVtCleanupResult,
     ) -> io::Result<()> {
         let mut next = self.record_for_operation(id)?;
-        let expected = match &result {
-            crate::TerminalVtCleanupResult::Prepared { .. } => {
-                next.operation_ledger.vt_cleanup_prepare
-            }
+        let intent_matches = match &result {
+            crate::TerminalVtCleanupResult::Prepared { .. } => matches!(
+                next.operation_ledger.vt_cleanup_prepare,
+                DurableOperationState::IntentPersisted { attempt_id: expected } if expected == attempt_id
+            ),
             crate::TerminalVtCleanupResult::Released
-            | crate::TerminalVtCleanupResult::VtDisallocateBusy => {
-                next.operation_ledger.vt_disallocate
-            }
+            | crate::TerminalVtCleanupResult::VtDisallocateBusy => matches!(
+                next.operation_ledger.vt_disallocate,
+                DurableVtFinalizationState::IntentPersisted { attempt_id: expected } if expected == attempt_id
+            ),
         };
-        if !matches!(expected, DurableOperationState::IntentPersisted { attempt_id: expected } if expected == attempt_id)
-        {
+        if !intent_matches {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "terminal VT result does not match its durable intent",
@@ -94,11 +96,11 @@ impl PersistentRecoveryLedger {
         let state = match &result {
             crate::TerminalVtCleanupResult::Released => {
                 next.operation_ledger.vt_disallocate =
-                    DurableOperationState::Confirmed { attempt_id };
+                    DurableVtFinalizationState::Retained { attempt_id };
                 "started"
             }
             crate::TerminalVtCleanupResult::VtDisallocateBusy => {
-                next.operation_ledger.vt_disallocate = DurableOperationState::Failed {
+                next.operation_ledger.vt_disallocate = DurableVtFinalizationState::Failed {
                     attempt_id,
                     failure_class: libc::EBUSY,
                 };
@@ -128,7 +130,7 @@ impl PersistentRecoveryLedger {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "recovery record"))
     }
 
-    fn commit_transition(
+    pub(super) fn commit_transition(
         &mut self,
         mut next: PersistentRecoveryRecord,
         state: &str,
@@ -219,7 +221,9 @@ impl PersistentRecoveryLedger {
             "selinux_restore" => next.operation_ledger.selinux_restore = state,
             "vt_activation" => next.operation_ledger.vt_activation = state,
             "vt_cleanup_prepare" => next.operation_ledger.vt_cleanup_prepare = state,
-            "vt_disallocate" => next.operation_ledger.vt_disallocate = state,
+            "vt_disallocate" => {
+                next.operation_ledger.vt_disallocate = generic_operation_to_vt_state(state)
+            }
             "runtime_release" => next.operation_ledger.runtime_release = state,
             "record_resolution" => next.operation_ledger.record_resolution = state,
             _ => {

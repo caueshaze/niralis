@@ -31,15 +31,19 @@ pub(super) fn log_previous_boot_plan(
     record: &PreviousBootRecoveryRecord,
     plan: &PreviousBootRecoveryPlan,
 ) {
-    let policies = [
+    let mut policies = vec![
         record.record.operation_ledger.payload_kill,
         record.record.operation_ledger.supervisor_unref,
         record.record.operation_ledger.logind_termination,
-        record.record.operation_ledger.vt_disallocate,
         record.record.operation_ledger.runtime_release,
         record.record.operation_ledger.record_resolution,
     ]
-    .map(previous_boot_operation_policy);
+    .into_iter()
+    .map(previous_boot_operation_policy)
+    .collect::<Vec<_>>();
+    policies.push(previous_boot_vt_operation_policy(
+        record.record.operation_ledger.vt_disallocate,
+    ));
     match plan {
         PreviousBootRecoveryPlan::ResolveHistoricalRecord
         | PreviousBootRecoveryPlan::FinalizeAlreadyResolvedRecord => {

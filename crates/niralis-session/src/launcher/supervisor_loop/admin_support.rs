@@ -14,7 +14,7 @@ pub(super) fn operation_ledger(ledger: &DurableOperationLedger) -> crate::Recove
         logind_termination: operation_state(ledger.logind_termination),
         selinux_restore: operation_state(ledger.selinux_restore),
         vt_activation: operation_state(ledger.vt_activation),
-        vt_disallocate: operation_state(ledger.vt_disallocate),
+        vt_disallocate: vt_finalization_state(ledger.vt_disallocate),
         runtime_release: operation_state(ledger.runtime_release),
         record_resolution: operation_state(ledger.record_resolution),
     }
@@ -76,6 +76,31 @@ fn operation_state(state: DurableOperationState) -> crate::RecoveryOperationStat
             failure_class,
         },
         DurableOperationState::Indeterminate { attempt_id, stage } => {
+            crate::RecoveryOperationState::Indeterminate { attempt_id, stage }
+        }
+    }
+}
+
+fn vt_finalization_state(state: DurableVtFinalizationState) -> crate::RecoveryOperationState {
+    match state {
+        DurableVtFinalizationState::NotStarted => crate::RecoveryOperationState::NotStarted,
+        DurableVtFinalizationState::IntentPersisted { attempt_id } => {
+            crate::RecoveryOperationState::IntentPersisted { attempt_id }
+        }
+        DurableVtFinalizationState::Confirmed { attempt_id } => {
+            crate::RecoveryOperationState::Confirmed { attempt_id }
+        }
+        DurableVtFinalizationState::Retained { attempt_id } => {
+            crate::RecoveryOperationState::Retained { attempt_id }
+        }
+        DurableVtFinalizationState::Failed {
+            attempt_id,
+            failure_class,
+        } => crate::RecoveryOperationState::Failed {
+            attempt_id,
+            failure_class,
+        },
+        DurableVtFinalizationState::Indeterminate { attempt_id, stage } => {
             crate::RecoveryOperationState::Indeterminate { attempt_id, stage }
         }
     }

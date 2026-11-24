@@ -119,6 +119,7 @@ impl SameBootRecoveryAuthority {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PreviousBootOperationPolicy {
     HistoricalConfirmed,
+    HistoricalRetained,
     HistoricalFailed,
     HistoricalIndeterminateNeverReplay,
     CurrentBootInspectionRequired,

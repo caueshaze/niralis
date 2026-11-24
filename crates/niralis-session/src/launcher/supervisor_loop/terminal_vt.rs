@@ -154,7 +154,7 @@ impl SupervisorLoopState {
                 )
                 || !matches!(
                     record.operation_ledger.vt_disallocate,
-                    DurableOperationState::NotStarted
+                    DurableVtFinalizationState::NotStarted
                 )
                 || record.vt_cleanup_snapshot.is_none()
             {

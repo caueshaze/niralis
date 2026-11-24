@@ -114,6 +114,7 @@ pub enum RecoveryOperationState {
     NotStarted,
     IntentPersisted { attempt_id: u64 },
     Confirmed { attempt_id: u64 },
+    Retained { attempt_id: u64 },
     Failed { attempt_id: u64, failure_class: i32 },
     Indeterminate { attempt_id: u64, stage: u8 },
 }

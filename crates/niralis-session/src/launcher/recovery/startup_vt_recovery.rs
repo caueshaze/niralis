@@ -9,16 +9,19 @@ pub(crate) fn reconcile_startup_vt(
     let record = &snapshot.record;
     let vt = persisted_vt_identity(record)?;
     match record.operation_ledger.vt_disallocate {
-        DurableOperationState::Confirmed { .. } => return Ok(()),
-        DurableOperationState::Failed { failure_class, .. } if failure_class == libc::EBUSY => {
+        DurableVtFinalizationState::Confirmed { .. }
+        | DurableVtFinalizationState::Retained { .. } => return Ok(()),
+        DurableVtFinalizationState::Failed { failure_class, .. }
+            if failure_class == libc::EBUSY =>
+        {
             return Err(StartupRecoveryFailure::VtDisallocateBusy)
         }
-        DurableOperationState::IntentPersisted { .. }
-        | DurableOperationState::Failed { .. }
-        | DurableOperationState::Indeterminate { .. } => {
+        DurableVtFinalizationState::IntentPersisted { .. }
+        | DurableVtFinalizationState::Failed { .. }
+        | DurableVtFinalizationState::Indeterminate { .. } => {
             return Err(StartupRecoveryFailure::LogindIdentityChanged)
         }
-        DurableOperationState::NotStarted => {}
+        DurableVtFinalizationState::NotStarted => {}
     }
     let attempt = record.sequence.saturating_add(3);
     let proof = boundary_proof.ok_or(StartupRecoveryFailure::BoundaryIdentityChanged)?;
@@ -48,11 +51,7 @@ pub(crate) fn reconcile_startup_vt(
         &owner,
     ) {
         Ok(()) => ledger
-            .operation_confirmed(
-                &next_snapshot.record.lifecycle_id,
-                "vt_disallocate",
-                attempt,
-            )
+            .operation_retained(&next_snapshot.record.lifecycle_id, attempt)
             .map_err(|_| StartupRecoveryFailure::UnsupportedRehydration),
         Err(SupervisorRecoveryError::VtDisallocateBusy) => {
             ledger

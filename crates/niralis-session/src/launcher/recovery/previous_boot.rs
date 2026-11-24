@@ -13,9 +13,12 @@ mod planner;
 mod tests;
 #[path = "previous_boot_types.rs"]
 mod types;
+#[path = "previous_boot_vt_policy.rs"]
+mod vt_policy;
 
 pub(crate) use planner::*;
 pub(crate) use types::*;
+pub(crate) use vt_policy::*;
 
 #[cfg(feature = "supervisor-test-fixtures")]
 const _: fn() = fixtures::controlled_previous_boot_host_for_fixture_linkage;

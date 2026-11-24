@@ -46,7 +46,7 @@ pub(crate) fn can_retry_coherent_absent_boundary(record: &PersistentRecoveryReco
                 selinux_restore: DurableOperationState::NotStarted,
                 vt_activation: DurableOperationState::NotStarted,
                 vt_cleanup_prepare: DurableOperationState::NotStarted,
-                vt_disallocate: DurableOperationState::NotStarted,
+                vt_disallocate: DurableVtFinalizationState::NotStarted,
                 runtime_release: DurableOperationState::NotStarted,
                 record_resolution: DurableOperationState::NotStarted,
             }

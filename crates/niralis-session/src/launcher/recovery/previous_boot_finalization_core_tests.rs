@@ -11,7 +11,7 @@ fn finalization_attempts_follow_historical_attempts() {
     };
     value.operation_ledger.logind_termination =
         DurableOperationState::IntentPersisted { attempt_id: 3 };
-    value.operation_ledger.vt_disallocate = DurableOperationState::Indeterminate {
+    value.operation_ledger.vt_disallocate = DurableVtFinalizationState::Indeterminate {
         attempt_id: 4,
         stage: 1,
     };

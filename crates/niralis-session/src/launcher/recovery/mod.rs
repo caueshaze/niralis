@@ -100,6 +100,8 @@ mod persistent_record_set;
 mod persistent_taxonomy;
 mod persistent_validation;
 mod persistent_validation_helpers;
+mod persistent_vt_finalization;
+mod persistent_vt_taxonomy;
 mod previous_boot;
 mod previous_boot_finalization;
 mod previous_boot_finalization_storage;
@@ -213,9 +215,6 @@ pub(crate) use fixture_provider::*;
 ))]
 pub(crate) use fixture_startup::*;
 pub(crate) use persistent::*;
-pub(crate) use persistent_taxonomy::*;
-pub(crate) use persistent_validation::*;
-pub(crate) use persistent_validation_helpers::*;
 pub(crate) use previous_boot::*;
 pub(crate) use previous_boot_finalization::*;
 pub(crate) use previous_boot_finalization_storage::*;
@@ -244,6 +243,8 @@ pub(crate) use systemd_rehydrate::*;
 pub(crate) use unknown_scope::*;
 pub(crate) use {
     linux_provider::*, logind_cleanup::*, logind_identity::*, logind_recovery_effects::*, model::*,
-    owner_watch::*, owner_watch_authority::*, owner_watch_open::*,
+    owner_watch::*, owner_watch_authority::*, owner_watch_open::*, vt::*, vt_admin_effects::*,
+    vt_busy::*, vt_recovery_effects::*,
 };
-pub(crate) use {vt::*, vt_admin_effects::*, vt_busy::*, vt_recovery_effects::*};
+pub(crate) use {persistent_taxonomy::*, persistent_vt_taxonomy::*};
+pub(crate) use {persistent_validation::*, persistent_validation_helpers::*};

@@ -129,18 +129,16 @@ pub(crate) fn validate_historical_record(
     {
         violations.push(HistoricalInvariantViolation::InvalidBootId);
     }
-    let states = [
+    let attempts = [
         record.operation_ledger.payload_kill,
         record.operation_ledger.supervisor_unref,
         record.operation_ledger.logind_termination,
         record.operation_ledger.selinux_restore,
         record.operation_ledger.vt_activation,
-        record.operation_ledger.vt_disallocate,
-        record.operation_ledger.record_resolution,
-        record.operation_ledger.runtime_release,
     ];
-    let attempts = states
-        .into_iter()
+    let mut attempts = attempts
+        .iter()
+        .copied()
         .filter_map(|state| match state {
             DurableOperationState::NotStarted => None,
             DurableOperationState::IntentPersisted { attempt_id }
@@ -149,6 +147,23 @@ pub(crate) fn validate_historical_record(
             | DurableOperationState::Indeterminate { attempt_id, .. } => Some(attempt_id),
         })
         .collect::<Vec<_>>();
+    attempts.extend(vt_finalization_attempt(
+        record.operation_ledger.vt_disallocate,
+    ));
+    attempts.extend(
+        [
+            record.operation_ledger.record_resolution,
+            record.operation_ledger.runtime_release,
+        ]
+        .into_iter()
+        .filter_map(|state| match state {
+            DurableOperationState::NotStarted => None,
+            DurableOperationState::IntentPersisted { attempt_id }
+            | DurableOperationState::Confirmed { attempt_id }
+            | DurableOperationState::Failed { attempt_id, .. }
+            | DurableOperationState::Indeterminate { attempt_id, .. } => Some(attempt_id),
+        }),
+    );
     if attempts.contains(&0) {
         violations.push(HistoricalInvariantViolation::AttemptIdZero);
         violations.push(HistoricalInvariantViolation::ResultWithoutIntent);
@@ -202,19 +217,7 @@ pub(crate) fn validate_historical_record(
             violations.push(HistoricalInvariantViolation::ConflictingTerminalResult);
         }
     }
-    if record.vt_recovery_attempts.iter().any(|attempt| {
-        matches!(
-            attempt.state,
-            crate::VtRecoveryAttemptState::Confirmed
-                | crate::VtRecoveryAttemptState::Failed { .. }
-                | crate::VtRecoveryAttemptState::Indeterminate
-        ) && !matches!(
-            record.operation_ledger.vt_disallocate,
-            DurableOperationState::Confirmed { .. }
-                | DurableOperationState::Failed { .. }
-                | DurableOperationState::Indeterminate { .. }
-        )
-    }) {
+    if vt_attempt_missing_finalization_result(record) {
         violations.push(HistoricalInvariantViolation::ResultWithoutIntent);
     }
     violations.sort_by_key(|violation| format!("{violation:?}"));

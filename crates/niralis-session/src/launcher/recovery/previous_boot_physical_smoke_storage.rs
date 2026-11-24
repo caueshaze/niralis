@@ -56,7 +56,7 @@ pub(super) fn seed_record(
             selinux_restore: DurableOperationState::NotStarted,
             vt_activation: DurableOperationState::NotStarted,
             vt_cleanup_prepare: DurableOperationState::NotStarted,
-            vt_disallocate: DurableOperationState::Indeterminate {
+            vt_disallocate: DurableVtFinalizationState::Indeterminate {
                 attempt_id: 4,
                 stage: 1,
             },

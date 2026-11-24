@@ -17,6 +17,10 @@ fn all_fact_and_policy_categories_remain_explicit() {
         previous_boot_operation_policy(DurableOperationState::NotStarted),
         PreviousBootOperationPolicy::EligibleForReadOnlyResolutionPlanning
     );
+    assert_eq!(
+        previous_boot_vt_operation_policy(DurableVtFinalizationState::Retained { attempt_id: 1 }),
+        PreviousBootOperationPolicy::HistoricalRetained
+    );
     let _ = PreviousBootOperationPolicy::CurrentBootInspectionRequired;
     let _ = CurrentIdentityObservation::Ambiguous;
     let _ = CurrentSeatRuntimeState::ClaimedByCurrentLifecycle;

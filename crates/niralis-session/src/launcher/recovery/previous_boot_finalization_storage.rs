@@ -210,7 +210,6 @@ pub(crate) fn historical_not_replayed(
             "logind_termination",
             record.operation_ledger.logind_termination,
         ),
-        ("vt_disallocate", record.operation_ledger.vt_disallocate),
     ]
     .into_iter()
     .filter_map(|(operation, state)| match state {
@@ -223,6 +222,20 @@ pub(crate) fn historical_not_replayed(
         DurableOperationState::NotStarted
         | DurableOperationState::Confirmed { .. }
         | DurableOperationState::Failed { .. } => None,
+    })
+    .chain(match record.operation_ledger.vt_disallocate {
+        DurableVtFinalizationState::IntentPersisted { attempt_id }
+        | DurableVtFinalizationState::Indeterminate { attempt_id, .. } => {
+            Some(HistoricalNotReplayed {
+                operation: "vt_disallocate".to_owned(),
+                attempt_id: Some(attempt_id),
+                original_state: format!("{:?}", record.operation_ledger.vt_disallocate),
+            })
+        }
+        DurableVtFinalizationState::NotStarted
+        | DurableVtFinalizationState::Confirmed { .. }
+        | DurableVtFinalizationState::Retained { .. }
+        | DurableVtFinalizationState::Failed { .. } => None,
     })
     .collect()
 }

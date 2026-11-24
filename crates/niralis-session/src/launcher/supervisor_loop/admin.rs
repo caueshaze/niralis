@@ -169,7 +169,7 @@ impl SupervisorLoopState {
                             return Ok(reject("VT state changed after administrative ioctl", None));
                         }
                         ledger
-                            .operation_confirmed(&record_id, "vt_disallocate", id)
+                            .operation_retained(&record_id, id)
                             .map_err(|_| SessionError::PersistentRecoveryUnavailable)?;
                         ledger
                             .finish_vt_recovery_attempt(

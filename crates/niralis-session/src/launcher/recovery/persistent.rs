@@ -83,6 +83,32 @@ pub(crate) enum DurableOperationState {
     },
 }
 
+/// Persisted VT finalization distinguishes a historical successful ioctl from
+/// the conservative policy that closes/restores resources but retains the
+/// kernel console structure. The `Confirmed` variant remains for old records.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum DurableVtFinalizationState {
+    #[default]
+    NotStarted,
+    IntentPersisted {
+        attempt_id: u64,
+    },
+    Confirmed {
+        attempt_id: u64,
+    },
+    Retained {
+        attempt_id: u64,
+    },
+    Failed {
+        attempt_id: u64,
+        failure_class: i32,
+    },
+    Indeterminate {
+        attempt_id: u64,
+        stage: u8,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DurableOperationLedger {
@@ -93,7 +119,7 @@ pub(crate) struct DurableOperationLedger {
     pub(crate) vt_activation: DurableOperationState,
     #[serde(default)]
     pub(crate) vt_cleanup_prepare: DurableOperationState,
-    pub(crate) vt_disallocate: DurableOperationState,
+    pub(crate) vt_disallocate: DurableVtFinalizationState,
     pub(crate) runtime_release: DurableOperationState,
     pub(crate) record_resolution: DurableOperationState,
 }
@@ -108,7 +134,7 @@ impl Default for DurableOperationLedger {
             selinux_restore: state,
             vt_activation: state,
             vt_cleanup_prepare: state,
-            vt_disallocate: state,
+            vt_disallocate: DurableVtFinalizationState::NotStarted,
             runtime_release: state,
             record_resolution: state,
         }

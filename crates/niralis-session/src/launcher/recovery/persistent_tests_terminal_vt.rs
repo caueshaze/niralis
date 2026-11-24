@@ -41,7 +41,7 @@ fn worker_vt_cleanup_journal_preserves_prepared_snapshot_until_confirmation() {
     );
     assert_eq!(
         item.operation_ledger.vt_disallocate,
-        DurableOperationState::NotStarted
+        DurableVtFinalizationState::NotStarted
     );
 
     let final_attempt = item.sequence + 1;
@@ -59,14 +59,14 @@ fn worker_vt_cleanup_journal_preserves_prepared_snapshot_until_confirmation() {
     assert_eq!(item.sequence, 5);
     assert_eq!(
         item.operation_ledger.vt_disallocate,
-        DurableOperationState::Confirmed {
+        DurableVtFinalizationState::Retained {
             attempt_id: final_attempt
         }
     );
 }
 
 #[test]
-fn final_ioctl_intent_survives_restart_without_becoming_a_prepare_intent() {
+fn legacy_finalization_intent_survives_restart_without_becoming_a_prepare_intent() {
     let dir = tempdir().unwrap();
     let records = dir.path().join("records");
     let lock = dir.path().join("lock");
@@ -108,6 +108,21 @@ fn final_ioctl_intent_survives_restart_without_becoming_a_prepare_intent() {
     ));
     assert!(matches!(
         item.operation_ledger.vt_disallocate,
-        DurableOperationState::IntentPersisted { attempt_id: 4 }
+        DurableVtFinalizationState::IntentPersisted { attempt_id: 4 }
     ));
+}
+
+#[test]
+fn legacy_ioctl_confirmation_and_new_retention_outcome_remain_distinct() {
+    let old =
+        serde_json::from_str::<DurableVtFinalizationState>(r#"{"Confirmed":{"attempt_id":7}}"#)
+            .unwrap();
+    assert_eq!(old, DurableVtFinalizationState::Confirmed { attempt_id: 7 });
+
+    let retained = DurableVtFinalizationState::Retained { attempt_id: 8 };
+    let encoded = serde_json::to_string(&retained).unwrap();
+    assert_eq!(
+        serde_json::from_str::<DurableVtFinalizationState>(&encoded).unwrap(),
+        retained
+    );
 }
