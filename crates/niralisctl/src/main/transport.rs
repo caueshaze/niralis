@@ -32,10 +32,7 @@ fn print_recovery_response(response: &RecoveryAdminResponse, json: bool) -> Resu
             record_id,
             sequence,
             attempt_id,
-        } => println!(
-            "recovery attempt {} completed for {} at sequence {}",
-            attempt_id, record_id, sequence
-        ),
+        } => println!("{}", retry_accepted_summary(*attempt_id, record_id, *sequence)),
         RecoveryAdminResponse::Rejected { reason, sequence } => println!(
             "recovery rejected: {}{}",
             reason,
@@ -45,6 +42,12 @@ fn print_recovery_response(response: &RecoveryAdminResponse, json: bool) -> Resu
         ),
     }
     Ok(())
+}
+
+fn retry_accepted_summary(attempt_id: u64, record_id: &str, sequence: u64) -> String {
+    format!(
+        "recovery attempt {attempt_id} finalized {record_id} at sequence {sequence}; V1.2.14+ daemons finalize conservatively and retain the kernel VT structure (no VT deallocation). Keep daemon and CLI on matching revisions; older daemons may deallocate."
+    )
 }
 
 fn read_password_line(mut reader: impl BufRead) -> Result<String, CliError> {

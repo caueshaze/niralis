@@ -5,6 +5,9 @@ recovery reaches the legacy `vt_disallocate_busy` quarantine. It is an
 incident/recovery interface, not a normal login or greeter API. The operation
 name remains for protocol compatibility; it restores terminal context and
 releases recovery authority while retaining the kernel VT structure for reuse.
+The text summary from `niralisctl` states this conservative result for V1.2.14+
+daemons and warns that older daemons may still deallocate the VT. Keep the CLI
+and daemon on matching revisions; mixed daemon/CLI revisions are unsupported.
 
 ## Access boundary
 
@@ -51,6 +54,11 @@ the recovery boundary. A failed precondition is persisted as `Rejected` when
 appropriate and does not restore state or release the seat. A crash after a persisted intent is
 `Indeterminate`; a later command requires the exact
 `--acknowledge-indeterminate ATTEMPT_ID`.
+
+`RetryAccepted` means this daemon completed the accepted recovery attempt; it
+does not mean that the legacy command name's deallocation occurred. In
+V1.2.14+ the VT structure is retained. No downgrade procedure is supported or
+validated; do not run an older daemon against a ledger written by a newer one.
 
 Do not repeat a command after `EBUSY`, `Rejected`, or `Indeterminate` merely
 because time passed. Inspect the durable result and resolve the external cause

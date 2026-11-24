@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod tests {
-    use super::{read_password_line, response_error};
+    use super::{read_password_line, response_error, retry_accepted_summary};
     use niralis_protocol::{NiralisResponse, SessionInfo, SessionKind};
     use std::io::Cursor;
 
@@ -58,5 +58,17 @@ mod tests {
             },
         })
         .is_none());
+    }
+
+    #[test]
+    fn retry_vt_summary_says_structure_is_retained_without_deallocation() {
+        let summary = retry_accepted_summary(7, "record-abc", 12);
+
+        assert_eq!(
+            summary,
+            "recovery attempt 7 finalized record-abc at sequence 12; V1.2.14+ daemons finalize conservatively and retain the kernel VT structure (no VT deallocation). Keep daemon and CLI on matching revisions; older daemons may deallocate."
+        );
+        assert!(!summary.contains("VT_DISALLOCATE"));
+        assert!(!summary.contains("deallocated"));
     }
 }
