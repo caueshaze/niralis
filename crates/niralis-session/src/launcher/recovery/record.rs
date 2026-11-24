@@ -3,7 +3,7 @@ use super::*;
 #[derive(Debug)]
 pub(crate) enum SupervisorRecoveryState {
     WorkerSpawned {
-        previous_vt: PreviousVtIdentity,
+        previous_vt: CapturedPreviousVt,
     },
     PayloadPrepared {
         payload: SupervisorPreparedPayload,
@@ -41,7 +41,7 @@ pub(crate) enum SupervisorRecoveryState {
 #[derive(Debug)]
 pub(crate) enum SupervisorRetainedRecoveryIdentity {
     PrePayload {
-        previous_vt: PreviousVtIdentity,
+        previous_vt: CapturedPreviousVt,
     },
     Payload {
         payload: Box<SupervisorPreparedPayload>,
@@ -51,6 +51,8 @@ pub(crate) enum SupervisorRetainedRecoveryIdentity {
 
 #[derive(Debug)]
 pub(crate) struct SupervisorSessionRecoveryRecord {
+    pub(crate) seat: String,
+    pub(crate) seat_generation: u64,
     pub(crate) lifecycle_id: String,
     pub(crate) worker_pid: u32,
     pub(crate) launcher_pid: u32,
@@ -63,12 +65,16 @@ pub(crate) struct SupervisorSessionRecoveryRecord {
 impl SupervisorSessionRecoveryRecord {
     pub(crate) fn worker_spawned(
         lifecycle_id: String,
+        seat: String,
+        seat_generation: u64,
         worker_pid: u32,
         launcher_pid: u32,
         session: &StartedSession,
-        previous_vt: PreviousVtIdentity,
+        previous_vt: CapturedPreviousVt,
     ) -> Self {
         Self {
+            seat,
+            seat_generation,
             lifecycle_id,
             worker_pid,
             launcher_pid,

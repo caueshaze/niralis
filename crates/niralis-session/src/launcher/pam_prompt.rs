@@ -7,6 +7,7 @@ fn forward_pam_prompt(
     prompt: niralis_protocol::PamPromptEnvelope,
     worker_id: &str,
     worker_pid: u32,
+    seat: &str,
     generation: u64,
     attempt_id: u64,
     conversation: Option<&std::sync::Arc<dyn crate::PamConversationTransport>>,
@@ -15,7 +16,7 @@ fn forward_pam_prompt(
     if event_worker_id != worker_id
         || expected_worker_pid != worker_pid
         || prompt.validate_shape().is_err()
-        || !valid_transaction(&transaction, worker_id, generation, attempt_id, "reserved")
+        || !valid_transaction(&transaction, worker_id, seat, generation, attempt_id, "reserved")
     {
         return Err(SessionError::WorkerProtocolFailed);
     }

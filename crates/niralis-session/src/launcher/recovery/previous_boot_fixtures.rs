@@ -76,8 +76,8 @@ impl PreviousBootInspectionHost for ControlledPreviousBootInspectionHost {
             .ok_or(PreviousBootInspectionError::Unavailable)?;
         facts.vt = request
             .record
-            .record
-            .target_vt
+            .historical_console_context()
+            .target_vt_for_inspection
             .and_then(|vt| self.vts.get(&vt).cloned());
         facts.has_newer_record_for_seat = request.records.iter().any(|other| {
             other.seat == request.record.record.seat

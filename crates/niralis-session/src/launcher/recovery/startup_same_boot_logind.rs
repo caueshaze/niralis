@@ -12,6 +12,9 @@ pub(crate) fn reconcile_logind_and_vt(
         .map_err(|_| StartupRecoveryFailure::LogindOwnerChanged)?;
     let owner = logind_owner().map_err(|_| StartupRecoveryFailure::LogindOwnerChanged)?;
     let record = &snapshot.record;
+    let durable_vt = record
+        .durable_vt_context()
+        .ok_or(StartupRecoveryFailure::LogindIdentityChanged)?;
     let Some(id) = record
         .logind_session_id
         .as_deref()
@@ -42,7 +45,7 @@ pub(crate) fn reconcile_logind_and_vt(
             || session.uid != record.uid
             || session.leader != record.worker_pid
             || session.seat != record.seat
-            || Some(session.vt_number) != record.target_vt
+            || session.vt_number != durable_vt.target.number
         {
             return Err(StartupRecoveryFailure::LogindIdentityChanged);
         }

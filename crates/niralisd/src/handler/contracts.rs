@@ -1,0 +1,49 @@
+use niralis_protocol::{NiralisRequest, NiralisResponse};
+use std::sync::Arc;
+
+pub trait RequestHandler: Send + Sync {
+    fn handle(&self, request: NiralisRequest) -> NiralisResponse;
+    fn seat_generation(&self, _seat: &niralis_protocol::SeatId) -> Option<u64> {
+        Some(0)
+    }
+    fn greeter_connection_is_current(
+        &self,
+        authority: &crate::connection::GreeterConnectionAuthority,
+    ) -> bool {
+        self.seat_generation(authority.seat()) == Some(authority.seat_generation())
+    }
+    fn handle_authenticated(
+        &self,
+        _authority: &crate::connection::GreeterConnectionAuthority,
+        _request_id: u64,
+        request: NiralisRequest,
+    ) -> NiralisResponse {
+        self.handle(request)
+    }
+    fn handle_authenticated_with_transport(
+        &self,
+        authority: &crate::connection::GreeterConnectionAuthority,
+        request_id: u64,
+        request: NiralisRequest,
+        _conversation: Arc<dyn niralis_session::PamConversationTransport>,
+    ) -> NiralisResponse {
+        self.handle_authenticated(authority, request_id, request)
+    }
+    fn connection_closed(&self, _authority: &crate::connection::GreeterConnectionAuthority) {}
+    fn cancel_authenticated(
+        &self,
+        _authority: &crate::connection::GreeterConnectionAuthority,
+        _request_id: u64,
+        _target_request_id: u64,
+    ) -> NiralisResponse {
+        NiralisResponse::Error {
+            message: "request is not cancellable".to_owned(),
+        }
+    }
+}
+pub trait RecoveryAdminHandler: Send + Sync {
+    fn handle_recovery_admin(
+        &self,
+        request: niralis_session::RecoveryAdminRequest,
+    ) -> std::result::Result<niralis_session::RecoveryAdminResponse, String>;
+}

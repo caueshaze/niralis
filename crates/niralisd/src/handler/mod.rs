@@ -1,6 +1,8 @@
+mod contracts;
 mod login;
 mod rate_limit;
 mod transactions;
+pub use contracts::{RecoveryAdminHandler, RequestHandler};
 include!("conversation.rs");
 
 #[cfg(test)]
@@ -14,51 +16,6 @@ use niralis_protocol::{DaemonStatus, NiralisRequest, NiralisResponse};
 use crate::config::Config;
 use crate::login_backend::LoginBackend;
 use rate_limit::LoginRateLimiter;
-
-pub trait RequestHandler: Send + Sync {
-    fn handle(&self, request: NiralisRequest) -> NiralisResponse;
-
-    fn handle_authenticated(
-        &self,
-        _authority: &crate::connection::GreeterConnectionAuthority,
-        _request_id: u64,
-        request: NiralisRequest,
-    ) -> NiralisResponse {
-        self.handle(request)
-    }
-
-    fn handle_authenticated_with_transport(
-        &self,
-        authority: &crate::connection::GreeterConnectionAuthority,
-        request_id: u64,
-        request: NiralisRequest,
-        _conversation: Arc<dyn niralis_session::PamConversationTransport>,
-    ) -> NiralisResponse {
-        self.handle_authenticated(authority, request_id, request)
-    }
-
-    fn connection_closed(&self, _authority: &crate::connection::GreeterConnectionAuthority) {}
-
-    fn cancel_authenticated(
-        &self,
-        _authority: &crate::connection::GreeterConnectionAuthority,
-        _request_id: u64,
-        _target_request_id: u64,
-    ) -> NiralisResponse {
-        NiralisResponse::Error {
-            message: "request is not cancellable".to_owned(),
-        }
-    }
-}
-
-/// Separate, root-only recovery control plane. It is deliberately not part of
-/// the greeter request protocol.
-pub trait RecoveryAdminHandler: Send + Sync {
-    fn handle_recovery_admin(
-        &self,
-        request: niralis_session::RecoveryAdminRequest,
-    ) -> std::result::Result<niralis_session::RecoveryAdminResponse, String>;
-}
 
 pub struct DaemonHandler<L, U, D> {
     config: Config,
@@ -98,6 +55,9 @@ where
     U: UserDirectory,
     D: SessionDirectory,
 {
+    fn seat_generation(&self, seat: &niralis_protocol::SeatId) -> Option<u64> {
+        self.login_backend.seat_generation(seat.as_str())
+    }
     fn handle(&self, request: NiralisRequest) -> NiralisResponse {
         match request {
             NiralisRequest::Status => NiralisResponse::Status {
@@ -217,6 +177,7 @@ where
             niralis_protocol::GreeterConnectionId::new_for_wire("test-connection".to_owned()),
             1,
             niralis_protocol::SeatId::new_for_wire("seat0".to_owned()),
+            0,
             crate::connection::ValidatedPeerIdentity {
                 uid: unsafe { libc::getuid() },
                 gid: unsafe { libc::getgid() },

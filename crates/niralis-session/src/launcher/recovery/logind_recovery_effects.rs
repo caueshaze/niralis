@@ -20,12 +20,15 @@ impl ValidatedRecoveryLogindSession {
         owner: &AuthoritySnapshot,
     ) -> Result<Self, SupervisorRecoveryError> {
         let record = &snapshot.record;
+        let console = record
+            .durable_vt_context()
+            .ok_or(SupervisorRecoveryError::LogindIdentityChanged)?;
         if !snapshot.validates()
             || identity.id.as_str() != record.logind_session_id.as_deref().unwrap_or_default()
             || identity.object_path != record.logind_object_path.clone().unwrap_or_default()
             || identity.seat != record.seat
             || identity.leader != record.worker_pid
-            || Some(identity.vt_number) != record.target_vt
+            || identity.vt_number != console.target.number
         {
             return Err(SupervisorRecoveryError::LogindIdentityChanged);
         }

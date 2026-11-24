@@ -13,9 +13,19 @@ mod dangerous_real_vt_smoke {
         );
         let active = std::fs::read_to_string("/sys/class/tty/tty0/active")
             .expect("the active VT should be readable before the smoke");
-        let seat = SeatId::new("seat0".to_owned()).unwrap();
+        let authority = SeatVtAuthority::from_transaction(
+            &niralis_session::WorkerTransactionIdentity {
+                transaction_id: "dangerous-real-vt-smoke".to_owned(),
+                admission_attempt_id: 1,
+                lifecycle_id: "dangerous-real-vt-smoke".to_owned(),
+                seat: "seat0".to_owned(),
+                seat_generation: 1,
+                stage: "reserved".to_owned(),
+            },
+        )
+        .expect("the explicitly scoped smoke authority should be valid");
         let mut lease = LinuxVirtualTerminalAllocator
-            .allocate(&seat)
+            .allocate(&authority)
             .expect("real VT allocation should succeed in the dedicated environment");
         let active_number = active
             .strip_prefix("tty")

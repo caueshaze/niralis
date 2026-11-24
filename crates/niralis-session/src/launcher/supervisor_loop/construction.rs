@@ -1,56 +1,39 @@
 use super::*;
+use crate::launcher::seat_discovery::stable_logind_seat_snapshot;
+use tracing::warn;
 
 impl SupervisorLoopState {
     pub(super) fn new(
+        admission: SeatRegistry,
         recovery_provider: Arc<dyn SupervisorRecoveryProvider>,
         recovery_admin_host: RecoveryAdminHostRef,
         ledger: Option<Arc<Mutex<PersistentRecoveryLedger>>>,
         precommit_store: Option<Arc<Mutex<PreCommitRuntimeStore>>>,
     ) -> Self {
-        let seat = ledger
-            .as_ref()
-            .and_then(|ledger| ledger.lock().ok())
-            .map(|ledger| {
-                let blocked = ledger.startup_quarantined()
-                    || ledger.record_set_classification().global_quarantine
-                    || ledger.seat_startup_quarantined("seat0")
-                    || ledger.record_set_classification().seat_blocked("seat0");
-                if blocked {
-                    SeatLifecycle::Quarantined {
-                        lifecycle_id: "consolidated-recovery-seat0".to_owned(),
-                        stage: EmergencyRecoveryStage::RecoveryRecordValidation,
-                        reason: SupervisorRecoveryError::UnknownPayloadScope,
-                    }
-                } else {
-                    SeatLifecycle::Free
-                }
-            })
-            .unwrap_or(SeatLifecycle::Free);
         Self {
             children: Vec::new(),
             pending: Vec::new(),
             quarantined: Vec::new(),
-            admission: SeatAdmissionController::new("seat0", seat),
+            admission,
             recovery_provider,
             recovery_admin_host,
             ledger,
             precommit_store,
+            last_seat_rescan: Instant::now(),
         }
     }
 }
 
 impl WorkerSupervisor {
+    /// Non-persistent launcher used only by tests and local mock wiring.  The
+    /// installed daemon uses `new_with_persistent_ledger`, which performs the
+    /// authoritative logind startup snapshot.
     pub(in crate::launcher) fn new() -> Self {
-        Self::new_with_recovery_provider(Arc::new(LinuxSupervisorRecoveryProvider))
-    }
-
-    pub(in crate::launcher) fn new_with_recovery_provider(
-        recovery_provider: Arc<dyn SupervisorRecoveryProvider>,
-    ) -> Self {
         let (sender, receiver) = mpsc::channel();
         let join = thread::spawn(move || {
             SupervisorLoopState::new(
-                recovery_provider,
+                SeatRegistry::default(),
+                Arc::new(LinuxSupervisorRecoveryProvider),
                 Arc::new(LinuxRecoveryAdminHost),
                 None,
                 None,
@@ -66,27 +49,37 @@ impl WorkerSupervisor {
     pub(in crate::launcher) fn new_with_persistent_ledger(
         recovery_provider: Arc<dyn SupervisorRecoveryProvider>,
         mut ledger: PersistentRecoveryLedger,
-    ) -> Self {
+    ) -> Result<Self, SessionError> {
         let precommit_store = open_precommit_store(&ledger);
         StartupRecoveryCoordinator::new(recovery_provider.as_ref()).reconcile(&mut ledger);
+        let snapshot = stable_logind_seat_snapshot().map_err(|error| {
+            warn!(
+                ?error,
+                "authoritative logind seat snapshot rejected during startup"
+            );
+            SessionError::LogindSeatSnapshotUnavailable
+        })?;
+        let admission = SeatRegistry::from_logind_snapshot(snapshot);
         let (sender, receiver) = mpsc::channel();
         let ledger = Arc::new(Mutex::new(ledger));
         if let Some(store) = &precommit_store {
             install_process_runtime_store(store.clone());
         }
         let join = thread::spawn(move || {
-            SupervisorLoopState::new(
+            let mut state = SupervisorLoopState::new(
+                admission,
                 recovery_provider,
                 Arc::new(LinuxRecoveryAdminHost),
                 Some(ledger),
                 precommit_store,
-            )
-            .run(receiver)
+            );
+            state.finish_discovery_reconciliation();
+            state.run(receiver)
         });
-        Self {
+        Ok(Self {
             sender,
             join: Mutex::new(Some(join)),
-        }
+        })
     }
 
     #[cfg(all(test, feature = "supervisor-test-fixtures"))]
@@ -104,8 +97,42 @@ impl WorkerSupervisor {
         }
         let join = thread::spawn(move || {
             SupervisorLoopState::new(
+                SeatRegistry::default(),
                 recovery_provider,
                 recovery_admin_host,
+                Some(ledger),
+                precommit_store,
+            )
+            .run(receiver)
+        });
+        Self {
+            sender,
+            join: Mutex::new(Some(join)),
+        }
+    }
+
+    #[cfg(any(
+        test,
+        feature = "integration-test-control",
+        feature = "supervisor-test-fixtures"
+    ))]
+    #[allow(dead_code)]
+    pub(in crate::launcher) fn new_with_persistent_ledger_fixture(
+        recovery_provider: Arc<dyn SupervisorRecoveryProvider>,
+        mut ledger: PersistentRecoveryLedger,
+    ) -> Self {
+        let precommit_store = open_precommit_store(&ledger);
+        StartupRecoveryCoordinator::new(recovery_provider.as_ref()).reconcile(&mut ledger);
+        let (sender, receiver) = mpsc::channel();
+        let ledger = Arc::new(Mutex::new(ledger));
+        if let Some(store) = &precommit_store {
+            install_process_runtime_store(store.clone());
+        }
+        let join = thread::spawn(move || {
+            SupervisorLoopState::new(
+                SeatRegistry::default(),
+                recovery_provider,
+                Arc::new(LinuxRecoveryAdminHost),
                 Some(ledger),
                 precommit_store,
             )

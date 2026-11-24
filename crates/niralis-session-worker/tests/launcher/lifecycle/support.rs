@@ -27,14 +27,16 @@ fn plan() -> SessionExecPlan {
 }
 
 fn launcher_for(bin: &str) -> WorkerSessionLauncher {
-    WorkerSessionLauncher::new(
+    let mut launcher = WorkerSessionLauncher::new(
         PathBuf::from(bin),
         PathBuf::from("/usr/libexec/niralis-session-child"),
         PathBuf::from("/usr/libexec/niralis-session-probe"),
         Duration::from_millis(200),
         Vec::new(),
     )
-    .expect("launcher should build")
+    .expect("launcher should build");
+    launcher.use_supervisor_test_fixture_for_test();
+    launcher
 }
 
 fn controlled_launcher(bin: &str) -> WorkerSessionLauncher {

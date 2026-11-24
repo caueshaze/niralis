@@ -21,11 +21,17 @@ impl ValidatedRecoveryVtTarget {
         owner: &AuthoritySnapshot,
     ) -> Result<Self, SupervisorRecoveryError> {
         validate_vt_identity(&identity)?;
+        let console = snapshot
+            .record
+            .durable_vt_context()
+            .ok_or(SupervisorRecoveryError::VtIdentityChanged)?;
         if !snapshot.validates()
             || !proof.matches_snapshot(snapshot)
             || identity.seat != snapshot.record.seat
-            || Some(identity.number) != snapshot.record.target_vt
-            || Some(identity.previous.number) != snapshot.record.previous_vt
+            || identity.seat != console.seat
+            || identity.number != console.target.number
+            || identity.previous.number != console.previous.number
+            || identity.execution_context.is_none()
         {
             return Err(SupervisorRecoveryError::VtIdentityChanged);
         }
@@ -34,7 +40,7 @@ impl ValidatedRecoveryVtTarget {
             record_id: snapshot.record.lifecycle_id.clone(),
             lifecycle_id: snapshot.record.lifecycle_id.clone(),
             sequence: snapshot.record.sequence,
-            active_vt: snapshot.record.previous_vt.unwrap_or_default(),
+            active_vt: console.previous.number,
             identity,
             owner_generation: owner.generation,
             boundary_sequence: snapshot.record.sequence,
@@ -83,7 +89,7 @@ impl SameBootVtEffects {
         owner_watch
             .still_authorizes(owner)
             .map_err(|_| SupervisorRecoveryError::SystemdOwnerChanged)?;
-        let result = super::recover_virtual_terminal_raw(&target.identity);
+        let result = super::recover_virtual_terminal(&target.identity);
         if owner_watch.still_authorizes(owner).is_err() {
             return Err(SupervisorRecoveryError::BusDeliveryIndeterminate);
         }

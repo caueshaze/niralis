@@ -3,8 +3,14 @@ use super::*;
 /// Administrative A3.4.2 adapter. It is intentionally separate from the
 /// SameBoot recovery target and accepts only the already validated admin call.
 pub(crate) fn disallocate_virtual_terminal_once(
-    target_vt: u32,
+    identity: &SupervisorVtIdentity,
 ) -> Result<(), SupervisorRecoveryError> {
+    identity
+        .execution_context
+        .as_ref()
+        .ok_or(SupervisorRecoveryError::VtIdentityChanged)?
+        .authorizes_vt_recovery(&identity.seat, identity.number)
+        .map_err(|_| SupervisorRecoveryError::VtIdentityChanged)?;
     let console =
         CString::new("/dev/tty0").map_err(|_| SupervisorRecoveryError::VtIdentityChanged)?;
     let raw = unsafe {
@@ -17,5 +23,5 @@ pub(crate) fn disallocate_virtual_terminal_once(
         return Err(SupervisorRecoveryError::VtOpenFailed(last_errno()));
     }
     let console = unsafe { OwnedFd::from_raw_fd(raw) };
-    super::disallocate_virtual_terminal_with_console(console.as_raw_fd(), target_vt)
+    super::disallocate_virtual_terminal_with_console(console.as_raw_fd(), identity.number)
 }

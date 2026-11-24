@@ -7,6 +7,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::thread;
 use niralis_protocol::{
     GreeterHandshake, GreeterHandshakeResponse, GreeterRequest,
     GreeterRequestEnvelope, GreeterResponseEnvelope, NiralisRequest,
@@ -41,13 +42,47 @@ where
     H: RequestHandler + RecoveryAdminHandler + 'static,
 {
     let greeter = resolve_greeter_identity(&config.greeter.user)?;
-    let listener = bind_socket(&config.daemon.socket, &greeter)?;
     let handler = Arc::new(handler);
 
     recovery_admin::start(Arc::clone(&handler))?;
 
-    info!(socket = %config.daemon.socket.display(), "niralisd listening");
+    let mut endpoints = Vec::new();
+    if !config.daemon.seat.is_empty() {
+        endpoints.push((config.daemon.socket.clone(), config.daemon.seat.clone()));
+    }
+    endpoints.extend(config.daemon.seats.iter().map(|entry| (entry.socket.clone(), entry.seat.clone())));
+    if endpoints.is_empty()
+        || endpoints.iter().any(|(_, seat)| seat.is_empty())
+        || endpoints.iter().enumerate().any(|(index, (socket, seat))| endpoints[..index].iter().any(|(other_socket, other_seat)| socket == other_socket || seat == other_seat))
+    {
+        return Err(NiralisdError::InvalidSeatConfiguration("seats must have unique non-empty socket and seat"));
+    }
+    let listeners = endpoints
+        .into_iter()
+        .map(|(socket, seat)| bind_socket(&socket, &greeter).map(|listener| (listener, socket, seat)))
+        .collect::<Result<Vec<_>>>()?;
+    // Keep one listener on the calling thread.  `run` is the daemon's main
+    // lifecycle boundary: spawning every listener and returning would make a
+    // successfully-started daemon immediately exit under systemd, which also
+    // tears down its public sockets.
+    let mut listeners = listeners.into_iter();
+    let (primary_listener, primary_socket, primary_seat) = listeners
+        .next()
+        .expect("validated non-empty endpoint list must bind at least one listener");
+    for (listener, socket, seat) in listeners {
+        let handler = Arc::clone(&handler);
+        let greeter = greeter.clone();
+        thread::spawn(move || serve_listener(listener, socket, seat, handler, greeter));
+    }
+    serve_listener(primary_listener, primary_socket, primary_seat, handler, greeter);
+    Ok(())
+}
 
+fn serve_listener<H>(listener: UnixListener, socket: std::path::PathBuf, seat: String, handler: Arc<H>, greeter: GreeterIdentity)
+where
+    H: RequestHandler + RecoveryAdminHandler + 'static,
+{
+    info!(socket = %socket.display(), %seat, "niralisd listening");
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
@@ -58,7 +93,7 @@ where
                 }
                 let handler = Arc::clone(&handler);
                 let expected_peer = greeter.clone();
-                let seat = config.daemon.seat.clone();
+                let seat = seat.clone();
                 std::thread::spawn(move || {
                     let result = handle_client(stream, handler.as_ref(), &expected_peer, &seat);
                     ACTIVE_CONNECTIONS.fetch_sub(1, Ordering::AcqRel);
@@ -71,7 +106,6 @@ where
         }
     }
 
-    Ok(())
 }
 
 fn bind_socket(socket_path: &Path, greeter: &GreeterIdentity) -> Result<UnixListener> {

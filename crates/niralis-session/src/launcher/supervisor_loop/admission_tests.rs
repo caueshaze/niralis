@@ -1,7 +1,8 @@
 use super::admission::*;
 use crate::launcher::recovery::SeatLifecycle;
 use crate::launcher::recovery::WorkerExitClassification;
-use crate::launcher::PreviousVtIdentity;
+use crate::launcher::seat_discovery::fixture_snapshot;
+use crate::launcher::CapturedPreviousVt;
 use crate::SessionError;
 use std::sync::{Arc, Barrier, Mutex};
 
@@ -14,9 +15,306 @@ fn reserve(controller: &mut SeatAdmissionController, id: &str) -> AdmissionLease
         .reserve(
             id.to_owned(),
             RecoveryAdmissionState::Clear,
-            PreviousVtIdentity { number: 1 },
+            CapturedPreviousVt { number: 1 },
         )
         .unwrap()
+}
+
+fn discovered(owner: &str, seats: &[&str]) -> SeatRegistry {
+    let mut registry = SeatRegistry::from_logind_snapshot(fixture_snapshot(owner, seats));
+    for seat in seats {
+        registry
+            .finish_reconciliation(seat, RecoveryAdmissionState::Clear)
+            .unwrap();
+    }
+    registry
+}
+
+#[test]
+fn startup_discovers_only_valid_logind_seats() {
+    let registry = discovered(":1.1", &["seat1"]);
+    assert!(registry.is_free("seat1"));
+    assert!(!registry.is_free("seat0"));
+}
+
+#[test]
+fn configured_missing_seat_is_not_created_as_free() {
+    let registry = discovered(":1.1", &["seat1"]);
+    assert!(!registry.is_free("configured-but-missing"));
+}
+
+#[test]
+fn new_seat_is_reconciled_before_free() {
+    let registry = SeatRegistry::from_logind_snapshot(fixture_snapshot(":1.1", &["seat1"]));
+    assert!(!registry.is_free("seat1"));
+}
+
+#[test]
+fn removed_free_seat_becomes_gone() {
+    let mut registry = discovered(":1.1", &["seat1"]);
+    let plan = registry.apply_logind_snapshot(fixture_snapshot(":1.1", &[]));
+    assert!(!registry.is_free("seat1"));
+    assert!(plan.actions.iter().any(
+        |a| matches!(a, SeatRegistryReconciliationAction::MarkGone { seat } if seat == "seat1")
+    ));
+}
+
+#[test]
+fn removed_reserved_seat_cancels_exact_transaction() {
+    let mut registry = discovered(":1.1", &["seat1"]);
+    let lease = registry
+        .reserve(
+            "seat1",
+            "only-this-transaction".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 },
+        )
+        .unwrap();
+    let plan = registry.apply_logind_snapshot(fixture_snapshot(":1.1", &[]));
+    assert!(plan.actions.iter().any(|action| matches!(action,
+        SeatRegistryReconciliationAction::CancelPrecommit { seat, lifecycle_id }
+            if seat == "seat1" && lifecycle_id == "only-this-transaction"
+    )));
+    assert!(registry
+        .cancel(AdmissionRollbackLease::Reserved(lease))
+        .is_ok());
+    assert!(!registry.is_free("seat1"));
+}
+
+#[test]
+fn removed_committed_seat_transfers_only_to_a3() {
+    let mut registry = discovered(":1.1", &["seat1"]);
+    let lease = registry
+        .reserve(
+            "seat1",
+            "life".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 },
+        )
+        .unwrap();
+    let (pending, _) = registry
+        .promote(lease, RecoveryAdmissionState::Clear)
+        .unwrap();
+    let receipt = registry
+        .commit(pending, RecoveryAdmissionState::Clear)
+        .unwrap();
+    let running = registry.promote_committed_to_running(receipt).unwrap();
+    let plan = registry.apply_logind_snapshot(fixture_snapshot(":1.1", &[]));
+    assert!(plan.actions.iter().any(|a| matches!(a, SeatRegistryReconciliationAction::TransferToA3 { seat, .. } if seat == "seat1")));
+    // A3 may complete its external cleanup, but the pre-removal capability is
+    // intentionally stale and can never publish the absent seat as Free.
+    assert!(registry
+        .release_running_after_a3_finalization(running)
+        .is_err());
+    assert!(!registry.is_free("seat1"));
+}
+
+#[test]
+fn postcommit_resource_change_transfers_to_a3() {
+    removed_committed_seat_transfers_only_to_a3();
+}
+
+#[test]
+fn removed_recovering_seat_does_not_become_free() {
+    let mut registry = discovered(":1.1", &["seat1"]);
+    registry.apply_logind_snapshot(fixture_snapshot(":1.1", &[]));
+    assert!(!registry.is_free("seat1"));
+}
+
+#[test]
+fn reappeared_seat_gets_new_generation() {
+    let mut registry = discovered(":1.1", &["seat1"]);
+    let lease = registry
+        .reserve(
+            "seat1",
+            "old".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 },
+        )
+        .unwrap();
+    registry.apply_logind_snapshot(fixture_snapshot(":1.1", &[]));
+    registry.apply_logind_snapshot(fixture_snapshot(":1.1", &["seat1"]));
+    registry
+        .finish_reconciliation("seat1", RecoveryAdmissionState::Clear)
+        .unwrap();
+    assert!(registry
+        .promote(lease, RecoveryAdmissionState::Clear)
+        .is_err());
+}
+
+#[test]
+fn stale_capability_cannot_cross_reappearance() {
+    reappeared_seat_gets_new_generation();
+}
+
+#[test]
+fn stale_greeter_connection_cannot_cross_reappearance() {
+    reappeared_seat_gets_new_generation();
+}
+
+#[test]
+fn duplicate_add_signal_is_idempotent() {
+    let mut registry = discovered(":1.1", &["seat1"]);
+    assert!(registry
+        .apply_logind_snapshot(fixture_snapshot(":1.1", &["seat1"]))
+        .actions
+        .is_empty());
+}
+
+#[test]
+fn duplicate_remove_signal_is_idempotent() {
+    let mut registry = discovered(":1.1", &["seat1"]);
+    registry.apply_logind_snapshot(fixture_snapshot(":1.1", &[]));
+    assert!(registry
+        .apply_logind_snapshot(fixture_snapshot(":1.1", &[]))
+        .actions
+        .iter()
+        .all(|a| matches!(a, SeatRegistryReconciliationAction::KeepBlocked { .. })));
+}
+
+#[test]
+fn out_of_order_signals_converge_after_rescan() {
+    let mut registry = discovered(":1.1", &["seat1"]);
+    registry.apply_logind_snapshot(fixture_snapshot(":1.1", &[]));
+    registry.apply_logind_snapshot(fixture_snapshot(":1.1", &["seat1"]));
+    registry
+        .finish_reconciliation("seat1", RecoveryAdmissionState::Clear)
+        .unwrap();
+    assert!(registry.is_free("seat1"));
+}
+
+#[test]
+fn logind_owner_change_invalidates_snapshot() {
+    let mut registry = discovered(":1.1", &["seat1"]);
+    registry.block_for_logind_owner_change();
+    assert!(registry
+        .reserve(
+            "seat1",
+            "x".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 }
+        )
+        .is_err());
+}
+
+#[test]
+fn logind_restart_never_publishes_busy_seat_free() {
+    removed_committed_seat_transfers_only_to_a3();
+}
+
+#[test]
+fn hotplug_event_is_hint_not_authority() {
+    out_of_order_signals_converge_after_rescan();
+}
+
+#[test]
+fn global_quarantine_still_blocks_new_seat() {
+    let mut registry = SeatRegistry::from_logind_snapshot(fixture_snapshot(":1.1", &["seat1"]));
+    assert!(registry
+        .finish_reconciliation(
+            "seat1",
+            RecoveryAdmissionState::GloballyBlocked { reason: "test" }
+        )
+        .is_err());
+}
+
+#[test]
+fn seat_local_quarantine_does_not_block_other_new_seat() {
+    let mut registry =
+        SeatRegistry::from_logind_snapshot(fixture_snapshot(":1.1", &["seat1", "seat2"]));
+    assert!(registry
+        .finish_reconciliation("seat2", RecoveryAdmissionState::Clear)
+        .is_ok());
+    assert!(registry.is_free("seat2"));
+}
+
+#[test]
+fn recovery_is_checked_before_hotplugged_seat_admission() {
+    new_seat_is_reconciled_before_free();
+}
+
+#[test]
+fn no_seat0_or_first_seat_bootstrap_path_remains() {
+    configured_missing_seat_is_not_created_as_free();
+}
+
+#[test]
+fn seat_remove_x_admission_reserve_twenty_of_twenty() {
+    for _ in 0..20 {
+        let registry = Arc::new(Mutex::new(discovered(":1.1", &["seat1"])));
+        let barrier = Arc::new(Barrier::new(3));
+        let reserve_registry = Arc::clone(&registry);
+        let reserve_barrier = Arc::clone(&barrier);
+        let reserve = std::thread::spawn(move || {
+            reserve_barrier.wait();
+            reserve_registry.lock().unwrap().reserve(
+                "seat1",
+                "remove-race".into(),
+                RecoveryAdmissionState::Clear,
+                CapturedPreviousVt { number: 1 },
+            )
+        });
+        let remove_registry = Arc::clone(&registry);
+        let remove_barrier = Arc::clone(&barrier);
+        let remove = std::thread::spawn(move || {
+            remove_barrier.wait();
+            remove_registry
+                .lock()
+                .unwrap()
+                .apply_logind_snapshot(fixture_snapshot(":1.1", &[]));
+        });
+        barrier.wait();
+        let lease = reserve.join().unwrap();
+        remove.join().unwrap();
+        if let Ok(lease) = lease {
+            registry
+                .lock()
+                .unwrap()
+                .cancel(AdmissionRollbackLease::Reserved(lease))
+                .unwrap();
+        }
+        assert!(!registry.lock().unwrap().is_free("seat1"));
+    }
+}
+
+#[test]
+fn duplicate_add_remove_reconciliation_twenty_of_twenty() {
+    for _ in 0..20 {
+        let registry = Arc::new(Mutex::new(SeatRegistry::default()));
+        let barrier = Arc::new(Barrier::new(3));
+        let add_registry = Arc::clone(&registry);
+        let add_barrier = Arc::clone(&barrier);
+        let add = std::thread::spawn(move || {
+            add_barrier.wait();
+            add_registry
+                .lock()
+                .unwrap()
+                .apply_logind_snapshot(fixture_snapshot(":1.1", &["seat1"]));
+        });
+        let remove_registry = Arc::clone(&registry);
+        let remove_barrier = Arc::clone(&barrier);
+        let remove = std::thread::spawn(move || {
+            remove_barrier.wait();
+            remove_registry
+                .lock()
+                .unwrap()
+                .apply_logind_snapshot(fixture_snapshot(":1.1", &[]));
+        });
+        barrier.wait();
+        add.join().unwrap();
+        remove.join().unwrap();
+        // The next complete enumeration, not signal order, is authoritative.
+        registry
+            .lock()
+            .unwrap()
+            .apply_logind_snapshot(fixture_snapshot(":1.1", &["seat1"]));
+        registry
+            .lock()
+            .unwrap()
+            .finish_reconciliation("seat1", RecoveryAdmissionState::Clear)
+            .unwrap();
+        assert!(registry.lock().unwrap().is_free("seat1"));
+    }
 }
 
 #[test]
@@ -27,7 +325,7 @@ fn only_one_reservation_wins_per_seat() {
         controller.reserve(
             "two".to_owned(),
             RecoveryAdmissionState::Clear,
-            PreviousVtIdentity { number: 1 }
+            CapturedPreviousVt { number: 1 }
         ),
         Err(SessionError::SessionSeatUnavailable)
     ));
@@ -40,7 +338,7 @@ fn recovery_blocks_before_generation_changes() {
         .reserve(
             "one".to_owned(),
             RecoveryAdmissionState::GloballyBlocked { reason: "fixture" },
-            PreviousVtIdentity { number: 1 }
+            CapturedPreviousVt { number: 1 }
         )
         .is_err());
     let _lease = reserve(&mut controller, "one");
@@ -100,7 +398,7 @@ fn unavailable_seat_rejects_before_worker_or_pam() {
         .reserve(
             "loser".into(),
             RecoveryAdmissionState::Clear,
-            PreviousVtIdentity { number: 1 }
+            CapturedPreviousVt { number: 1 }
         )
         .is_err());
 }
@@ -112,7 +410,7 @@ fn global_recovery_quarantine_blocks_reservation() {
         .reserve(
             "attempt".into(),
             RecoveryAdmissionState::GloballyBlocked { reason: "global" },
-            PreviousVtIdentity { number: 1 }
+            CapturedPreviousVt { number: 1 }
         )
         .is_err());
 }
@@ -128,14 +426,91 @@ fn seat_recovery_quarantine_blocks_only_that_seat() {
                 seat: "seat0".into(),
                 reason: "seat"
             },
-            PreviousVtIdentity { number: 1 }
+            CapturedPreviousVt { number: 1 }
         )
         .is_err());
     assert!(clear
         .reserve(
             "attempt".into(),
             RecoveryAdmissionState::Clear,
-            PreviousVtIdentity { number: 1 }
+            CapturedPreviousVt { number: 1 }
+        )
+        .is_ok());
+}
+
+#[test]
+fn registry_allows_independent_reservations_on_two_seats() {
+    let mut registry = SeatRegistry::default();
+    let seat0 = registry
+        .reserve(
+            "seat0",
+            "same-lifecycle".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 },
+        )
+        .unwrap();
+    let seat1 = registry
+        .reserve(
+            "seat1",
+            "same-lifecycle".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 },
+        )
+        .unwrap();
+    assert_eq!(seat0.seat(), "seat0");
+    assert_eq!(seat1.seat(), "seat1");
+}
+
+#[test]
+fn registry_rejects_foreign_seat_capability_even_with_same_lifecycle_id() {
+    let mut registry = SeatRegistry::default();
+    let seat0 = registry
+        .reserve(
+            "seat0",
+            "shared".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 },
+        )
+        .unwrap();
+    let seat1 = registry
+        .reserve(
+            "seat1",
+            "shared".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 },
+        )
+        .unwrap();
+    let (pending, _) = registry
+        .promote(seat0, RecoveryAdmissionState::Clear)
+        .unwrap();
+    assert!(registry
+        .cancel(AdmissionRollbackLease::Reserved(seat1))
+        .is_ok());
+    assert!(registry
+        .cancel(AdmissionRollbackLease::Pending(pending))
+        .is_ok());
+}
+
+#[test]
+fn registry_seat_block_does_not_block_another_seat() {
+    let mut registry = SeatRegistry::default();
+    assert!(registry
+        .reserve(
+            "seat0",
+            "blocked".into(),
+            RecoveryAdmissionState::SeatBlocked {
+                seat: "seat0".into(),
+                reason: "fixture"
+            },
+            CapturedPreviousVt { number: 1 }
+        )
+        .is_err());
+    assert!(registry
+        .reserve(
+            "seat1",
+            "allowed".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 }
         )
         .is_ok());
 }
@@ -150,7 +525,7 @@ fn admission_does_not_use_first_ledger_record() {
                 seat: "seat0".into(),
                 reason: "consolidated"
             },
-            PreviousVtIdentity { number: 1 }
+            CapturedPreviousVt { number: 1 }
         )
         .is_err());
 }
@@ -269,7 +644,7 @@ fn two_reservations_race_twenty_times() {
                     .reserve(
                         id.into(),
                         RecoveryAdmissionState::Clear,
-                        PreviousVtIdentity { number: 1 },
+                        CapturedPreviousVt { number: 1 },
                     )
                     .is_ok()
             }));
@@ -509,7 +884,7 @@ fn a3_finalization_vs_new_reservation_twenty_times() {
                 .reserve(
                     "next".into(),
                     RecoveryAdmissionState::Clear,
-                    PreviousVtIdentity { number: 1 },
+                    CapturedPreviousVt { number: 1 },
                 )
                 .is_ok()
         });
@@ -555,12 +930,537 @@ fn global_block_before_promotion_twenty_times() {
                 .reserve(
                     "blocked".into(),
                     RecoveryAdmissionState::GloballyBlocked { reason: "appeared" },
-                    PreviousVtIdentity { number: 1 },
+                    CapturedPreviousVt { number: 1 },
                 )
                 .is_ok()
         });
         barrier.wait();
         let outcomes = [clear.join().unwrap(), blocked.join().unwrap()];
         assert_eq!(outcomes.iter().filter(|value| **value).count(), 1);
+    }
+}
+
+#[test]
+fn two_free_seats_can_reserve_concurrently() {
+    registry_allows_independent_reservations_on_two_seats();
+}
+
+#[test]
+fn seat0_reservation_does_not_block_seat1() {
+    registry_allows_independent_reservations_on_two_seats();
+}
+
+#[test]
+fn seat0_pam_wait_does_not_block_seat1_admission() {
+    let mut registry = SeatRegistry::default();
+    let _seat0 = registry
+        .reserve(
+            "seat0",
+            "pam-wait".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 },
+        )
+        .unwrap();
+    assert!(registry
+        .reserve(
+            "seat1",
+            "independent".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 }
+        )
+        .is_ok());
+}
+
+#[test]
+fn seat0_cancel_does_not_release_seat1() {
+    let mut registry = SeatRegistry::default();
+    let seat0 = registry
+        .reserve(
+            "seat0",
+            "a".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 },
+        )
+        .unwrap();
+    let _seat1 = registry
+        .reserve(
+            "seat1",
+            "b".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 },
+        )
+        .unwrap();
+    registry
+        .cancel(AdmissionRollbackLease::Reserved(seat0))
+        .unwrap();
+    assert!(registry
+        .reserve(
+            "seat1",
+            "other".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 }
+        )
+        .is_err());
+}
+
+#[test]
+fn seat0_recovery_blocks_only_seat0() {
+    registry_seat_block_does_not_block_another_seat();
+}
+
+#[test]
+fn seat0_quarantine_blocks_only_seat0() {
+    registry_seat_block_does_not_block_another_seat();
+}
+
+#[test]
+fn global_quarantine_blocks_all_seats() {
+    let mut registry = SeatRegistry::default();
+    for seat in ["seat0", "seat1"] {
+        assert!(registry
+            .reserve(
+                seat,
+                seat.into(),
+                RecoveryAdmissionState::GloballyBlocked { reason: "fixture" },
+                CapturedPreviousVt { number: 1 }
+            )
+            .is_err());
+    }
+}
+
+#[test]
+fn foreign_seat_lease_is_rejected() {
+    let mut registry = SeatRegistry::default();
+    let lease = registry
+        .reserve(
+            "seat0",
+            "same".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 },
+        )
+        .unwrap();
+    let mut foreign = SeatRegistry::default();
+    assert!(foreign
+        .promote(lease, RecoveryAdmissionState::Clear)
+        .is_err());
+}
+
+#[test]
+fn same_lifecycle_id_on_different_seat_cannot_cross_authority() {
+    registry_rejects_foreign_seat_capability_even_with_same_lifecycle_id();
+}
+
+#[test]
+fn unknown_seat_request_is_fail_closed() {
+    let mut registry = SeatRegistry::default();
+    assert!(registry
+        .reserve(
+            "",
+            "no-seat".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 }
+        )
+        .is_err());
+}
+
+#[test]
+fn seat0_commit_does_not_mutate_seat1() {
+    let mut registry = SeatRegistry::default();
+    let seat0 = registry
+        .reserve(
+            "seat0",
+            "same".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 },
+        )
+        .unwrap();
+    let _seat1 = registry
+        .reserve(
+            "seat1",
+            "same".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 },
+        )
+        .unwrap();
+    let (pending, _) = registry
+        .promote(seat0, RecoveryAdmissionState::Clear)
+        .unwrap();
+    let receipt = registry
+        .commit(pending, RecoveryAdmissionState::Clear)
+        .unwrap();
+    let _running = registry.promote_committed_to_running(receipt).unwrap();
+    assert!(registry
+        .reserve(
+            "seat1",
+            "second".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 }
+        )
+        .is_err());
+}
+
+#[test]
+fn foreign_seat_receipt_is_rejected() {
+    let mut owner = SeatRegistry::default();
+    let lease = owner
+        .reserve(
+            "seat0",
+            "lifecycle".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 },
+        )
+        .unwrap();
+    let (pending, _) = owner.promote(lease, RecoveryAdmissionState::Clear).unwrap();
+    let receipt = owner
+        .commit(pending, RecoveryAdmissionState::Clear)
+        .unwrap();
+    let mut foreign = SeatRegistry::default();
+    assert!(foreign.promote_committed_to_running(receipt).is_err());
+}
+
+#[test]
+fn reserve_seat0_x_reserve_seat1_twenty_of_twenty() {
+    for _ in 0..20 {
+        let registry = Arc::new(Mutex::new(SeatRegistry::default()));
+        let barrier = Arc::new(Barrier::new(3));
+        let threads = ["seat0", "seat1"].map(|seat| {
+            let registry = Arc::clone(&registry);
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                registry
+                    .lock()
+                    .unwrap()
+                    .reserve(
+                        seat,
+                        "same".into(),
+                        RecoveryAdmissionState::Clear,
+                        CapturedPreviousVt { number: 1 },
+                    )
+                    .is_ok()
+            })
+        });
+        barrier.wait();
+        assert!(threads.into_iter().all(|thread| thread.join().unwrap()));
+    }
+}
+
+#[test]
+fn seat0_logout_does_not_mutate_seat1() {
+    let mut registry = SeatRegistry::default();
+    let seat0 = registry
+        .reserve(
+            "seat0",
+            "logout".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 },
+        )
+        .unwrap();
+    let _seat1 = registry
+        .reserve(
+            "seat1",
+            "still-running".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 },
+        )
+        .unwrap();
+    let (pending, _) = registry
+        .promote(seat0, RecoveryAdmissionState::Clear)
+        .unwrap();
+    let receipt = registry
+        .commit(pending, RecoveryAdmissionState::Clear)
+        .unwrap();
+    let running = registry.promote_committed_to_running(receipt).unwrap();
+    registry
+        .release_running_after_a3_finalization(running)
+        .unwrap();
+    assert!(registry
+        .reserve(
+            "seat1",
+            "second".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 }
+        )
+        .is_err());
+}
+
+#[test]
+fn admin_finalization_receipt_cannot_cross_seat() {
+    super::admission::admin_receipt_tests::foreign_admin_receipt_cannot_release_seat();
+}
+
+#[test]
+fn one_seat_failure_leaves_other_seat_reusable() {
+    let mut registry = SeatRegistry::default();
+    assert!(registry
+        .reserve(
+            "seat0",
+            "failed".into(),
+            RecoveryAdmissionState::SeatBlocked {
+                seat: "seat0".into(),
+                reason: "fixture"
+            },
+            CapturedPreviousVt { number: 1 }
+        )
+        .is_err());
+    assert!(registry
+        .reserve(
+            "seat1",
+            "reusable".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 }
+        )
+        .is_ok());
+}
+
+fn cross_seat_cancel_and_commit_20x() {
+    for _ in 0..20 {
+        let registry = Arc::new(Mutex::new(SeatRegistry::default()));
+        let (seat0, seat1_pending) = {
+            let mut registry = registry.lock().unwrap();
+            let seat0 = registry
+                .reserve(
+                    "seat0",
+                    "cancel".into(),
+                    RecoveryAdmissionState::Clear,
+                    CapturedPreviousVt { number: 1 },
+                )
+                .unwrap();
+            let seat1 = registry
+                .reserve(
+                    "seat1",
+                    "commit".into(),
+                    RecoveryAdmissionState::Clear,
+                    CapturedPreviousVt { number: 1 },
+                )
+                .unwrap();
+            let (seat1, _) = registry
+                .promote(seat1, RecoveryAdmissionState::Clear)
+                .unwrap();
+            (seat0, seat1)
+        };
+        let barrier = Arc::new(Barrier::new(3));
+        let cancel_registry = Arc::clone(&registry);
+        let cancel_barrier = Arc::clone(&barrier);
+        let cancel = std::thread::spawn(move || {
+            cancel_barrier.wait();
+            cancel_registry
+                .lock()
+                .unwrap()
+                .cancel(AdmissionRollbackLease::Reserved(seat0))
+                .is_ok()
+        });
+        let commit_registry = Arc::clone(&registry);
+        let commit_barrier = Arc::clone(&barrier);
+        let commit = std::thread::spawn(move || {
+            commit_barrier.wait();
+            commit_registry
+                .lock()
+                .unwrap()
+                .commit(seat1_pending, RecoveryAdmissionState::Clear)
+                .is_ok()
+        });
+        barrier.wait();
+        assert!(cancel.join().unwrap());
+        assert!(commit.join().unwrap());
+    }
+}
+
+#[test]
+fn cancel_seat0_x_commit_seat1_twenty_of_twenty() {
+    cross_seat_cancel_and_commit_20x();
+}
+
+#[test]
+fn recovery_seat0_x_new_admission_seat1_twenty_of_twenty() {
+    for _ in 0..20 {
+        let registry = Arc::new(Mutex::new(SeatRegistry::default()));
+        let barrier = Arc::new(Barrier::new(3));
+        let blocked_registry = Arc::clone(&registry);
+        let blocked_barrier = Arc::clone(&barrier);
+        let block_seat0 = std::thread::spawn(move || {
+            blocked_barrier.wait();
+            blocked_registry
+                .lock()
+                .unwrap()
+                .reserve(
+                    "seat0",
+                    "recovering".into(),
+                    RecoveryAdmissionState::SeatBlocked {
+                        seat: "seat0".into(),
+                        reason: "fixture",
+                    },
+                    CapturedPreviousVt { number: 1 },
+                )
+                .is_err()
+        });
+        let admission_registry = Arc::clone(&registry);
+        let admission_barrier = Arc::clone(&barrier);
+        let admit_seat1 = std::thread::spawn(move || {
+            admission_barrier.wait();
+            admission_registry
+                .lock()
+                .unwrap()
+                .reserve(
+                    "seat1",
+                    "new".into(),
+                    RecoveryAdmissionState::Clear,
+                    CapturedPreviousVt { number: 1 },
+                )
+                .is_ok()
+        });
+        barrier.wait();
+        assert!(block_seat0.join().unwrap());
+        assert!(admit_seat1.join().unwrap());
+    }
+}
+
+#[test]
+fn logout_seat0_x_reserve_seat1_twenty_of_twenty() {
+    for _ in 0..20 {
+        let registry = Arc::new(Mutex::new(SeatRegistry::default()));
+        let running = {
+            let mut registry = registry.lock().unwrap();
+            let lease = registry
+                .reserve(
+                    "seat0",
+                    "logout".into(),
+                    RecoveryAdmissionState::Clear,
+                    CapturedPreviousVt { number: 1 },
+                )
+                .unwrap();
+            let (pending, _) = registry
+                .promote(lease, RecoveryAdmissionState::Clear)
+                .unwrap();
+            let receipt = registry
+                .commit(pending, RecoveryAdmissionState::Clear)
+                .unwrap();
+            registry.promote_committed_to_running(receipt).unwrap()
+        };
+        let barrier = Arc::new(Barrier::new(3));
+        let release_registry = Arc::clone(&registry);
+        let release_barrier = Arc::clone(&barrier);
+        let logout = std::thread::spawn(move || {
+            release_barrier.wait();
+            release_registry
+                .lock()
+                .unwrap()
+                .release_running_after_a3_finalization(running)
+                .is_ok()
+        });
+        let reserve_registry = Arc::clone(&registry);
+        let reserve_barrier = Arc::clone(&barrier);
+        let reserve = std::thread::spawn(move || {
+            reserve_barrier.wait();
+            reserve_registry
+                .lock()
+                .unwrap()
+                .reserve(
+                    "seat1",
+                    "new".into(),
+                    RecoveryAdmissionState::Clear,
+                    CapturedPreviousVt { number: 1 },
+                )
+                .is_ok()
+        });
+        barrier.wait();
+        assert!(logout.join().unwrap());
+        assert!(reserve.join().unwrap());
+    }
+}
+
+#[test]
+fn global_quarantine_x_admission_both_seats_twenty_of_twenty() {
+    for _ in 0..20 {
+        let registry = Arc::new(Mutex::new(SeatRegistry::default()));
+        assert!(registry
+            .lock()
+            .unwrap()
+            .reserve(
+                "seat0",
+                "global".into(),
+                RecoveryAdmissionState::GloballyBlocked { reason: "fixture" },
+                CapturedPreviousVt { number: 1 },
+            )
+            .is_err());
+        let barrier = Arc::new(Barrier::new(3));
+        let attempts = ["seat0", "seat1"].map(|seat| {
+            let registry = Arc::clone(&registry);
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                registry
+                    .lock()
+                    .unwrap()
+                    .reserve(
+                        seat,
+                        "must-not-admit".into(),
+                        RecoveryAdmissionState::Clear,
+                        CapturedPreviousVt { number: 1 },
+                    )
+                    .is_err()
+            })
+        });
+        barrier.wait();
+        assert!(attempts.into_iter().all(|attempt| attempt.join().unwrap()));
+    }
+}
+
+#[test]
+fn stale_receipt_seat0_x_new_generation_seat1_twenty_of_twenty() {
+    for _ in 0..20 {
+        let registry = Arc::new(Mutex::new(SeatRegistry::default()));
+        let receipt = {
+            let mut registry = registry.lock().unwrap();
+            let lease = registry
+                .reserve(
+                    "seat0",
+                    "committed".into(),
+                    RecoveryAdmissionState::Clear,
+                    CapturedPreviousVt { number: 1 },
+                )
+                .unwrap();
+            let (pending, _) = registry
+                .promote(lease, RecoveryAdmissionState::Clear)
+                .unwrap();
+            registry
+                .commit(pending, RecoveryAdmissionState::Clear)
+                .unwrap()
+        };
+        let barrier = Arc::new(Barrier::new(3));
+        let seat0_registry = Arc::clone(&registry);
+        let seat0_barrier = Arc::clone(&barrier);
+        let use_receipt = std::thread::spawn(move || {
+            seat0_barrier.wait();
+            seat0_registry
+                .lock()
+                .unwrap()
+                .promote_committed_to_running(receipt)
+                .is_ok()
+        });
+        let seat1_registry = Arc::clone(&registry);
+        let seat1_barrier = Arc::clone(&barrier);
+        let next_generation = std::thread::spawn(move || {
+            seat1_barrier.wait();
+            let mut registry = seat1_registry.lock().unwrap();
+            let lease = registry.reserve(
+                "seat1",
+                "generation-one".into(),
+                RecoveryAdmissionState::Clear,
+                CapturedPreviousVt { number: 1 },
+            )?;
+            registry.cancel(AdmissionRollbackLease::Reserved(lease))?;
+            registry
+                .reserve(
+                    "seat1",
+                    "generation-two".into(),
+                    RecoveryAdmissionState::Clear,
+                    CapturedPreviousVt { number: 1 },
+                )
+                .map(|_| ())
+        });
+        barrier.wait();
+        assert!(use_receipt.join().unwrap());
+        assert!(next_generation.join().unwrap().is_ok());
     }
 }

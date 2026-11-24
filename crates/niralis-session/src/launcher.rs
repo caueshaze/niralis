@@ -1,6 +1,10 @@
 mod precommit_runtime;
 mod recovery;
 mod recovery_admin_host;
+mod seat_discovery;
+mod seat_execution;
+#[cfg(test)]
+mod seat_execution_tests;
 #[cfg(any(
     test,
     feature = "integration-test-control",

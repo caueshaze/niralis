@@ -37,7 +37,11 @@ impl RecoveryAdminHost for ControlledRecoveryAdminHost {
         self.event(ControlledRecoveryAdminEvent::Boundary);
         self.boundary
     }
-    fn inspect_vt(&self, _: &PersistentRecoveryRecord, _: u32) -> crate::VtBusyProvenance {
+    fn inspect_vt(
+        &self,
+        _: &PersistentRecoveryRecord,
+        _: &SupervisorVtIdentity,
+    ) -> crate::VtBusyProvenance {
         self.event(ControlledRecoveryAdminEvent::InspectVt);
         if self
             .events()
@@ -58,7 +62,7 @@ impl RecoveryAdminHost for ControlledRecoveryAdminHost {
         self.event(ControlledRecoveryAdminEvent::PersistedVtIdentity);
         Ok(self.vt.clone())
     }
-    fn disallocate_vt_once(&self, _: u32) -> Result<(), SupervisorRecoveryError> {
+    fn disallocate_vt_once(&self, _: &SupervisorVtIdentity) -> Result<(), SupervisorRecoveryError> {
         self.event(ControlledRecoveryAdminEvent::DisallocateVtOnce);
         self.disallocate.clone()
     }
@@ -78,4 +82,3 @@ fn current_process_starttime() -> Option<u64> {
         .parse()
         .ok()
 }
-

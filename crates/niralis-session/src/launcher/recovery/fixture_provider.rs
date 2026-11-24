@@ -168,9 +168,9 @@ impl SupervisorRecoveryProvider for SupervisorFixtureRecoveryProvider {
     fn capture_previous_vt(
         &self,
         seat: &str,
-    ) -> Result<PreviousVtIdentity, SupervisorRecoveryError> {
-        if seat == "seat0" {
-            Ok(PreviousVtIdentity { number: 1 })
+    ) -> Result<CapturedPreviousVt, SupervisorRecoveryError> {
+        if !seat.is_empty() {
+            Ok(CapturedPreviousVt { number: 1 })
         } else {
             Err(SupervisorRecoveryError::VtIdentityChanged)
         }
@@ -178,22 +178,33 @@ impl SupervisorRecoveryProvider for SupervisorFixtureRecoveryProvider {
 
     fn prepare_payload(
         &self,
+        expected_seat: &str,
         identity: &crate::PayloadScopeIdentity,
         authoritative_leader_pid: u32,
         _worker_pid: u32,
         _launcher_pid: u32,
-        previous_vt: &PreviousVtIdentity,
+        previous_vt: &CapturedPreviousVt,
     ) -> Result<SupervisorPreparedPayload, SupervisorRecoveryError> {
-        prepare_fixture_payload(self, identity, authoritative_leader_pid, previous_vt)
+        prepare_fixture_payload(
+            self,
+            expected_seat,
+            identity,
+            authoritative_leader_pid,
+            previous_vt,
+        )
     }
 
     fn recover_pre_payload(
         &self,
+        expected_seat: &str,
         _worker_pid: u32,
         _expected_username: &str,
         _session_name: &str,
-        _previous_vt: &PreviousVtIdentity,
+        _previous_vt: &CapturedPreviousVt,
     ) -> Result<SupervisorPrePayloadRecoveryResult, SupervisorRecoveryError> {
+        if expected_seat.is_empty() {
+            return Err(SupervisorRecoveryError::LogindIdentityChanged);
+        }
         Ok(SupervisorPrePayloadRecoveryResult {
             logind_result: SupervisorLogindCleanupResult::AlreadyGone,
             logind_session_observed: false,
@@ -234,11 +245,6 @@ impl SupervisorRecoveryProvider for SupervisorFixtureRecoveryProvider {
     }
 
     fn recover_vt(&self, _identity: &SupervisorVtIdentity) -> Result<(), SupervisorRecoveryError> {
-        use std::sync::atomic::Ordering;
-        self.counters.vt_recoveries.fetch_add(1, Ordering::SeqCst);
-        fixture_event(self, "vt_recovery");
-        let result = self.vt_result.clone();
-        signal_fixture_completion(&self.completion_event);
-        result
+        recover_fixture_vt(self)
     }
 }

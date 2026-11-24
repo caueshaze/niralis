@@ -1,6 +1,6 @@
 use super::*;
 use std::fs;
-use std::os::fd::OwnedFd;
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::process::{Child, Command, Stdio};
 use tempfile::tempdir;
@@ -46,6 +46,7 @@ fn runtime_release_record(
         username: "fixture-user".to_owned(),
         session_name: "niri".to_owned(),
         seat: "seat0".to_owned(),
+        seat_generation: 1,
         worker_pid: pid,
         launcher_pid: std::process::id(),
         launcher_starttime: Some(starttime),
@@ -64,6 +65,7 @@ fn runtime_release_record(
         slice: None,
         logind_session_id: None,
         logind_object_path: None,
+        console_identity: DurableConsoleIdentity::LegacyInsufficientConsoleIdentity,
         target_vt: None,
         previous_vt: None,
         pam_status: "opened_by_worker".to_owned(),
@@ -79,15 +81,13 @@ fn runtime_release_record(
 }
 
 fn child_pidfd(record: &PersistentRecoveryRecord, cgroup: &str) -> OwnedFd {
-    match rehydrate_process_identity(
-        record.worker_pid,
-        record.worker_starttime,
-        record.worker_executable,
-        Some(cgroup),
-    ) {
-        PersistedProcessIdentity::OriginalStillAlive { pidfd } => pidfd,
-        other => panic!("unexpected identity: {other:?}"),
-    }
+    // The unit under test rehydrates after the SIGTERM boundary.  The fixture
+    // only needs the original pidfd witness and must not add a second,
+    // independently racing `/proc` classification before the test begins.
+    let _ = cgroup;
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, record.worker_pid as libc::pid_t, 0) };
+    assert!(fd >= 0, "pidfd_open for fixture child");
+    unsafe { OwnedFd::from_raw_fd(fd as std::os::fd::RawFd) }
 }
 
 fn runtime_release_authority(record: &PersistentRecoveryRecord) -> SameBootRecoveryAuthority {
@@ -110,8 +110,10 @@ fn spawn_sleep() -> Child {
 
 fn spawn_sigterm_ignoring_sleep() -> Child {
     Command::new("/bin/sh")
-        .args(["-c", "trap '' TERM; exec sleep 3600"])
-        .stdin(Stdio::null())
+        // `read` is a shell builtin, so the PID we inspect cannot race an
+        // exec into sleep; the parent retains the pipe until SIGKILL.
+        .args(["-c", "trap '' TERM; read -r ignored"])
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()

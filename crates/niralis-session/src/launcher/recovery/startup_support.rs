@@ -38,7 +38,8 @@ pub(super) fn conflicts(records: &[PersistentRecoveryRecord]) -> BTreeSet<String
         for key in [
             format!("seat:{}", record.seat),
             record
-                .target_vt
+                .durable_vt_context()
+                .map(|context| context.target.number)
                 .map_or_else(String::new, |vt| format!("vt:{vt}")),
             record
                 .invocation_id

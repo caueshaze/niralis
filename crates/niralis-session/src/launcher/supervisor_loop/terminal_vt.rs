@@ -3,20 +3,29 @@ use super::*;
 impl SupervisorLoopState {
     pub(super) fn resolve_clean_worker_record(
         &mut self,
+        seat: &str,
         worker_id: &str,
     ) -> Result<(), SessionError> {
         let Some(ledger) = &self.ledger else {
             return Ok(());
         };
+        let mut ledger = ledger.lock().map_err(|_| SessionError::WorkerIoFailed)?;
+        if ledger
+            .records
+            .get(worker_id)
+            .map(|record| record.seat.as_str())
+            != Some(seat)
+        {
+            return Err(SessionError::WorkerProtocolFailed);
+        }
         ledger
-            .lock()
-            .map_err(|_| SessionError::WorkerIoFailed)?
             .resolve_and_remove(worker_id)
             .map_err(|_| SessionError::WorkerIoFailed)
     }
 
     pub(super) fn accept_terminal_vt_intent(
         &mut self,
+        seat: &str,
         worker_id: &str,
         worker_pid: u32,
         registration_nonce: &str,
@@ -25,7 +34,7 @@ impl SupervisorLoopState {
         let worker = self
             .children
             .iter_mut()
-            .find(|worker| worker.worker_id == worker_id)
+            .find(|worker| worker.worker_id == worker_id && worker.record.seat == seat)
             .ok_or(SessionError::WorkerProtocolFailed)?;
         if worker.record.worker_pid != worker_pid
             || worker.registration_nonce != registration_nonce
@@ -43,7 +52,7 @@ impl SupervisorLoopState {
             .records
             .get(worker_id)
             .ok_or(SessionError::WorkerProtocolFailed)?;
-        if record.worker_pid != worker_pid || record.state != "started" {
+        if record.seat != seat || record.worker_pid != worker_pid || record.state != "started" {
             return Err(SessionError::WorkerProtocolFailed);
         }
         let attempt_id = record
@@ -58,6 +67,7 @@ impl SupervisorLoopState {
 
     pub(super) fn accept_terminal_vt_result(
         &mut self,
+        seat: &str,
         worker_id: &str,
         worker_pid: u32,
         registration_nonce: &str,
@@ -70,7 +80,7 @@ impl SupervisorLoopState {
         let worker = self
             .children
             .iter_mut()
-            .find(|worker| worker.worker_id == worker_id)
+            .find(|worker| worker.worker_id == worker_id && worker.record.seat == seat)
             .ok_or(SessionError::WorkerProtocolFailed)?;
         if worker.record.worker_pid != worker_pid || worker.registration_nonce != registration_nonce
         {
@@ -103,7 +113,8 @@ impl SupervisorLoopState {
             .records
             .get(worker_id)
             .ok_or(SessionError::WorkerProtocolFailed)?;
-        if !matches!(record.operation_ledger.vt_cleanup_prepare, DurableOperationState::IntentPersisted { attempt_id: id } if id == attempt_id)
+        if record.seat != seat
+            || !matches!(record.operation_ledger.vt_cleanup_prepare, DurableOperationState::IntentPersisted { attempt_id: id } if id == attempt_id)
         {
             return Err(SessionError::WorkerProtocolFailed);
         }
@@ -119,6 +130,7 @@ impl SupervisorLoopState {
 
     pub(super) fn finalize_prepared_terminal_vt(
         &mut self,
+        seat: &str,
         worker_id: &str,
         identity: &SupervisorVtIdentity,
         worker_pid: u32,
@@ -135,13 +147,16 @@ impl SupervisorLoopState {
                 .records
                 .get(worker_id)
                 .ok_or(SupervisorRecoveryError::InvalidRecord)?;
-            if !matches!(
-                record.operation_ledger.vt_cleanup_prepare,
-                DurableOperationState::Confirmed { .. }
-            ) || !matches!(
-                record.operation_ledger.vt_disallocate,
-                DurableOperationState::NotStarted
-            ) || record.vt_cleanup_snapshot.is_none()
+            if record.seat != seat
+                || !matches!(
+                    record.operation_ledger.vt_cleanup_prepare,
+                    DurableOperationState::Confirmed { .. }
+                )
+                || !matches!(
+                    record.operation_ledger.vt_disallocate,
+                    DurableOperationState::NotStarted
+                )
+                || record.vt_cleanup_snapshot.is_none()
             {
                 return Err(SupervisorRecoveryError::InvalidRecord);
             }

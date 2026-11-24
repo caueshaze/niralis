@@ -27,7 +27,10 @@ where H: RequestHandler {
     if handshake.protocol_version != GREETER_PROTOCOL_VERSION || handshake.message_type != "handshake" {
         return Err(NiralisdError::ProtocolRejected("invalid handshake"));
     }
-    let authority = next_connection_authority(seat, peer)?;
+    let seat_id = niralis_protocol::SeatId::new_for_wire(seat.to_owned());
+    let seat_generation = handler.seat_generation(&seat_id)
+        .ok_or(NiralisdError::ConnectionAuthorityRejected)?;
+    let authority = next_connection_authority(seat, peer, seat_generation)?;
     let conversation_stream = Arc::new(Mutex::new(stream.try_clone()?));
     let conversation = Arc::new(SocketPamConversation {
         stream: conversation_stream,
@@ -43,6 +46,9 @@ where H: RequestHandler {
     let mut sequence = niralis_protocol::MonotonicSequence::default();
     let mut request_ids = HashSet::new();
     loop {
+        if !handler.greeter_connection_is_current(&authority) {
+            return Err(NiralisdError::ConnectionAuthorityRejected);
+        }
         let frame = match read_frame(&mut stream) {
             Ok(frame) => frame,
             Err(NiralisdError::FrameTruncated) => break,

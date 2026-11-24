@@ -24,6 +24,8 @@ pub enum SessionError {
     WorkerExitedAfterStart,
     #[error("session seat is active, recovering, or quarantined")]
     SessionSeatUnavailable,
+    #[error("authoritative logind seat snapshot is unavailable")]
+    LogindSeatSnapshotUnavailable,
     #[error("session worker died and supervisor recovery is incomplete")]
     WorkerRecoveryIncomplete,
     #[error("session worker died and was recovered by the supervisor")]

@@ -64,6 +64,10 @@ impl LoginBackend for PamWorkerLoginBackend {
         self.launcher.shutdown_sessions();
     }
 
+    fn seat_generation(&self, seat: &str) -> Option<u64> {
+        self.launcher.seat_generation(seat)
+    }
+
     fn recovery_admin(
         &self,
         request: RecoveryAdminRequest,

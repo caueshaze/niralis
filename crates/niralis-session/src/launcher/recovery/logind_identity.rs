@@ -107,7 +107,7 @@ pub(crate) fn resolve_logind_identity_by_leader(
         let identity = read_logind_identity(&connection, &path, id)?;
         if identity.uid != listed_uid
             || identity.seat != listed_seat
-            || identity.seat != "seat0"
+            || identity.seat.is_empty()
             || (!identity.desktop.is_empty() && identity.desktop != expected_desktop)
             || matched.is_some()
         {

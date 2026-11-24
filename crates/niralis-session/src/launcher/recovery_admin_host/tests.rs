@@ -19,9 +19,10 @@ mod tests {
             vt: SupervisorVtIdentity {
                 seat: "seat0".into(),
                 number: 2,
-                previous: PreviousVtIdentity { number: 7 },
+                previous: CapturedPreviousVt { number: 7 },
                 device_major: 4,
                 device_minor: 2,
+                execution_context: None,
             },
             before: provenance.clone(),
             after: provenance,
@@ -30,7 +31,7 @@ mod tests {
             events: std::sync::Mutex::new(Vec::new()),
         };
         assert!(matches!(
-            host.disallocate_vt_once(2),
+            host.disallocate_vt_once(&host.vt),
             Err(SupervisorRecoveryError::VtDisallocateBusy)
         ));
         assert_eq!(

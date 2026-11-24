@@ -43,7 +43,7 @@ fn symlink_and_filename_mismatch_are_quarantined_without_deletion() {
 }
 
 #[test]
-fn typed_results_and_record_set_conflicts_fail_closed() {
+fn previous_boot_record_is_classified_for_exact_seat() {
     let old = record("previous");
     let mut current = record("current");
     current.seat = old.seat.clone();

@@ -35,6 +35,7 @@ impl SupervisorLoopState {
                 }
                 if PersistentRecoveryLedger::boot_relation(&record)
                     != RecoveryBootRelation::SameBoot
+                    || record.durable_vt_context().is_none()
                     || record.state != "quarantined"
                     || record.quarantine_reason.as_deref() != Some("vt_disallocate_busy")
                 {
@@ -98,7 +99,18 @@ impl SupervisorLoopState {
                     Ok(vt) => vt,
                     Err(_) => return Ok(reject("VT identity unavailable", Some(record.sequence))),
                 };
-                let provenance = self.recovery_admin_host.inspect_vt(&record, vt.number);
+                if vt
+                    .execution_context
+                    .as_ref()
+                    .and_then(|context| context.authorizes_vt_recovery(&vt.seat, vt.number).ok())
+                    .is_none()
+                {
+                    return Ok(reject(
+                        "seat-scoped VT execution context unavailable",
+                        Some(record.sequence),
+                    ));
+                }
+                let provenance = self.recovery_admin_host.inspect_vt(&record, &vt);
                 if provenance.target_is_foreground != Some(false)
                     || !matches!(
                         provenance.classification,
@@ -127,7 +139,7 @@ impl SupervisorLoopState {
                     ));
                 }
                 self.admission
-                    .enter_quarantine_for_admin(&record_id)
+                    .enter_quarantine_for_admin(&seat, &record_id)
                     .map_err(|_| SessionError::SessionSeatUnavailable)?;
                 let id = next_attempt_id(&record);
                 ledger
@@ -142,9 +154,9 @@ impl SupervisorLoopState {
                         ),
                     )
                     .map_err(|_| SessionError::PersistentRecoveryUnavailable)?;
-                match self.recovery_admin_host.disallocate_vt_once(vt.number) {
+                match self.recovery_admin_host.disallocate_vt_once(&vt) {
                     Ok(()) => {
-                        let after = self.recovery_admin_host.inspect_vt(&record, vt.number);
+                        let after = self.recovery_admin_host.inspect_vt(&record, &vt);
                         if after.target_is_foreground != Some(false) {
                             ledger
                                 .finish_vt_recovery_attempt(
@@ -183,7 +195,7 @@ impl SupervisorLoopState {
                         })
                     }
                     Err(SupervisorRecoveryError::VtDisallocateBusy) => {
-                        let after = self.recovery_admin_host.inspect_vt(&record, vt.number);
+                        let after = self.recovery_admin_host.inspect_vt(&record, &vt);
                         ledger
                             .finish_vt_recovery_attempt(
                                 &record_id,

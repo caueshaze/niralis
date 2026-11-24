@@ -103,7 +103,10 @@ pub(crate) fn plan_previous_boot_reconciliation(
     {
         missing.push("current seat inspection");
     }
-    if record.record.target_vt.is_some()
+    if record
+        .historical_console_context()
+        .target_vt_for_inspection
+        .is_some()
         && facts.vt.as_ref().is_none_or(|value| {
             !value.inspection_complete
                 || matches!(

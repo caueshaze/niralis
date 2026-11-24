@@ -4,6 +4,8 @@ mod category_tests;
 #[cfg(any(test, feature = "supervisor-test-fixtures"))]
 #[path = "previous_boot_fixtures.rs"]
 mod fixtures;
+#[path = "previous_boot_history.rs"]
+mod history;
 #[path = "previous_boot_planner.rs"]
 mod planner;
 #[cfg(test)]

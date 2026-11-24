@@ -1,4 +1,9 @@
 impl WorkerSupervisor {
+    fn seat_generation(&self, seat: &str) -> Option<u64> {
+        let (result, receiver) = mpsc::channel();
+        self.sender.send(WorkerSupervisorMessage::SeatGeneration { seat: seat.to_owned(), result }).ok()?;
+        receiver.recv_timeout(Duration::from_secs(1)).ok().flatten()
+    }
     fn recovery_admin(
         &self,
         request: crate::RecoveryAdminRequest,
@@ -11,10 +16,11 @@ impl WorkerSupervisor {
             .recv_timeout(Duration::from_secs(2))
             .map_err(|_| SessionError::WorkerIoFailed)?
     }
-    fn reserve_seat(&self, lifecycle_id: &str) -> Result<supervisor_loop::admission::AdmissionLease, SessionError> {
+    fn reserve_seat(&self, seat: &str, lifecycle_id: &str) -> Result<supervisor_loop::admission::AdmissionLease, SessionError> {
         let (result, receiver) = mpsc::channel();
         self.sender
             .send(WorkerSupervisorMessage::ReserveSeat {
+                seat: seat.to_owned(),
                 lifecycle_id: lifecycle_id.to_owned(),
                 result,
             })
@@ -23,13 +29,11 @@ impl WorkerSupervisor {
             .recv_timeout(Duration::from_secs(1))
             .map_err(|_| SessionError::WorkerIoFailed)?
     }
-
     fn cancel_admission(&self, lease: supervisor_loop::admission::AdmissionRollbackLease) {
         let _ = self
             .sender
             .send(WorkerSupervisorMessage::CancelAdmission { lease });
     }
-
     fn begin_pending(
         &self,
         lease: supervisor_loop::admission::AdmissionLease,
@@ -53,9 +57,9 @@ impl WorkerSupervisor {
             .recv_timeout(Duration::from_secs(1))
             .map_err(|_| SessionError::WorkerIoFailed)?
     }
-
     fn record_prepared_scope(
         &self,
+        seat: &str,
         worker_id: &str,
         worker_pid: u32,
         session_pid: u32,
@@ -65,6 +69,7 @@ impl WorkerSupervisor {
         let (result, receiver) = mpsc::channel();
         self.sender
             .send(WorkerSupervisorMessage::RecordPreparedScope {
+                seat: seat.to_owned(),
                 worker_id: worker_id.to_owned(),
                 worker_pid,
                 session_pid,
@@ -80,12 +85,14 @@ impl WorkerSupervisor {
 
     fn mark_payload_registered(
         &self,
+        seat: &str,
         worker_id: &str,
         worker_pid: u32,
     ) -> Result<(), SessionError> {
         let (result, receiver) = mpsc::channel();
         self.sender
             .send(WorkerSupervisorMessage::MarkPayloadRegistered {
+                seat: seat.to_owned(),
                 worker_id: worker_id.to_owned(),
                 worker_pid,
                 result,

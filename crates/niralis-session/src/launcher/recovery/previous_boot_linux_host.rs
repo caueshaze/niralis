@@ -93,8 +93,8 @@ impl PreviousBootInspectionHost for LinuxPreviousBootInspectionHost {
         let seat = current_seat(request, &scopes, &sessions, &boot);
         let vt = request
             .record
-            .record
-            .target_vt
+            .historical_console_context()
+            .target_vt_for_inspection
             .map(inspect_vt)
             .transpose()?;
         let historical_pid_reuse = historical_pid_collisions(&request.record.record);

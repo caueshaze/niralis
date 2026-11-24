@@ -66,7 +66,7 @@ impl WorkerSessionLauncher {
             supervisor: Arc::new(WorkerSupervisor::new_with_persistent_ledger(
                 Arc::new(LinuxSupervisorRecoveryProvider),
                 ledger,
-            )),
+            )?),
             release_verifier: Arc::new(crate::SystemdPayloadScopeReleaseVerifier),
             #[cfg(any(
                 test,
@@ -131,7 +131,7 @@ impl WorkerSessionLauncher {
             directory.path().join("lock"),
         )
         .expect("supervisor fixture recovery ledger");
-        self.supervisor = Arc::new(WorkerSupervisor::new_with_persistent_ledger(
+        self.supervisor = Arc::new(WorkerSupervisor::new_with_persistent_ledger_fixture(
             provider.clone(),
             ledger,
         ));
@@ -243,6 +243,13 @@ impl WorkerSessionLauncher {
         &self.worker_path
     }
 
+    /// Current authority generation for a validated physical seat.  `None`
+    /// means absent, reconciling, or unavailable and must invalidate a greeter
+    /// connection rather than be treated as a transient success.
+    pub fn seat_generation(&self, seat: &str) -> Option<u64> {
+        self.supervisor.seat_generation(seat)
+    }
+
     pub fn terminate_session(&self, session: StartedSession) -> Result<(), SessionError> {
         self.supervisor.terminate(session)
     }
@@ -270,6 +277,15 @@ impl WorkerSessionLauncher {
         password: WorkerSecret,
         connection: Option<crate::LoginRequestBinding>,
     ) -> Result<StartedSession, SessionError> {
+        #[cfg(any(test, feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
+        let connection = connection.or_else(|| {
+            Some(crate::LoginRequestBinding {
+                connection_id: "test-fixture-connection".into(),
+                connection_epoch: 1,
+                request_id: 1,
+                seat: "test-fixture-seat".into(),
+            })
+        });
         self.start_pam_session_with_conversation(request, launch_plan, pam_service, password, connection, None)
     }
 
@@ -321,7 +337,12 @@ impl WorkerSessionLauncher {
         self.start_worker(
             WorkerRequest::PamSession(crate::WorkerPamSessionRequest {
                 request: request.clone(),
-                connection: None,
+                connection: Some(crate::LoginRequestBinding {
+                    connection_id: "test-fixture-connection".into(),
+                    connection_epoch: 1,
+                    request_id: 1,
+                    seat: "test-fixture-seat".into(),
+                }),
                 launch_plan: Box::new(launch_plan),
                 pam_service,
                 password,

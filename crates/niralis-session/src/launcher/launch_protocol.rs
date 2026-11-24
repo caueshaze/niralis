@@ -6,6 +6,7 @@ impl WorkerSessionLauncher {
         deadline: Instant,
         worker_id: String,
         worker_pid: u32,
+        seat: &str,
         transaction_generation: u64,
         transaction_attempt_id: u64,
         conversation: Option<std::sync::Arc<dyn crate::PamConversationTransport>>,
@@ -35,7 +36,7 @@ impl WorkerSessionLauncher {
                 }) => {
                     if !matches!(phase, PendingLaunchPhase::Spawned)
                         || event_worker_id != worker_id
-                        || !valid_transaction(&transaction, &worker_id, transaction_generation, transaction_attempt_id, "preparing")
+                        || !valid_transaction(&transaction, &worker_id, seat, transaction_generation, transaction_attempt_id, "preparing")
                     {
                         break Err(SessionError::WorkerProtocolFailed);
                     }
@@ -60,11 +61,12 @@ impl WorkerSessionLauncher {
                         || registration_nonce.is_empty()
                         || registration_nonce.len() > 128
                         || !scope_identity.validate()
-                        || !valid_transaction(&transaction, &worker_id, transaction_generation, transaction_attempt_id, "scope_prepared")
+                        || !valid_transaction(&transaction, &worker_id, seat, transaction_generation, transaction_attempt_id, "scope_prepared")
                     {
                         break Err(SessionError::WorkerProtocolFailed);
                     }
                     self.supervisor.record_prepared_scope(
+                        seat,
                         &worker_id,
                         worker_pid,
                         session_pid,
@@ -94,7 +96,7 @@ impl WorkerSessionLauncher {
                         break Err(SessionError::WorkerIoFailed);
                     }
                     self.supervisor
-                        .mark_payload_registered(&worker_id, worker_pid)?;
+                        .mark_payload_registered(seat, &worker_id, worker_pid)?;
                 }
                 Ok(WorkerEnvelope {
                     message: WorkerResponse::PamPrompt {
@@ -110,7 +112,7 @@ impl WorkerSessionLauncher {
                     }
                     if let Err(error) = forward_pam_prompt(
                         attempt, event_worker_id, expected_worker_pid, transaction, prompt,
-                        &worker_id, worker_pid, transaction_generation, transaction_attempt_id,
+                        &worker_id, worker_pid, seat, transaction_generation, transaction_attempt_id,
                         conversation.as_ref(),
                         pam_authority.as_deref_mut(),
                     ) {
@@ -173,6 +175,7 @@ impl WorkerSessionLauncher {
                         "payload scope release requested; supervisor verifying registered scope"
                     );
                     let token = self.supervisor.begin_release(ReleaseRequest {
+                        seat: seat.to_owned(),
                         worker_id: worker_id.clone(),
                         worker_pid,
                         registration_nonce: registration_nonce.clone(),
@@ -228,6 +231,7 @@ impl WorkerSessionLauncher {
 fn valid_transaction(
     identity: &crate::WorkerTransactionIdentity,
     worker_id: &str,
+    seat: &str,
     generation: u64,
     attempt_id: u64,
     stage: &str,
@@ -235,7 +239,7 @@ fn valid_transaction(
     identity.transaction_id == worker_id
         && identity.lifecycle_id == worker_id
         && identity.admission_attempt_id == attempt_id
-        && identity.seat == "seat0"
+        && identity.seat == seat
         && identity.seat_generation == generation
         && identity.stage == stage
 }

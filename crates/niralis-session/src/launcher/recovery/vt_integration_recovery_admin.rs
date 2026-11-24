@@ -14,8 +14,12 @@ impl crate::launcher::recovery_admin_host::RecoveryAdminHost for SacrificialReco
         crate::launcher::recovery_admin_host::RecoveryAdminBoundaryFacts::Absent
     }
 
-    fn inspect_vt(&self, _: &PersistentRecoveryRecord, target_vt: u32) -> crate::VtBusyProvenance {
-        inspect_vt_busy(target_vt, &[])
+    fn inspect_vt(
+        &self,
+        _: &PersistentRecoveryRecord,
+        identity: &SupervisorVtIdentity,
+    ) -> crate::VtBusyProvenance {
+        inspect_vt_busy(identity.number, &[])
     }
 
     fn persisted_vt_identity(
@@ -25,17 +29,21 @@ impl crate::launcher::recovery_admin_host::RecoveryAdminHost for SacrificialReco
         Ok(SupervisorVtIdentity {
             seat: "seat0".to_owned(),
             number: self.target,
-            previous: PreviousVtIdentity {
+            previous: CapturedPreviousVt {
                 number: self.previous,
             },
             device_major: 4,
             device_minor: self.target,
+            execution_context: None,
         })
     }
 
-    fn disallocate_vt_once(&self, target_vt: u32) -> Result<(), SupervisorRecoveryError> {
+    fn disallocate_vt_once(
+        &self,
+        identity: &SupervisorVtIdentity,
+    ) -> Result<(), SupervisorRecoveryError> {
         self.disallocate_calls.fetch_add(1, Ordering::SeqCst);
-        disallocate_virtual_terminal_once(target_vt)
+        disallocate_virtual_terminal_once(identity)
     }
 
     fn runtime_release(&self, _: &PersistentRecoveryRecord) -> Result<(), SupervisorRecoveryError> {
@@ -62,6 +70,7 @@ fn quarantined_admin_record(
         username: "fixture".to_owned(),
         session_name: "fixture".to_owned(),
         seat: "seat0".to_owned(),
+        seat_generation: 1,
         worker_pid: u32::MAX,
         worker_starttime: Some(1),
         worker_executable: Some((1, 1)),
@@ -80,6 +89,7 @@ fn quarantined_admin_record(
         slice: None,
         logind_session_id: Some("fixture-gone".to_owned()),
         logind_object_path: None,
+        console_identity: DurableConsoleIdentity::LegacyInsufficientConsoleIdentity,
         target_vt: Some(target),
         previous_vt: Some(previous),
         pam_status: "fixture".to_owned(),

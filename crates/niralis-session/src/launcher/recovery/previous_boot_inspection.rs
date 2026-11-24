@@ -92,8 +92,8 @@ pub(crate) trait PreviousBootInspectionHost: std::fmt::Debug + Send + Sync {
         facts.seat = self.inspect_current_seat(&request.record.record.seat)?;
         facts.vt = request
             .record
-            .record
-            .target_vt
+            .historical_console_context()
+            .target_vt_for_inspection
             .map(|vt| self.inspect_current_vt(vt))
             .transpose()?;
         facts.has_newer_record_for_seat = request.records.iter().any(|other| {

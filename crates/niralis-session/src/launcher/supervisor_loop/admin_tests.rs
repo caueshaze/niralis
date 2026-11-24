@@ -26,13 +26,14 @@ fn record() -> PersistentRecoveryRecord {
         sequence: 1,
         created_at_unix: 1,
         created_boot_id: boot.clone(),
-        last_updated_boot_id: boot,
+        last_updated_boot_id: boot.clone(),
         state: "quarantined".into(),
         uid: 1000,
         gid: 1000,
         username: "fixture".into(),
         session_name: "fixture".into(),
         seat: "seat0".into(),
+        seat_generation: 1,
         worker_pid: 999_991,
         launcher_pid: 999_992,
         launcher_starttime: Some(1),
@@ -51,6 +52,30 @@ fn record() -> PersistentRecoveryRecord {
         slice: None,
         logind_session_id: Some("none".into()),
         logind_object_path: None,
+        console_identity: DurableConsoleIdentity::VtBacked(DurableVtContext {
+            schema_version: 1,
+            boot_id: boot,
+            seat: "seat0".into(),
+            seat_generation: 1,
+            lifecycle_id: "admin-fixture".into(),
+            logind_owner: "fixture-owner".into(),
+            target: DurableVtEndpoint {
+                number: 2,
+                tty: DurableTtyIdentity {
+                    sysfs_path: "/sys/class/tty/tty2".into(),
+                    major: 4,
+                    minor: 2,
+                },
+            },
+            previous: DurableVtEndpoint {
+                number: 7,
+                tty: DurableTtyIdentity {
+                    sysfs_path: "/sys/class/tty/tty7".into(),
+                    major: 4,
+                    minor: 7,
+                },
+            },
+        }),
         target_vt: Some(2),
         previous_vt: Some(7),
         pam_status: "fixture".into(),
@@ -84,7 +109,13 @@ fn state_with(
     ledger.lock().unwrap().create(record).unwrap();
     let provider = Arc::new(SupervisorFixtureRecoveryProvider::successful());
     (
-        SupervisorLoopState::new(provider, host, Some(ledger.clone()), None),
+        SupervisorLoopState::new(
+            SeatRegistry::default(),
+            provider,
+            host,
+            Some(ledger.clone()),
+            None,
+        ),
         ledger,
     )
 }
@@ -98,9 +129,10 @@ fn host(
         vt: SupervisorVtIdentity {
             seat: "seat0".into(),
             number: 2,
-            previous: PreviousVtIdentity { number: 7 },
+            previous: CapturedPreviousVt { number: 7 },
             device_major: 4,
             device_minor: 2,
+            execution_context: Some(fixture_execution_context()),
         },
         before: provenance(),
         after: provenance(),
@@ -108,6 +140,53 @@ fn host(
         runtime,
         events: Mutex::new(Vec::new()),
     })
+}
+
+fn fixture_execution_context() -> crate::launcher::seat_execution::ValidatedSeatExecutionContext {
+    use crate::launcher::seat_execution::{
+        SeatConsoleBinding, SeatDeviceClass, SeatDeviceIdentity, TtyDeviceIdentity,
+        ValidatedSeatDeviceInventory, ValidatedSeatExecutionContext, ValidatedVtBinding,
+    };
+    let generation = crate::launcher::seat_discovery::SeatDiscoveryGeneration(1);
+    let device = SeatDeviceIdentity {
+        class: SeatDeviceClass::Tty,
+        major: 4,
+        minor: 2,
+        sysfs_path: "/sys/class/tty/tty2".into(),
+        seat: "seat0".into(),
+        discovery_generation: generation,
+    };
+    let inventory = ValidatedSeatDeviceInventory::new(
+        "seat0".into(),
+        1,
+        "fixture-owner".into(),
+        generation,
+        vec![device],
+    )
+    .unwrap();
+    let binding = ValidatedVtBinding::new(
+        "seat0".into(),
+        1,
+        2,
+        TtyDeviceIdentity {
+            major: 4,
+            minor: 2,
+            sysfs_path: "/sys/class/tty/tty2".into(),
+        },
+        "admin-fixture".into(),
+        current_boot_id().unwrap(),
+        "fixture-owner".into(),
+        generation,
+    )
+    .unwrap();
+    ValidatedSeatExecutionContext::new(
+        "seat0".into(),
+        1,
+        "admin-fixture".into(),
+        SeatConsoleBinding::VtBacked(binding),
+        inventory,
+    )
+    .unwrap()
 }
 
 fn host_with_boundary(boundary: RecoveryAdminBoundaryFacts) -> Arc<ControlledRecoveryAdminHost> {
@@ -145,104 +224,5 @@ fn request() -> crate::RecoveryAdminRequest {
     }
 }
 
-#[test]
-fn controlled_ebusy_updates_real_ledger_without_linux_host_access() {
-    let host = host(Err(SupervisorRecoveryError::VtDisallocateBusy), Ok(()));
-    let (mut state, ledger) = state(host.clone());
-    assert!(matches!(
-        state.recovery_admin(request()).unwrap(),
-        crate::RecoveryAdminResponse::RetryAccepted { .. }
-    ));
-    let record = ledger
-        .lock()
-        .unwrap()
-        .records
-        .get("admin-fixture")
-        .unwrap()
-        .clone();
-    assert!(matches!(
-        record.operation_ledger.vt_disallocate,
-        DurableOperationState::NotStarted
-    ));
-    assert!(
-        matches!(record.vt_recovery_attempts.last().unwrap().state, crate::VtRecoveryAttemptState::Failed { errno } if errno == libc::EBUSY)
-    );
-    assert_eq!(
-        host.events(),
-        vec![
-            ControlledRecoveryAdminEvent::Boundary,
-            ControlledRecoveryAdminEvent::PersistedVtIdentity,
-            ControlledRecoveryAdminEvent::InspectVt,
-            ControlledRecoveryAdminEvent::DisallocateVtOnce,
-            ControlledRecoveryAdminEvent::InspectVt
-        ]
-    );
-}
-
-#[test]
-fn controlled_success_removes_record_and_publishes_free_last() {
-    let host = host(Ok(()), Ok(()));
-    let (mut state, ledger) = state(host.clone());
-    assert!(matches!(
-        state.recovery_admin(request()).unwrap(),
-        crate::RecoveryAdminResponse::RetryAccepted { .. }
-    ));
-    assert!(ledger.lock().unwrap().records.is_empty());
-    assert!(state.admission.is_free());
-    assert_eq!(
-        host.events().last(),
-        Some(&ControlledRecoveryAdminEvent::RuntimeRelease)
-    );
-}
-
-#[test]
-fn controlled_runtime_failure_keeps_resolved_record_and_quarantine() {
-    let host = host(Ok(()), Err(SupervisorRecoveryError::BusUnavailable));
-    let (mut state, ledger) = state(host.clone());
-    assert!(matches!(
-        state.recovery_admin(request()).unwrap(),
-        crate::RecoveryAdminResponse::Rejected { .. }
-    ));
-    let record = ledger
-        .lock()
-        .unwrap()
-        .records
-        .get("admin-fixture")
-        .unwrap()
-        .clone();
-    assert_eq!(record.state, "record_resolved");
-    assert!(matches!(
-        record.operation_ledger.runtime_release,
-        DurableOperationState::Failed { .. }
-    ));
-    assert!(!state.admission.is_free());
-    assert_eq!(
-        host.events().last(),
-        Some(&ControlledRecoveryAdminEvent::RuntimeRelease)
-    );
-}
-
-fn assert_boundary_fact_blocks(fact: RecoveryAdminBoundaryFacts) {
-    let host = host_with_boundary(fact);
-    let (mut state, ledger) = state(host.clone());
-    assert!(matches!(
-        state.recovery_admin(request()).unwrap(),
-        crate::RecoveryAdminResponse::Rejected { .. }
-    ));
-    assert!(ledger.lock().unwrap().records.contains_key("admin-fixture"));
-    assert_eq!(host.events(), vec![ControlledRecoveryAdminEvent::Boundary]);
-}
-
-#[test]
-fn boundary_populated_blocks_before_ioctl() {
-    assert_boundary_fact_blocks(RecoveryAdminBoundaryFacts::Populated);
-}
-#[test]
-fn worker_alive_blocks_before_ioctl() {
-    assert_boundary_fact_blocks(RecoveryAdminBoundaryFacts::WorkerAlive);
-}
-#[test]
-fn launcher_alive_blocks_before_ioctl() {
-    assert_boundary_fact_blocks(RecoveryAdminBoundaryFacts::LauncherAlive);
-}
 include!("admin_tests_cases.rs");
+include!("admin_tests_effects.rs");

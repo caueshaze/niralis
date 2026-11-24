@@ -3,9 +3,10 @@ use std::io::Write;
 
 pub(crate) fn prepare_fixture_payload(
     provider: &SupervisorFixtureRecoveryProvider,
+    expected_seat: &str,
     identity: &crate::PayloadScopeIdentity,
     authoritative_leader_pid: u32,
-    previous_vt: &PreviousVtIdentity,
+    previous_vt: &CapturedPreviousVt,
 ) -> Result<SupervisorPreparedPayload, SupervisorRecoveryError> {
     use std::sync::atomic::Ordering;
     if provider.prepare_gate_enabled.load(Ordering::SeqCst) {
@@ -41,7 +42,7 @@ pub(crate) fn prepare_fixture_payload(
             uid: identity.expected_uid,
             username: "fixture-user".to_owned(),
             leader: authoritative_leader_pid,
-            seat: "seat0".to_owned(),
+            seat: expected_seat.to_owned(),
             vt_number: 2,
             session_type: "wayland".to_owned(),
             class: "user".to_owned(),
@@ -50,11 +51,12 @@ pub(crate) fn prepare_fixture_payload(
             scope: "session-fixture.scope".to_owned(),
         },
         vt: SupervisorVtIdentity {
-            seat: "seat0".to_owned(),
+            seat: expected_seat.to_owned(),
             number: 2,
             previous: previous_vt.clone(),
             device_major: 4,
             device_minor: 2,
+            execution_context: None,
         },
         target_gid: 1000,
     })

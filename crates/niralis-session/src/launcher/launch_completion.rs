@@ -17,12 +17,21 @@ impl WorkerSessionLauncher {
     ) -> Result<(StartedSession, RuntimeSessionId), SessionError> {
         let (control_dir, control_path, worker_id) = create_control_endpoint()?;
         let requires_pending_lifecycle = matches!(&request, WorkerRequest::PamSession(_));
+        let requested_seat = match &request {
+            WorkerRequest::PamSession(request) => request
+                .connection
+                .as_ref()
+                .map(|binding| binding.seat.clone())
+                .filter(|seat| !seat.is_empty())
+                .ok_or(SessionError::SessionSeatUnavailable)?,
+            WorkerRequest::PrepareSession { .. } => String::new(),
+        };
         let registered_control_path = control_path.clone();
         if install_control {
             install_control_request(&mut request, control_path.clone(), worker_id.clone());
         }
         let mut seat_reservation = if requires_pending_lifecycle {
-            let lease = self.supervisor.reserve_seat(&worker_id)?;
+            let lease = self.supervisor.reserve_seat(&requested_seat, &worker_id)?;
             Some((SeatReservationGuard {
                 supervisor: self.supervisor.clone(),
                 lease: Some(lease),
@@ -45,7 +54,7 @@ impl WorkerSessionLauncher {
                     transaction_id: worker_id.clone(),
                     admission_attempt_id: transaction_attempt_id,
                     lifecycle_id: worker_id.clone(),
-                    seat: "seat0".to_owned(),
+                    seat: requested_seat.clone(),
                     seat_generation: transaction_generation,
                     stage: "reserved".to_owned(),
                 };
@@ -182,6 +191,7 @@ impl WorkerSessionLauncher {
             deadline,
             worker_id.clone(),
             worker_pid,
+            &requested_seat,
             transaction_generation,
             transaction_attempt_id,
             conversation,
@@ -214,6 +224,7 @@ impl WorkerSessionLauncher {
                     && valid_transaction(
                         &transaction,
                         &worker_id,
+                        &requested_seat,
                         transaction_generation,
                         transaction_attempt_id,
                         "started",

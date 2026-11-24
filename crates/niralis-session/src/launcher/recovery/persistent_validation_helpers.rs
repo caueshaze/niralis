@@ -3,7 +3,7 @@ use std::fs::File;
 use std::io;
 
 pub(crate) fn validate_record(record: &PersistentRecoveryRecord) -> io::Result<()> {
-    if !matches!(record.format_version, 1 | RECOVERY_FORMAT_VERSION)
+    if !matches!(record.format_version, 1 | 2 | RECOVERY_FORMAT_VERSION)
         || record.lifecycle_id.is_empty()
         || record.sequence == 0
         || record.created_boot_id.is_empty()

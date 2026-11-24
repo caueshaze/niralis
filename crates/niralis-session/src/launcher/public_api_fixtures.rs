@@ -38,7 +38,7 @@ impl WorkerSessionLauncher {
             supervisor: Arc::new(WorkerSupervisor::new_with_persistent_ledger(
                 Arc::new(LinuxSupervisorRecoveryProvider),
                 ledger,
-            )),
+            )?),
             release_verifier: Arc::new(crate::SystemdPayloadScopeReleaseVerifier),
             fixture_inherited_supervisor_control: false,
             fixture_supervisor_transport: false,
@@ -74,7 +74,7 @@ impl WorkerSessionLauncher {
             session_probe_path,
             timeout,
             worker_environment,
-            supervisor: Arc::new(WorkerSupervisor::new_with_persistent_ledger(provider, ledger)),
+            supervisor: Arc::new(WorkerSupervisor::new_with_persistent_ledger_fixture(provider, ledger)),
             release_verifier: Arc::new(crate::SystemdPayloadScopeReleaseVerifier),
             fixture_supervisor_transport: false,
             fixture_inherited_supervisor_control: false,

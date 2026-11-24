@@ -66,7 +66,9 @@ pub(crate) fn reconcile_real_dbus_logind(
     if identity.uid != record.uid
         || identity.leader != record.worker_pid
         || identity.seat != record.seat
-        || Some(identity.vt_number) != record.target_vt
+        || record
+            .durable_vt_context()
+            .is_none_or(|context| identity.vt_number != context.target.number)
         || identity.username != record.username
         || identity.desktop != record.session_name
     {

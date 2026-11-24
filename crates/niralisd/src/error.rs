@@ -34,6 +34,8 @@ pub enum NiralisdError {
     ProtocolRejected(&'static str),
     #[error("invalid socket path: {0}")]
     InvalidSocketPath(PathBuf),
+    #[error("invalid daemon seat configuration: {0}")]
+    InvalidSeatConfiguration(&'static str),
     #[error("greeter user name contains a NUL byte")]
     GreeterUserNameContainsNul,
     #[error("greeter user does not exist: {0}")]
@@ -51,6 +53,8 @@ pub enum NiralisdError {
     InvalidWorkerPath(PathBuf),
     #[error("invalid worker timeout: {0}")]
     InvalidWorkerTimeout(u64),
+    #[error("authoritative logind seat snapshot is unavailable")]
+    LogindSeatSnapshotUnavailable,
     #[error("persistent recovery ledger is unavailable")]
     PersistentRecoveryUnavailable,
     #[error("worker binary is unavailable: {0}")]

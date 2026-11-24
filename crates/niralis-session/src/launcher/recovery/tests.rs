@@ -36,18 +36,21 @@ mod supervisor_recovery_tests {
         };
         let mut record = SupervisorSessionRecoveryRecord::worker_spawned(
             "lifecycle-1".to_owned(),
+            "seat-fixture".to_owned(),
+            1,
             4242,
             std::process::id(),
             &session,
-            PreviousVtIdentity { number: 1 },
+            CapturedPreviousVt { number: 1 },
         );
         let payload = provider
             .prepare_payload(
+                "seat0",
                 &identity(),
                 5252,
                 4242,
                 std::process::id(),
-                &PreviousVtIdentity { number: 1 },
+                &CapturedPreviousVt { number: 1 },
             )
             .unwrap();
         record.state = SupervisorRecoveryState::Started {

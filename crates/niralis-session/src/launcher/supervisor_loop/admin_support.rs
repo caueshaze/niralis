@@ -21,11 +21,15 @@ pub(super) fn operation_ledger(ledger: &DurableOperationLedger) -> crate::Recove
 }
 
 pub(super) fn inspection(record: PersistentRecoveryRecord) -> crate::RecoveryAdminResponse {
+    let target_vt = record
+        .durable_vt_context()
+        .map(|context| context.target.number)
+        .unwrap_or(0);
     crate::RecoveryAdminResponse::Inspection(Box::new(crate::RecoveryVtInspection {
         seat: record.seat,
         record_id: record.lifecycle_id,
         sequence: record.sequence,
-        target_vt: record.target_vt.unwrap_or(0),
+        target_vt,
         quarantine_reason: record.quarantine_reason,
         operation_ledger: operation_ledger(&record.operation_ledger),
         provenance: record.vt_busy_provenance,
@@ -43,6 +47,14 @@ pub(super) fn inspect_request(
     };
     if record.seat != seat {
         return reject("seat does not match record", Some(record.sequence));
+    }
+    if PersistentRecoveryLedger::boot_relation(&record) != RecoveryBootRelation::SameBoot
+        || record.durable_vt_context().is_none()
+    {
+        return reject(
+            "administrative VT recovery requires a SameBoot durable console identity",
+            Some(record.sequence),
+        );
     }
     inspection(record)
 }

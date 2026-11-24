@@ -35,24 +35,26 @@ pub(crate) trait SupervisorRecoveryProvider: Send + Sync + fmt::Debug {
     fn capture_previous_vt(
         &self,
         seat: &str,
-    ) -> Result<PreviousVtIdentity, SupervisorRecoveryError>;
+    ) -> Result<CapturedPreviousVt, SupervisorRecoveryError>;
 
     #[allow(clippy::too_many_arguments)]
     fn prepare_payload(
         &self,
+        expected_seat: &str,
         identity: &crate::PayloadScopeIdentity,
         authoritative_leader_pid: u32,
         worker_pid: u32,
         launcher_pid: u32,
-        previous_vt: &PreviousVtIdentity,
+        previous_vt: &CapturedPreviousVt,
     ) -> Result<SupervisorPreparedPayload, SupervisorRecoveryError>;
 
     fn recover_pre_payload(
         &self,
+        expected_seat: &str,
         worker_pid: u32,
         expected_username: &str,
         session_name: &str,
-        previous_vt: &PreviousVtIdentity,
+        previous_vt: &CapturedPreviousVt,
     ) -> Result<SupervisorPrePayloadRecoveryResult, SupervisorRecoveryError>;
 
     fn cleanup_logind(

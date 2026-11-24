@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn finalize_admin_success(
     host: &RecoveryAdminHostRef,
-    admission: &mut SeatAdmissionController,
+    admission: &mut SeatRegistry,
     ledger: &mut PersistentRecoveryLedger,
     record_id: &str,
     attempt_id: u64,
@@ -34,7 +34,7 @@ pub(super) fn finalize_admin_success(
         .remove_record_typed(released_snapshot, resolved, confirmed, removal_permit)
         .map_err(|_| "could not remove the exact resolved record".to_owned())?;
     let admin_receipt = admission
-        .issue_admin_finalization_receipt(&removed)
+        .issue_admin_finalization_receipt(removed.seat(), &removed)
         .map_err(|_| "seat authority changed before finalization receipt".to_owned())?;
     let free_permit = ledger
         .issue_seat_free_permit(removed)

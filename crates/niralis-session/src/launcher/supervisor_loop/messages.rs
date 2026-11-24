@@ -4,10 +4,14 @@ impl SupervisorLoopState {
     pub(super) fn handle_message(&mut self, message: WorkerSupervisorMessage) {
         match message {
             WorkerSupervisorMessage::ReserveSeat {
+                seat,
                 lifecycle_id,
                 result,
             } => {
-                let _ = result.send(self.reserve_seat(lifecycle_id));
+                let _ = result.send(self.reserve_seat(seat, lifecycle_id));
+            }
+            WorkerSupervisorMessage::SeatGeneration { seat, result } => {
+                let _ = result.send(self.admission.current_generation(&seat));
             }
             WorkerSupervisorMessage::CancelAdmission { lease } => {
                 let _ = self.cancel_admission(lease);
@@ -29,6 +33,7 @@ impl SupervisorLoopState {
                 ));
             }
             WorkerSupervisorMessage::RecordPreparedScope {
+                seat,
                 worker_id,
                 worker_pid,
                 session_pid,
@@ -37,6 +42,7 @@ impl SupervisorLoopState {
                 result,
             } => {
                 let _ = result.send(self.record_prepared_scope(
+                    seat,
                     worker_id,
                     worker_pid,
                     session_pid,
@@ -45,11 +51,12 @@ impl SupervisorLoopState {
                 ));
             }
             WorkerSupervisorMessage::MarkPayloadRegistered {
+                seat,
                 worker_id,
                 worker_pid,
                 result,
             } => {
-                let _ = result.send(self.mark_payload_registered(&worker_id, worker_pid));
+                let _ = result.send(self.mark_payload_registered(&seat, &worker_id, worker_pid));
             }
             WorkerSupervisorMessage::BeginRelease { request, result } => {
                 let _ = result.send(self.begin_release(request));
@@ -126,6 +133,7 @@ impl SupervisorLoopState {
                 }));
             }
             WorkerSupervisorMessage::TerminalVtIntent {
+                seat,
                 worker_id,
                 worker_pid,
                 registration_nonce,
@@ -133,6 +141,7 @@ impl SupervisorLoopState {
                 result,
             } => {
                 let _ = result.send(self.accept_terminal_vt_intent(
+                    &seat,
                     &worker_id,
                     worker_pid,
                     &registration_nonce,
@@ -140,6 +149,7 @@ impl SupervisorLoopState {
                 ));
             }
             WorkerSupervisorMessage::TerminalVtResult {
+                seat,
                 worker_id,
                 worker_pid,
                 registration_nonce,
@@ -148,6 +158,7 @@ impl SupervisorLoopState {
                 acknowledged,
             } => {
                 let _ = acknowledged.send(self.accept_terminal_vt_result(
+                    &seat,
                     &worker_id,
                     worker_pid,
                     &registration_nonce,

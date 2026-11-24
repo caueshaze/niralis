@@ -69,7 +69,7 @@ fn read_vt_state(console_fd: RawFd) -> Result<VtState, SupervisorRecoveryError> 
 pub(crate) fn validate_vt_identity(
     identity: &SupervisorVtIdentity,
 ) -> Result<(), SupervisorRecoveryError> {
-    if identity.seat != "seat0"
+    if identity.seat.is_empty()
         || !(1..=63).contains(&identity.number)
         || !(1..=63).contains(&identity.previous.number)
         || identity.number == identity.previous.number

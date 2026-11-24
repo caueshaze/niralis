@@ -72,7 +72,7 @@ pub use termination::{
 };
 pub use user_bus::{prove_user_bus, UserBusError};
 pub use vt::{
-    LinuxVirtualTerminalAllocator, OwnedVirtualTerminal, VirtualTerminalAllocator,
+    LinuxVirtualTerminalAllocator, OwnedVirtualTerminal, SeatVtAuthority, VirtualTerminalAllocator,
     VirtualTerminalError, VirtualTerminalGuard, VirtualTerminalLease,
 };
 

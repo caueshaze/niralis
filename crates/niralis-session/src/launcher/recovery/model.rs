@@ -1,5 +1,4 @@
 use super::*;
-
 pub(crate) const EMERGENCY_BOUNDARY_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const LOGIND_REMOVAL_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -25,6 +24,7 @@ pub(crate) enum StartupRecoveryFailure {
     LogindOwnerChanged,
     LogindIdentityChanged,
     PreviousBootConflict,
+    #[allow(dead_code)]
     UnknownPayloadScope,
     VtDisallocateBusy,
 }
@@ -164,6 +164,7 @@ pub(crate) enum SupervisorRecoveryError {
     LogindOwnerChanged,
     #[cfg(test)]
     PreviousBootConflict,
+    #[allow(dead_code)]
     UnknownPayloadScope,
     #[cfg(test)]
     UnsupportedStartupRecovery,
@@ -191,7 +192,7 @@ impl SupervisorRecoveryError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PreviousVtIdentity {
+pub(crate) struct CapturedPreviousVt {
     pub(crate) number: u32,
 }
 
@@ -215,9 +216,13 @@ pub(crate) struct SupervisorLogindSessionIdentity {
 pub(crate) struct SupervisorVtIdentity {
     pub(crate) seat: String,
     pub(crate) number: u32,
-    pub(crate) previous: PreviousVtIdentity,
+    pub(crate) previous: CapturedPreviousVt,
     pub(crate) device_major: u32,
     pub(crate) device_minor: u32,
+    /// Established by admission immediately before persistence.  The Linux
+    /// recovery path refuses to treat the scalar fields above as authority.
+    pub(crate) execution_context:
+        Option<crate::launcher::seat_execution::ValidatedSeatExecutionContext>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

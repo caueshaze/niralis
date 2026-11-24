@@ -185,3 +185,33 @@ fn legacy_authenticated_launch_test_shortcuts_are_absent() {
         "legacy authenticated-launch shortcuts remain: {violations:?}"
     );
 }
+
+#[test]
+fn durable_console_recovery_has_no_legacy_or_raw_effect_escape_hatch() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("workspace root");
+    let recovery = root.join("crates/niralis-session/src/launcher/recovery");
+    let sources = [
+        recovery.join("model.rs"),
+        recovery.join("persistent_record.rs"),
+        recovery.join("startup_vt_recovery.rs"),
+        recovery.join("vt_admin_effects.rs"),
+        recovery.join("previous_boot.rs"),
+        recovery.join("previous_boot_history.rs"),
+    ]
+    .map(|path| std::fs::read_to_string(path).expect("recovery source is readable"));
+    assert!(sources
+        .iter()
+        .all(|source| !source.contains("PreviousVtIdentity")));
+    assert!(sources
+        .iter()
+        .all(|source| !source.contains("target_vt: Some(")));
+    let effects = &sources[3];
+    assert!(effects.contains("identity: &SupervisorVtIdentity"));
+    assert!(!effects.contains("target_vt: u32"));
+    let historical = format!("{}{}", sources[4], sources[5]);
+    assert!(!historical.contains("SameBootRecoveryAuthority"));
+    assert!(!historical.contains("VtRecoveryPermit"));
+}

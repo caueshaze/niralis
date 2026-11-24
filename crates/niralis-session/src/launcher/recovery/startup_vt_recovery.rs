@@ -96,17 +96,100 @@ pub(crate) fn reconcile_startup_vt(
 pub(crate) fn persisted_vt_identity(
     record: &PersistentRecoveryRecord,
 ) -> Result<SupervisorVtIdentity, StartupRecoveryFailure> {
-    let target = record
-        .target_vt
+    let DurableConsoleIdentity::VtBacked(console) = &record.console_identity else {
+        return Err(StartupRecoveryFailure::LogindIdentityChanged);
+    };
+    if console.schema_version != 1
+        || console.seat != record.seat
+        || console.seat_generation != record.seat_generation
+        || console.lifecycle_id != record.lifecycle_id
+        || console.boot_id != record.created_boot_id
+        || console.target.tty.major != 4
+        || console.target.tty.minor != console.target.number
+        || console.previous.tty.major != 4
+        || console.previous.tty.minor != console.previous.number
+        || console.target.number == console.previous.number
+    {
+        return Err(StartupRecoveryFailure::LogindIdentityChanged);
+    }
+    if current_boot_id().map_err(|_| StartupRecoveryFailure::LogindIdentityChanged)?
+        != console.boot_id
+    {
+        return Err(StartupRecoveryFailure::LogindIdentityChanged);
+    }
+    let snapshot = crate::launcher::seat_discovery::stable_logind_seat_snapshot()
+        .map_err(|_| StartupRecoveryFailure::LogindIdentityChanged)?;
+    if snapshot.owner != console.logind_owner {
+        return Err(StartupRecoveryFailure::LogindIdentityChanged);
+    }
+    let seat = snapshot
+        .seats
+        .iter()
+        .find(|seat| seat.id == console.seat && seat.owner == console.logind_owner && seat.can_tty)
         .ok_or(StartupRecoveryFailure::LogindIdentityChanged)?;
-    let previous = record
-        .previous_vt
+    let tty = seat
+        .devices
+        .iter()
+        .find(|device| {
+            matches!(
+                device.class,
+                crate::launcher::seat_discovery::LogindSeatDeviceClass::Tty
+            ) && device.major == console.target.tty.major
+                && device.minor == console.target.tty.minor
+                && device.sysfs_path == console.target.tty.sysfs_path
+        })
         .ok_or(StartupRecoveryFailure::LogindIdentityChanged)?;
+    // Both endpoints are durable facts.  The previous VT is not an effectful
+    // capability, but it must still name the same current tty before it can
+    // participate in the activation/disallocation sequence.
+    seat.devices
+        .iter()
+        .find(|device| {
+            matches!(
+                device.class,
+                crate::launcher::seat_discovery::LogindSeatDeviceClass::Tty
+            ) && device.major == console.previous.tty.major
+                && device.minor == console.previous.tty.minor
+                && device.sysfs_path == console.previous.tty.sysfs_path
+        })
+        .ok_or(StartupRecoveryFailure::LogindIdentityChanged)?;
+    let inventory =
+        crate::launcher::seat_execution::ValidatedSeatDeviceInventory::from_logind_snapshot(
+            seat,
+            console.seat_generation,
+        )
+        .map_err(|_| StartupRecoveryFailure::LogindIdentityChanged)?;
+    let binding = crate::launcher::seat_execution::ValidatedVtBinding::new(
+        console.seat.clone(),
+        console.seat_generation,
+        console.target.number,
+        crate::launcher::seat_execution::TtyDeviceIdentity {
+            major: tty.major,
+            minor: tty.minor,
+            sysfs_path: tty.sysfs_path.clone(),
+        },
+        console.lifecycle_id.clone(),
+        console.boot_id.clone(),
+        console.logind_owner.clone(),
+        seat.generation,
+    )
+    .map_err(|_| StartupRecoveryFailure::LogindIdentityChanged)?;
+    let execution_context = crate::launcher::seat_execution::ValidatedSeatExecutionContext::new(
+        console.seat.clone(),
+        console.seat_generation,
+        console.lifecycle_id.clone(),
+        crate::launcher::seat_execution::SeatConsoleBinding::VtBacked(binding),
+        inventory,
+    )
+    .map_err(|_| StartupRecoveryFailure::LogindIdentityChanged)?;
     Ok(SupervisorVtIdentity {
-        seat: record.seat.clone(),
-        number: target,
-        previous: PreviousVtIdentity { number: previous },
-        device_major: 4,
-        device_minor: target,
+        seat: console.seat.clone(),
+        number: console.target.number,
+        previous: CapturedPreviousVt {
+            number: console.previous.number,
+        },
+        device_major: console.target.tty.major,
+        device_minor: console.target.tty.minor,
+        execution_context: Some(execution_context),
     })
 }

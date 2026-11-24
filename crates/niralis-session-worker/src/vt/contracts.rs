@@ -65,10 +65,41 @@ pub trait VirtualTerminalLease: Send {
     fn release(&mut self) -> Result<(), VirtualTerminalError>;
 }
 
+/// Transaction-bound authority required for all worker VT operations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeatVtAuthority {
+    seat: SeatId,
+    seat_generation: u64,
+    lifecycle_id: String,
+}
+
+impl SeatVtAuthority {
+    pub fn from_transaction(
+        transaction: &niralis_session::WorkerTransactionIdentity,
+    ) -> Result<Self, VirtualTerminalError> {
+        if transaction.seat.is_empty()
+            || transaction.seat_generation == 0
+            || transaction.lifecycle_id.is_empty()
+            || transaction.transaction_id != transaction.lifecycle_id
+        {
+            return Err(VirtualTerminalError::OperationFailed);
+        }
+        Ok(Self {
+            seat: SeatId::new(transaction.seat.clone())
+                .ok_or(VirtualTerminalError::InvalidSeatName)?,
+            seat_generation: transaction.seat_generation,
+            lifecycle_id: transaction.lifecycle_id.clone(),
+        })
+    }
+    pub fn seat(&self) -> &SeatId { &self.seat }
+    pub fn generation(&self) -> u64 { self.seat_generation }
+    pub fn lifecycle_id(&self) -> &str { &self.lifecycle_id }
+}
+
 pub trait VirtualTerminalAllocator: Send + Sync {
     fn allocate(
         &self,
-        seat: &SeatId,
+        authority: &SeatVtAuthority,
     ) -> Result<Box<dyn VirtualTerminalLease>, VirtualTerminalError>;
 }
 
@@ -135,11 +166,9 @@ pub struct LinuxVirtualTerminalAllocator;
 impl VirtualTerminalAllocator for LinuxVirtualTerminalAllocator {
     fn allocate(
         &self,
-        seat: &SeatId,
+        authority: &SeatVtAuthority,
     ) -> Result<Box<dyn VirtualTerminalLease>, VirtualTerminalError> {
-        if seat.as_str() != "seat0" {
-            return Err(VirtualTerminalError::UnsupportedSeat);
-        }
+        let seat = authority.seat();
         let library = unsafe {
             Library::new("libsystemd.so.0").map_err(|_| VirtualTerminalError::LibraryUnavailable)?
         };

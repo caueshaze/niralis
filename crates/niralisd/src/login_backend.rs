@@ -92,6 +92,10 @@ pub trait LoginBackend: Send + Sync {
 
     fn shutdown_sessions(&self) {}
 
+    fn seat_generation(&self, _seat: &str) -> Option<u64> {
+        Some(0)
+    }
+
     fn cancel_login(&self, _binding: &LoginRequestBinding) -> bool {
         false
     }
@@ -117,6 +121,10 @@ where
 
     fn shutdown_sessions(&self) {
         (**self).shutdown_sessions();
+    }
+
+    fn seat_generation(&self, seat: &str) -> Option<u64> {
+        (**self).seat_generation(seat)
     }
 
     fn cancel_login(&self, binding: &LoginRequestBinding) -> bool {

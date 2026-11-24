@@ -23,12 +23,17 @@ pub struct Config {
 pub struct DaemonConfig {
     pub socket: PathBuf,
     pub log_level: String,
-    #[serde(default = "default_seat")]
     pub seat: String,
+    /// Additional explicitly configured greeter sockets.  Each socket owns a
+    /// distinct seat authority; a connection cannot select a seat on the wire.
+    #[serde(default)]
+    pub seats: Vec<DaemonSeatConfig>,
 }
 
-fn default_seat() -> String {
-    "seat0".to_owned()
+#[derive(Debug, Clone, Deserialize)]
+pub struct DaemonSeatConfig {
+    pub socket: PathBuf,
+    pub seat: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -167,7 +172,11 @@ impl Default for Config {
             daemon: DaemonConfig {
                 socket: PathBuf::from(DEFAULT_SOCKET_PATH),
                 log_level: "info".to_owned(),
-                seat: default_seat(),
+                // There is intentionally no built-in physical seat.  An
+                // installed configuration must name its greeter endpoints,
+                // and logind must subsequently confirm each one.
+                seat: String::new(),
+                seats: Vec::new(),
             },
             greeter: GreeterConfig {
                 command: "/usr/bin/niralis-greeter".to_owned(),

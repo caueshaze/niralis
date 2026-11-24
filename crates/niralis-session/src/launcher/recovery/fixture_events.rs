@@ -24,6 +24,25 @@ pub(crate) fn signal_fixture_completion(event: &OwnedFd) {
     feature = "integration-test-control",
     feature = "supervisor-test-fixtures"
 ))]
+pub(crate) fn recover_fixture_vt(
+    provider: &super::fixture_provider::SupervisorFixtureRecoveryProvider,
+) -> Result<(), SupervisorRecoveryError> {
+    use std::sync::atomic::Ordering;
+    provider
+        .counters
+        .vt_recoveries
+        .fetch_add(1, Ordering::SeqCst);
+    super::fixture_startup::fixture_event(provider, "vt_recovery");
+    let result = provider.vt_result.clone();
+    signal_fixture_completion(&provider.completion_event);
+    result
+}
+
+#[cfg(any(
+    test,
+    feature = "integration-test-control",
+    feature = "supervisor-test-fixtures"
+))]
 pub(crate) fn wait_fixture_event(event: &OwnedFd) -> Result<(), SupervisorRecoveryError> {
     let mut descriptor = libc::pollfd {
         fd: event.as_raw_fd(),

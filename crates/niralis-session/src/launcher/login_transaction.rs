@@ -1,7 +1,7 @@
 use super::supervisor_loop::admission::LaunchCommitReceipt;
 use super::supervisor_loop::admission::{
-    AdmissionLease, AdmissionRollbackLease, PendingLifecycleLease, RecoveryAdmissionState,
-    SeatAdmissionController,
+    AdmissionCommitter, AdmissionLease, AdmissionRollbackLease, PendingLifecycleLease,
+    RecoveryAdmissionState,
 };
 use super::SessionError;
 use crate::PamConversationAuthority;
@@ -323,6 +323,9 @@ impl PendingLaunchTransaction {
     pub(in crate::launcher) fn lifecycle_id(&self) -> &str {
         self.transaction.lifecycle_id()
     }
+    pub(in crate::launcher) fn seat(&self) -> &str {
+        &self.transaction.seat
+    }
     pub(in crate::launcher) fn pending_lease(
         &mut self,
     ) -> Result<PendingLifecycleLease, SessionError> {
@@ -332,7 +335,7 @@ impl PendingLaunchTransaction {
     }
     pub(in crate::launcher) fn commit(
         mut self,
-        controller: &mut SeatAdmissionController,
+        controller: &mut impl AdmissionCommitter,
         recovery: RecoveryAdmissionState,
     ) -> Result<LaunchCommitReceipt, SessionError> {
         if !matches!(self.transaction.phase, TransactionPhase::Prepared) {
@@ -342,10 +345,10 @@ impl PendingLaunchTransaction {
             .pending_lease
             .take()
             .ok_or(SessionError::WorkerProtocolFailed)?;
-        let receipt = match controller.commit(pending, recovery) {
+        let receipt = match controller.commit_admission(pending, recovery) {
             Ok(receipt) => receipt,
             Err((error, pending)) => {
-                let _ = controller.cancel(AdmissionRollbackLease::Pending(pending));
+                let _ = controller.cancel_admission(AdmissionRollbackLease::Pending(pending));
                 return Err(error);
             }
         };
@@ -366,7 +369,8 @@ impl LoginTransactionId {
 mod tests {
     use super::*;
     use crate::launcher::recovery::SeatLifecycle;
-    use crate::launcher::PreviousVtIdentity;
+    use crate::launcher::supervisor_loop::admission::SeatAdmissionController;
+    use crate::launcher::CapturedPreviousVt;
     use crate::WorkerTransactionIdentity;
     use std::sync::{Arc, Barrier, Mutex};
 
@@ -379,7 +383,7 @@ mod tests {
             .reserve(
                 "tx-1".into(),
                 RecoveryAdmissionState::Clear,
-                PreviousVtIdentity { number: 1 },
+                CapturedPreviousVt { number: 1 },
             )
             .unwrap();
         LoginTransaction::from_admission(
@@ -532,7 +536,7 @@ mod tests {
             .reserve(
                 "other".into(),
                 RecoveryAdmissionState::Clear,
-                PreviousVtIdentity { number: 1 }
+                CapturedPreviousVt { number: 1 }
             )
             .is_err());
     }
@@ -555,7 +559,7 @@ mod tests {
             .reserve(
                 "other".into(),
                 RecoveryAdmissionState::Clear,
-                PreviousVtIdentity { number: 1 }
+                CapturedPreviousVt { number: 1 }
             )
             .is_err());
     }
@@ -588,7 +592,7 @@ mod tests {
             .reserve(
                 "next".into(),
                 RecoveryAdmissionState::Clear,
-                PreviousVtIdentity { number: 1 }
+                CapturedPreviousVt { number: 1 }
             )
             .is_ok());
     }
@@ -839,7 +843,7 @@ mod tests {
                         .reserve(
                             "fresh".into(),
                             RecoveryAdmissionState::Clear,
-                            PreviousVtIdentity { number: 1 },
+                            CapturedPreviousVt { number: 1 },
                         )
                         .is_ok()
                 })

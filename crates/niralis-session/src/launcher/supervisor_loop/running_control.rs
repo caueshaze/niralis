@@ -4,6 +4,7 @@ use std::thread;
 pub(super) fn spawn_running_control_reader(
     mut stream: UnixStream,
     sender: mpsc::Sender<WorkerSupervisorMessage>,
+    seat: String,
 ) {
     thread::spawn(move || loop {
         let Ok(envelope) = crate::read_control_request(&mut stream) else {
@@ -22,6 +23,7 @@ pub(super) fn spawn_running_control_reader(
                 let (result, response) = mpsc::channel();
                 if sender
                     .send(WorkerSupervisorMessage::TerminalVtIntent {
+                        seat: seat.clone(),
                         worker_id: worker_id.clone(),
                         worker_pid: expected_worker_pid,
                         registration_nonce: registration_nonce.clone(),
@@ -59,6 +61,7 @@ pub(super) fn spawn_running_control_reader(
                 let (acknowledged, response) = mpsc::channel();
                 if sender
                     .send(WorkerSupervisorMessage::TerminalVtResult {
+                        seat: seat.clone(),
                         worker_id: worker_id.clone(),
                         worker_pid: expected_worker_pid,
                         registration_nonce: registration_nonce.clone(),

@@ -10,6 +10,7 @@ fn config_raw(auth_backend: &str) -> String {
             [daemon]
             socket = "/tmp/niralis-test/niralisd.sock"
             log_level = "debug"
+            seat = "seat-test"
 
             [greeter]
             command = "/usr/bin/niralis-greeter"
@@ -69,6 +70,12 @@ fn parses_mock_backend_shape() {
 }
 
 #[test]
+fn no_default_or_first_seat_admission_path_exists() {
+    let raw = config_raw("pam").replace("            seat = \"seat-test\"\n", "");
+    assert!(toml::from_str::<Config>(&raw).is_err());
+}
+
+#[test]
 fn default_backend_is_pam() {
     assert_eq!(Config::default().auth.backend, AuthBackend::Pam);
     assert_eq!(
@@ -78,11 +85,17 @@ fn default_backend_is_pam() {
 }
 
 #[test]
+fn built_in_configuration_does_not_assume_seat0() {
+    assert!(Config::default().daemon.seat.is_empty());
+}
+
+#[test]
 fn missing_backend_and_discovery_sections_use_defaults() {
     let raw = r#"
             [daemon]
             socket = "/tmp/niralis-test/niralisd.sock"
             log_level = "debug"
+            seat = "seat-test"
 
             [greeter]
             command = "/usr/bin/niralis-greeter"

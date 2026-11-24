@@ -69,6 +69,15 @@ impl Authenticator for FixtureAuthenticator {
             closed: false,
         }))
     }
+
+    fn authenticate_with_conversation(
+        &self,
+        username: &str,
+        password: &str,
+        _driver: Box<dyn niralis_auth::PamConversationDriver>,
+    ) -> Result<Box<dyn AuthenticatedTransaction>, AuthError> {
+        self.authenticate(username, password)
+    }
 }
 struct FixtureTransaction {
     user: AuthenticatedUser,
@@ -121,6 +130,7 @@ impl UnixIdentityResolver for FixtureIdentityResolver {
             shell: "/bin/sh".into(),
         })
     }
+
 }
 struct FixtureGroupsResolver;
 impl SupplementaryGroupsResolver for FixtureGroupsResolver {
@@ -161,11 +171,11 @@ struct FixtureVtAllocator;
 impl VirtualTerminalAllocator for FixtureVtAllocator {
     fn allocate(
         &self,
-        seat: &SeatId,
+        authority: &crate::SeatVtAuthority,
     ) -> Result<Box<dyn VirtualTerminalLease>, VirtualTerminalError> {
         emit_fixture_event("VtAcquired");
         Ok(Box::new(FixtureVtLease {
-            seat: seat.clone(),
+            seat: authority.seat().clone(),
             released: false,
         }))
     }

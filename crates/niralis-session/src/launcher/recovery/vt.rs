@@ -121,6 +121,12 @@ fn vt_state(console_fd: RawFd) -> Result<VtState, SupervisorRecoveryError> {
 pub(crate) fn recover_virtual_terminal(
     identity: &SupervisorVtIdentity,
 ) -> Result<(), SupervisorRecoveryError> {
+    identity
+        .execution_context
+        .as_ref()
+        .ok_or(SupervisorRecoveryError::VtIdentityChanged)?
+        .authorizes_vt_recovery(&identity.seat, identity.number)
+        .map_err(|_| SupervisorRecoveryError::VtIdentityChanged)?;
     recover_virtual_terminal_raw(identity)
 }
 
@@ -144,105 +150,30 @@ pub(super) fn disallocate_virtual_terminal_with_console(
     }
     Ok(())
 }
-pub(crate) fn wait_for_previous_vt_activation(
-    console_fd: RawFd,
-    expected: u32,
-) -> Result<(), SupervisorRecoveryError> {
-    const VT_GETSTATE: libc::c_ulong = 0x5603;
-    let active = || {
-        let mut state = VtState {
-            active: 0,
-            signal: 0,
-            state: 0,
+#[path = "vt_post.rs"]
+mod vt_post;
+use vt_post::active_vt_number;
+pub(crate) use vt_post::{
+    last_errno, restore_default_selinux_context, wait_for_previous_vt_activation,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admin_vt_recovery_requires_exact_seat_binding() {
+        let identity = SupervisorVtIdentity {
+            seat: "seat0".to_owned(),
+            number: 2,
+            previous: CapturedPreviousVt { number: 1 },
+            device_major: 4,
+            device_minor: 2,
+            execution_context: None,
         };
-        if unsafe { libc::ioctl(console_fd, VT_GETSTATE, &mut state) } < 0 {
-            Err(SupervisorRecoveryError::VtActivationFailed(last_errno()))
-        } else {
-            Ok(u32::from(state.active))
-        }
-    };
-    if active()? == expected {
-        return Ok(());
+        assert_eq!(
+            recover_virtual_terminal(&identity),
+            Err(SupervisorRecoveryError::VtIdentityChanged)
+        );
     }
-    let path = CString::new("/sys/class/tty/tty0/active")
-        .map_err(|_| SupervisorRecoveryError::VtActivationFailed(libc::EINVAL))?;
-    let observer_fd = unsafe {
-        libc::open(
-            path.as_ptr(),
-            libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK,
-        )
-    };
-    if observer_fd < 0 {
-        return Err(SupervisorRecoveryError::VtActivationFailed(last_errno()));
-    }
-    let observer = unsafe { OwnedFd::from_raw_fd(observer_fd) };
-    let timer = MonotonicTimer::arm(Duration::from_secs(1))?;
-    loop {
-        let mut descriptors = [
-            libc::pollfd {
-                fd: observer.as_raw_fd(),
-                events: libc::POLLPRI | libc::POLLERR,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: timer.fd.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-        ];
-        let result = unsafe { libc::poll(descriptors.as_mut_ptr(), 2, -1) };
-        if result < 0 {
-            if last_errno() == libc::EINTR {
-                continue;
-            }
-            return Err(SupervisorRecoveryError::VtActivationFailed(last_errno()));
-        }
-        if active()? == expected {
-            return Ok(());
-        }
-        if descriptors[1].revents & libc::POLLIN != 0 {
-            return Err(SupervisorRecoveryError::VtActivationFailed(libc::ETIMEDOUT));
-        }
-        if descriptors[0].revents & (libc::POLLPRI | libc::POLLERR) != 0 {
-            let _ = unsafe { libc::lseek(observer.as_raw_fd(), 0, libc::SEEK_SET) };
-            let mut discard = [0u8; 64];
-            let _ = unsafe {
-                libc::read(
-                    observer.as_raw_fd(),
-                    discard.as_mut_ptr().cast(),
-                    discard.len(),
-                )
-            };
-        }
-    }
-}
-
-fn active_vt_number(console_fd: RawFd) -> Result<u32, SupervisorRecoveryError> {
-    vt_state(console_fd).map(|state| u32::from(state.active))
-}
-
-pub(crate) fn restore_default_selinux_context(path: &CStr) -> Result<(), SupervisorRecoveryError> {
-    let library = unsafe { Library::new("libselinux.so.1") }
-        .map_err(|_| SupervisorRecoveryError::SelinuxRestoreFailed(libc::ENOENT))?;
-    unsafe {
-        let enabled: Symbol<unsafe extern "C" fn() -> libc::c_int> = library
-            .get(b"is_selinux_enabled\0")
-            .map_err(|_| SupervisorRecoveryError::SelinuxRestoreFailed(libc::ENOSYS))?;
-        if enabled() == 0 {
-            return Ok(());
-        }
-        let restore: Symbol<unsafe extern "C" fn(*const libc::c_char) -> libc::c_int> = library
-            .get(b"selinux_lsetfilecon_default\0")
-            .map_err(|_| SupervisorRecoveryError::SelinuxRestoreFailed(libc::ENOSYS))?;
-        if restore(path.as_ptr()) < 0 {
-            return Err(SupervisorRecoveryError::SelinuxRestoreFailed(last_errno()));
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn last_errno() -> i32 {
-    std::io::Error::last_os_error()
-        .raw_os_error()
-        .unwrap_or(libc::EIO)
 }

@@ -64,11 +64,13 @@ impl SupervisorLoopState {
             control_sender,
         } = registration;
         let lifecycle_id = admission_transaction.lifecycle_id().to_owned();
+        let seat = admission_transaction.seat().to_owned();
         if lifecycle_id != worker_id {
             return Err(SessionError::WorkerProtocolFailed);
         }
         let index = self.pending.iter().position(|entry| {
             entry.record.lifecycle_id == worker_id
+                && entry.record.seat == seat
                 && entry.record.worker_pid
                     == entry.child.lock().ok().map(|child| child.id()).unwrap_or(0)
                 && entry.record.payload_identity() == Some(&payload_scope)
@@ -111,9 +113,9 @@ impl SupervisorLoopState {
             payload,
             runtime_id,
         };
-        self.persist_transition(&worker_id, "started")?;
+        self.persist_transition(&seat, &worker_id, "started")?;
         info!(worker_id, "worker reached durable started state");
-        let recovery = self.recovery_admission_state("seat0");
+        let recovery = self.recovery_admission_state(&seat);
         let receipt = admission_transaction.commit(&mut self.admission, recovery)?;
         let admission = self.admission.promote_committed_to_running(receipt)?;
         self.children.push(SupervisedWorker {
@@ -150,7 +152,14 @@ impl SupervisorLoopState {
             .supervisor_channel
             .try_clone()
             .map_err(|_| SessionError::WorkerIoFailed)?;
-        super::running_control::spawn_running_control_reader(reader, control_sender);
+        let seat = self
+            .children
+            .last()
+            .expect("just pushed")
+            .record
+            .seat
+            .clone();
+        super::running_control::spawn_running_control_reader(reader, control_sender, seat);
         Ok(())
     }
 

@@ -39,8 +39,13 @@ pub struct WorkerSessionLauncher {
 #[derive(Debug)]
 enum WorkerSupervisorMessage {
     ReserveSeat {
+        seat: String,
         lifecycle_id: String,
         result: mpsc::Sender<Result<supervisor_loop::admission::AdmissionLease, SessionError>>,
+    },
+    SeatGeneration {
+        seat: String,
+        result: mpsc::Sender<Option<u64>>,
     },
     CancelAdmission {
         lease: supervisor_loop::admission::AdmissionRollbackLease,
@@ -54,6 +59,7 @@ enum WorkerSupervisorMessage {
         result: mpsc::Sender<Result<supervisor_loop::admission::PendingLifecycleLease, SessionError>>,
     },
     RecordPreparedScope {
+        seat: String,
         worker_id: String,
         worker_pid: u32,
         session_pid: u32,
@@ -62,6 +68,7 @@ enum WorkerSupervisorMessage {
         result: mpsc::Sender<Result<(), SessionError>>,
     },
     MarkPayloadRegistered {
+        seat: String,
         worker_id: String,
         worker_pid: u32,
         result: mpsc::Sender<Result<(), SessionError>>,
@@ -102,6 +109,7 @@ enum WorkerSupervisorMessage {
         result: mpsc::Sender<Result<(), SessionError>>,
     },
     TerminalVtIntent {
+        seat: String,
         worker_id: String,
         worker_pid: u32,
         registration_nonce: String,
@@ -109,6 +117,7 @@ enum WorkerSupervisorMessage {
         result: mpsc::Sender<Result<u64, SessionError>>,
     },
     TerminalVtResult {
+        seat: String,
         worker_id: String,
         worker_pid: u32,
         registration_nonce: String,
@@ -171,6 +180,7 @@ enum PendingReleaseState {
 
 #[derive(Debug, Clone)]
 struct ReleaseRequest {
+    seat: String,
     worker_id: String,
     worker_pid: u32,
     registration_nonce: String,
@@ -180,6 +190,7 @@ struct ReleaseRequest {
 
 #[derive(Debug, Clone)]
 struct ReleaseToken {
+    seat: String,
     worker_id: String,
     worker_pid: u32,
     registration_nonce: String,

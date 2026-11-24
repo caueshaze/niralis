@@ -28,13 +28,16 @@ pub(crate) trait RecoveryAdminHost: Send + Sync {
     fn inspect_vt(
         &self,
         record: &PersistentRecoveryRecord,
-        target_vt: u32,
+        identity: &SupervisorVtIdentity,
     ) -> crate::VtBusyProvenance;
     fn persisted_vt_identity(
         &self,
         record: &PersistentRecoveryRecord,
     ) -> Result<SupervisorVtIdentity, SupervisorRecoveryError>;
-    fn disallocate_vt_once(&self, target_vt: u32) -> Result<(), SupervisorRecoveryError>;
+    fn disallocate_vt_once(
+        &self,
+        identity: &SupervisorVtIdentity,
+    ) -> Result<(), SupervisorRecoveryError>;
     fn runtime_release(
         &self,
         _record: &PersistentRecoveryRecord,
@@ -129,10 +132,10 @@ impl RecoveryAdminHost for LinuxRecoveryAdminHost {
     fn inspect_vt(
         &self,
         record: &PersistentRecoveryRecord,
-        target_vt: u32,
+        identity: &SupervisorVtIdentity,
     ) -> crate::VtBusyProvenance {
         inspect_vt_busy(
-            target_vt,
+            identity.number,
             &[
                 VtKnownProcess {
                     pid: std::process::id(),
@@ -155,8 +158,11 @@ impl RecoveryAdminHost for LinuxRecoveryAdminHost {
     ) -> Result<SupervisorVtIdentity, SupervisorRecoveryError> {
         persisted_vt_identity(record).map_err(|_| SupervisorRecoveryError::VtIdentityChanged)
     }
-    fn disallocate_vt_once(&self, target_vt: u32) -> Result<(), SupervisorRecoveryError> {
-        disallocate_virtual_terminal_once(target_vt)
+    fn disallocate_vt_once(
+        &self,
+        identity: &SupervisorVtIdentity,
+    ) -> Result<(), SupervisorRecoveryError> {
+        disallocate_virtual_terminal_once(identity)
     }
     fn runtime_release(
         &self,
@@ -165,4 +171,3 @@ impl RecoveryAdminHost for LinuxRecoveryAdminHost {
         Ok(())
     }
 }
-

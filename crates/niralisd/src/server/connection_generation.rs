@@ -27,6 +27,7 @@ fn daemon_generation() -> crate::error::Result<u64> {
 fn next_connection_authority(
     seat: &str,
     peer: crate::connection::ValidatedPeerIdentity,
+    seat_generation: u64,
 ) -> crate::error::Result<crate::connection::GreeterConnectionAuthority> {
     let generation = daemon_generation()?;
     let ordinal = NEXT_CONNECTION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -39,6 +40,7 @@ fn next_connection_authority(
         ),
         epoch,
         niralis_protocol::SeatId::new_for_wire(seat.to_owned()),
+        seat_generation,
         peer,
     ))
 }

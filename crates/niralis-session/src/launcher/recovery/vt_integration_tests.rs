@@ -40,6 +40,20 @@ fn candidate_vt() -> u32 {
         })
         .expect("a fully inspectable, non-foreground sacrificial VT is required")
 }
+
+// The ignored root harness deliberately has no SameBoot capability until its
+// runner has performed the seat snapshot validation.  Keeping this fixture
+// identity unvalidated makes an accidental raw-u32 ioctl impossible to hide.
+fn unvalidated_test_identity(target: u32) -> SupervisorVtIdentity {
+    SupervisorVtIdentity {
+        seat: "seat0".to_owned(),
+        number: target,
+        previous: CapturedPreviousVt { number: 1 },
+        device_major: 4,
+        device_minor: target,
+        execution_context: None,
+    }
+}
 include!("vt_integration_recovery_admin.rs");
 
 #[test]
@@ -68,7 +82,7 @@ fn real_vt_busy_provenance_identifies_exact_holder() {
     assert!(line.len() <= 1024, "bounded helper message");
     let ready: HolderMessage = serde_json::from_str(&line).expect("typed helper ready");
     assert_eq!(ready.kind, "Ready");
-    let result = disallocate_virtual_terminal_once(target);
+    let result = disallocate_virtual_terminal_once(&unvalidated_test_identity(target));
     assert!(
         matches!(result, Err(SupervisorRecoveryError::VtDisallocateBusy)),
         "holder must cause EBUSY: {result:?}"
@@ -137,7 +151,7 @@ fn real_vt_explicit_recovery_after_holder_close_resolves_seat() {
     reader.read_line(&mut line).expect("holder ready");
     let _: HolderMessage = serde_json::from_str(&line).expect("typed ready");
     assert!(matches!(
-        disallocate_virtual_terminal_once(target),
+        disallocate_virtual_terminal_once(&unvalidated_test_identity(target)),
         Err(SupervisorRecoveryError::VtDisallocateBusy)
     ));
     let busy_provenance = inspect_vt_busy(target, &[]);

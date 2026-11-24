@@ -34,6 +34,7 @@ impl SupervisorLoopState {
                     .ok_or(SupervisorRecoveryError::InvalidRecord)
                     .and_then(|identity| {
                         self.finalize_prepared_terminal_vt(
+                            &worker.record.seat,
                             &worker.record.lifecycle_id,
                             &identity,
                             worker.record.worker_pid,
@@ -43,7 +44,7 @@ impl SupervisorLoopState {
             });
             if result.is_ok()
                 && self
-                    .resolve_clean_worker_record(&worker.record.lifecycle_id)
+                    .resolve_clean_worker_record(&worker.record.seat, &worker.record.lifecycle_id)
                     .is_ok()
             {
                 info!(worker_id = %worker.worker_id, "supervisor finalized prepared VT after exact worker reap");
@@ -67,7 +68,7 @@ impl SupervisorLoopState {
         }
         warn!(worker_pid = worker.record.worker_pid, status = %exit_status_label(status), phase = worker.record.phase_name(), session = %worker.record.session_name, username = %worker.record.requested_username, "session worker exited unexpectedly");
         let classification = mark_worker_exited_unexpectedly(&mut worker.record, status);
-        let _ = self.persist_transition(&worker.record.lifecycle_id, "worker_exited_unexpectedly");
+        let _ = self.persist_transition(&worker.record.seat, &worker.record.lifecycle_id, "worker_exited_unexpectedly");
         let recovery_receipt = match self.admission.enter_recovery(
             worker.admission,
             worker.record.phase_name(),
@@ -91,6 +92,7 @@ impl SupervisorLoopState {
             SupervisorEmergencyRecoveryOutcome::Quarantined { stage, reason } => {
                 if matches!(reason, SupervisorRecoveryError::VtDisallocateBusy) {
                     let _ = self.persist_transition(
+                        &worker.record.seat,
                         &worker.record.lifecycle_id,
                         "vt_disallocate_failed_busy",
                     );

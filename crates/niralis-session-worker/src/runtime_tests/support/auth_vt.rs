@@ -45,10 +45,10 @@ pub(super) struct StubVtAllocator;
 impl VirtualTerminalAllocator for StubVtAllocator {
     fn allocate(
         &self,
-        seat: &SeatId,
+        authority: &crate::SeatVtAuthority,
     ) -> Result<Box<dyn VirtualTerminalLease>, VirtualTerminalError> {
         Ok(Box::new(StubVtLease {
-            seat: seat.clone(),
+            seat: authority.seat().clone(),
             vtnr: VirtualTerminalId::new(1).unwrap(),
         }))
     }

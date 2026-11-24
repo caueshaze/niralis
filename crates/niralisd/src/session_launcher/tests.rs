@@ -123,11 +123,20 @@ mod tests {
     }
 
     #[test]
-    fn reports_persistent_ledger_failure_without_claiming_worker_path_is_invalid() {
+fn reports_persistent_ledger_failure_without_claiming_worker_path_is_invalid() {
         let error = map_worker_launcher_error(
             niralis_session::SessionError::PersistentRecoveryUnavailable,
             Path::new("/usr/libexec/niralis-session-worker"),
         );
         assert!(matches!(error, NiralisdError::PersistentRecoveryUnavailable));
     }
+}
+
+#[test]
+fn reports_logind_snapshot_failure_without_claiming_worker_path_is_invalid() {
+    let error = map_worker_launcher_error(
+        niralis_session::SessionError::LogindSeatSnapshotUnavailable,
+        Path::new("/usr/libexec/niralis-session-worker"),
+    );
+    assert!(matches!(error, NiralisdError::LogindSeatSnapshotUnavailable));
 }

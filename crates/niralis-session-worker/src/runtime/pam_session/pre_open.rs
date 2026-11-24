@@ -73,9 +73,9 @@
     } else {
         Some(bind_control_listener(&control_path)?)
     };
-    let seat = niralis_auth::SeatId::new("seat0".to_owned())
-        .ok_or(SessionError::AuthenticatedSessionFailed)?;
-    let mut terminal = match virtual_terminal_allocator.allocate(&seat) {
+    let vt_authority = crate::SeatVtAuthority::from_transaction(&login_identity)
+        .map_err(|_| SessionError::AuthenticatedSessionFailed)?;
+    let mut terminal = match virtual_terminal_allocator.allocate(&vt_authority) {
         Ok(terminal) => VirtualTerminalGuard::new(terminal),
         Err(error) => {
             warn!(username = %request.username, session = %request.session.id, ?error, "worker failed to allocate virtual terminal");

@@ -1,4 +1,10 @@
 use super::*;
+use crate::launcher::seat_discovery::{LogindSeatSnapshot, ValidatedLogindSeat};
+use crate::launcher::seat_execution::{
+    SeatConsoleBinding, TtyDeviceIdentity, ValidatedSeatDeviceInventory,
+    ValidatedSeatExecutionContext, ValidatedVtBinding,
+};
+use std::collections::BTreeMap;
 
 /// The only capability that can move a seat from `Free` into a pre-commit
 /// lifecycle.  It is deliberately neither `Clone` nor `Copy`.
@@ -8,7 +14,8 @@ pub(in crate::launcher) struct AdmissionLease {
     attempt_id: u64,
     lifecycle_id: String,
     generation: u64,
-    previous_vt: PreviousVtIdentity,
+    previous_vt: CapturedPreviousVt,
+    device_inventory: Option<ValidatedSeatDeviceInventory>,
     precommit_runtime: Option<PreCommitRuntimeBinding>,
 }
 
@@ -18,6 +25,7 @@ pub(in crate::launcher) struct PendingLifecycleLease {
     attempt_id: u64,
     lifecycle_id: String,
     generation: u64,
+    device_inventory: Option<ValidatedSeatDeviceInventory>,
     precommit_runtime: Option<PreCommitRuntimeBinding>,
 }
 
@@ -27,6 +35,7 @@ pub(in crate::launcher) struct LaunchCommitReceipt {
     attempt_id: u64,
     lifecycle_id: String,
     generation: u64,
+    device_inventory: Option<ValidatedSeatDeviceInventory>,
     precommit_runtime: Option<PreCommitRuntimeBinding>,
 }
 
@@ -92,12 +101,560 @@ enum AdmissionPhase {
 pub(in crate::launcher) struct SeatAdmissionController {
     seat: String,
     lifecycle: SeatLifecycle,
+    /// Presence and discovery identity are controlled exclusively by the
+    /// authoritative logind reconciliation path.  They are intentionally not
+    /// inferred from a greeter request or configuration string.
+    logind_identity: Option<ValidatedLogindSeat>,
+    present: bool,
+    reconciling: bool,
     generation: u64,
     next_attempt_id: u64,
     phase: AdmissionPhase,
 }
 
+/// Sole owner of runtime seat admission.  A controller is created only for an
+/// explicitly named seat; there is deliberately no fallback or "first" seat.
+#[derive(Debug, Default)]
+pub(in crate::launcher) struct SeatRegistry {
+    seats: BTreeMap<String, SeatAdmissionController>,
+    global_recovery_state: Option<&'static str>,
+    logind_owner: Option<String>,
+    discovery_blocked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::launcher) enum SeatRegistryReconciliationAction {
+    Add { seat: String },
+    Reappear { seat: String },
+    MarkGone { seat: String },
+    CancelPrecommit { seat: String, lifecycle_id: String },
+    TransferToA3 { seat: String, lifecycle_id: String },
+    KeepBlocked { seat: String },
+}
+
+/// An inspectable, side-effect-free result of diffing a complete authoritative
+/// snapshot.  Signals never provide this plan directly.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(in crate::launcher) struct SeatRegistryReconciliationPlan {
+    pub(crate) actions: Vec<SeatRegistryReconciliationAction>,
+}
+
+#[allow(clippy::result_large_err)]
+pub(in crate::launcher) trait AdmissionCommitter {
+    fn commit_admission(
+        &mut self,
+        lease: PendingLifecycleLease,
+        recovery: RecoveryAdmissionState,
+    ) -> Result<LaunchCommitReceipt, (SessionError, PendingLifecycleLease)>;
+    fn cancel_admission(&mut self, lease: AdmissionRollbackLease) -> Result<(), SessionError>;
+}
+
+impl AdmissionCommitter for SeatAdmissionController {
+    fn commit_admission(
+        &mut self,
+        lease: PendingLifecycleLease,
+        recovery: RecoveryAdmissionState,
+    ) -> Result<LaunchCommitReceipt, (SessionError, PendingLifecycleLease)> {
+        self.commit(lease, recovery)
+    }
+    fn cancel_admission(&mut self, lease: AdmissionRollbackLease) -> Result<(), SessionError> {
+        self.cancel(lease)
+    }
+}
+
+impl AdmissionCommitter for SeatRegistry {
+    fn commit_admission(
+        &mut self,
+        lease: PendingLifecycleLease,
+        recovery: RecoveryAdmissionState,
+    ) -> Result<LaunchCommitReceipt, (SessionError, PendingLifecycleLease)> {
+        self.commit(lease, recovery)
+    }
+    fn cancel_admission(&mut self, lease: AdmissionRollbackLease) -> Result<(), SessionError> {
+        self.cancel(lease)
+    }
+}
+
+impl<T: AdmissionCommitter> AdmissionCommitter for std::sync::MutexGuard<'_, T> {
+    fn commit_admission(
+        &mut self,
+        lease: PendingLifecycleLease,
+        recovery: RecoveryAdmissionState,
+    ) -> Result<LaunchCommitReceipt, (SessionError, PendingLifecycleLease)> {
+        (**self).commit_admission(lease, recovery)
+    }
+    fn cancel_admission(&mut self, lease: AdmissionRollbackLease) -> Result<(), SessionError> {
+        (**self).cancel_admission(lease)
+    }
+}
+
+impl SeatRegistry {
+    pub(in crate::launcher) fn current_generation(&self, seat: &str) -> Option<u64> {
+        self.seats
+            .get(seat)
+            .and_then(SeatAdmissionController::current_generation)
+    }
+    pub(in crate::launcher::supervisor_loop) fn discovered_seats(&self) -> Vec<String> {
+        self.seats.keys().cloned().collect()
+    }
+
+    /// Replaces the recovery snapshot obtained from the durable recovery
+    /// authority.  Normal admission calls must never clear a global block.
+    pub(in crate::launcher) fn set_recovery_snapshot(&mut self, recovery: &RecoveryAdmissionState) {
+        self.global_recovery_state = match recovery {
+            RecoveryAdmissionState::GloballyBlocked { reason } => Some(*reason),
+            _ => None,
+        };
+    }
+
+    fn existing_mut(&mut self, seat: &str) -> Result<&mut SeatAdmissionController, SessionError> {
+        #[cfg(any(
+            test,
+            feature = "integration-test-control",
+            feature = "supervisor-test-fixtures"
+        ))]
+        if !self.seats.contains_key(seat) && !seat.is_empty() {
+            self.seats
+                .insert(seat.to_owned(), synthetic_test_controller(seat));
+        }
+        self.seats
+            .get_mut(seat)
+            .ok_or(SessionError::SessionSeatUnavailable)
+    }
+
+    pub(in crate::launcher) fn from_logind_snapshot(snapshot: LogindSeatSnapshot) -> Self {
+        let mut registry = Self {
+            seats: BTreeMap::new(),
+            global_recovery_state: None,
+            logind_owner: None,
+            discovery_blocked: false,
+        };
+        let _ = registry.apply_logind_snapshot(snapshot);
+        registry
+    }
+
+    /// Apply only a complete, owner-stable snapshot.  Newly seen seats remain
+    /// non-admitting until `finish_reconciliation` has checked A3/A4 recovery.
+    pub(in crate::launcher) fn apply_logind_snapshot(
+        &mut self,
+        snapshot: LogindSeatSnapshot,
+    ) -> SeatRegistryReconciliationPlan {
+        let owner_changed = self
+            .logind_owner
+            .as_deref()
+            .is_some_and(|owner| owner != snapshot.owner);
+        self.logind_owner = Some(snapshot.owner.clone());
+        let mut plan = SeatRegistryReconciliationPlan::default();
+        let observed: BTreeMap<_, _> = snapshot
+            .seats
+            .into_iter()
+            .map(|seat| (seat.id.clone(), seat))
+            .collect();
+        for (seat, identity) in &observed {
+            match self.seats.get_mut(seat) {
+                None => {
+                    self.seats.insert(
+                        seat.clone(),
+                        SeatAdmissionController::from_logind(identity.clone()),
+                    );
+                    plan.actions
+                        .push(SeatRegistryReconciliationAction::Add { seat: seat.clone() });
+                }
+                Some(controller)
+                    if !controller.present
+                        || owner_changed
+                        || controller.logind_identity.as_ref().is_none_or(|old| {
+                            old.object_path != identity.object_path || old.owner != identity.owner
+                        }) =>
+                {
+                    controller.reappear(identity.clone());
+                    plan.actions
+                        .push(SeatRegistryReconciliationAction::Reappear { seat: seat.clone() });
+                }
+                Some(controller) => controller.logind_identity = Some(identity.clone()),
+            }
+        }
+        for (seat, controller) in &mut self.seats {
+            if observed.contains_key(seat) {
+                continue;
+            }
+            match controller.mark_gone() {
+                GoneTransition::Gone => plan
+                    .actions
+                    .push(SeatRegistryReconciliationAction::MarkGone { seat: seat.clone() }),
+                GoneTransition::A3(lifecycle_id) => {
+                    plan.actions
+                        .push(SeatRegistryReconciliationAction::TransferToA3 {
+                            seat: seat.clone(),
+                            lifecycle_id,
+                        })
+                }
+                GoneTransition::CancelPrecommit(lifecycle_id) => {
+                    plan.actions
+                        .push(SeatRegistryReconciliationAction::CancelPrecommit {
+                            seat: seat.clone(),
+                            lifecycle_id,
+                        })
+                }
+                GoneTransition::Blocked => plan
+                    .actions
+                    .push(SeatRegistryReconciliationAction::KeepBlocked { seat: seat.clone() }),
+            }
+        }
+        // A complete stable snapshot is the only evidence that can lift the
+        // temporary logind-owner barrier.  Individual seats still remain in
+        // reconciliation until their recovery classification is checked.
+        self.discovery_blocked = false;
+        plan
+    }
+
+    pub(in crate::launcher) fn block_for_logind_owner_change(&mut self) {
+        self.discovery_blocked = true;
+        for controller in self.seats.values_mut() {
+            controller.reconciling = true;
+        }
+    }
+
+    /// Recovery has completed for a present, validated seat.  This is the
+    /// *only* path that makes a discovered/reappeared seat admitting.
+    pub(in crate::launcher) fn finish_reconciliation(
+        &mut self,
+        seat: &str,
+        recovery: RecoveryAdmissionState,
+    ) -> Result<(), SessionError> {
+        if let RecoveryAdmissionState::GloballyBlocked { reason } = recovery {
+            self.global_recovery_state = Some(reason);
+        }
+        if self.global_recovery_state.is_some()
+            || !matches!(recovery, RecoveryAdmissionState::Clear)
+        {
+            return Err(SessionError::SessionSeatUnavailable);
+        }
+        let controller = self.existing_mut(seat)?;
+        if !controller.present || controller.logind_identity.is_none() || !controller.reconciling {
+            return Err(SessionError::SessionSeatUnavailable);
+        }
+        controller.reconciling = false;
+        Ok(())
+    }
+
+    pub(in crate::launcher) fn reserve(
+        &mut self,
+        seat: &str,
+        lifecycle_id: String,
+        recovery: RecoveryAdmissionState,
+        previous_vt: CapturedPreviousVt,
+    ) -> Result<AdmissionLease, SessionError> {
+        if let RecoveryAdmissionState::GloballyBlocked { reason } = recovery {
+            self.global_recovery_state = Some(reason);
+        }
+        if self.global_recovery_state.is_some() || self.discovery_blocked {
+            return Err(SessionError::SessionSeatUnavailable);
+        }
+        self.existing_mut(seat)?
+            .reserve(lifecycle_id, recovery, previous_vt)
+    }
+
+    pub(in crate::launcher) fn cancel(
+        &mut self,
+        lease: AdmissionRollbackLease,
+    ) -> Result<(), SessionError> {
+        let seat = match &lease {
+            AdmissionRollbackLease::Reserved(lease) => lease.seat(),
+            AdmissionRollbackLease::Pending(lease) => lease.seat(),
+        }
+        .to_owned();
+        self.existing_mut(&seat)?.cancel(lease)
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub(in crate::launcher) fn promote(
+        &mut self,
+        lease: AdmissionLease,
+        recovery: RecoveryAdmissionState,
+    ) -> Result<(PendingLifecycleLease, CapturedPreviousVt), (SessionError, AdmissionLease)> {
+        let seat = lease.seat().to_owned();
+        if let RecoveryAdmissionState::GloballyBlocked { reason } = recovery {
+            self.global_recovery_state = Some(reason);
+        }
+        if self.global_recovery_state.is_some() || self.discovery_blocked {
+            return Err((SessionError::SessionSeatUnavailable, lease));
+        }
+        match self.existing_mut(&seat) {
+            Ok(controller) => controller.promote(lease, recovery),
+            Err(error) => Err((error, lease)),
+        }
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub(in crate::launcher) fn commit(
+        &mut self,
+        lease: PendingLifecycleLease,
+        recovery: RecoveryAdmissionState,
+    ) -> Result<LaunchCommitReceipt, (SessionError, PendingLifecycleLease)> {
+        let seat = lease.seat().to_owned();
+        if let RecoveryAdmissionState::GloballyBlocked { reason } = recovery {
+            self.global_recovery_state = Some(reason);
+        }
+        if self.global_recovery_state.is_some() || self.discovery_blocked {
+            return Err((SessionError::SessionSeatUnavailable, lease));
+        }
+        match self.existing_mut(&seat) {
+            Ok(controller) => controller.commit(lease, recovery),
+            Err(error) => Err((error, lease)),
+        }
+    }
+
+    pub(in crate::launcher) fn matches_pending(&mut self, lease: &PendingLifecycleLease) -> bool {
+        self.existing_mut(lease.seat())
+            .is_ok_and(|controller| controller.matches_pending(lease))
+    }
+
+    /// Rebuild and validate the immutable VT execution capability immediately
+    /// before payload persistence.  A stale logind snapshot, an unowned tty,
+    /// or a non-VT seat therefore fails before launch commit.
+    pub(in crate::launcher) fn validate_prepared_vt(
+        &mut self,
+        seat: &str,
+        lifecycle_id: &str,
+        vt_number: u32,
+    ) -> Result<ValidatedSeatExecutionContext, SessionError> {
+        let controller = self.existing_mut(seat)?;
+        let AdmissionPhase::PendingLifecycle {
+            lifecycle_id: active,
+            generation,
+            ..
+        } = &controller.phase
+        else {
+            return Err(SessionError::SessionSeatUnavailable);
+        };
+        if active != lifecycle_id {
+            return Err(SessionError::SessionSeatUnavailable);
+        }
+        let identity = controller
+            .logind_identity
+            .as_ref()
+            .filter(|identity| identity.can_tty)
+            .ok_or(SessionError::SessionSeatUnavailable)?;
+        let inventory = ValidatedSeatDeviceInventory::from_logind_snapshot(identity, *generation)
+            .map_err(|_| SessionError::SessionSeatUnavailable)?;
+        let tty = identity
+            .devices
+            .iter()
+            .find(|device| {
+                device.class == crate::launcher::seat_discovery::LogindSeatDeviceClass::Tty
+                    && device.major == 4
+                    && device.minor == vt_number
+            })
+            .ok_or(SessionError::SessionSeatUnavailable)?;
+        let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .map_err(|_| SessionError::SessionSeatUnavailable)?;
+        let binding = ValidatedVtBinding::new(
+            seat.to_owned(),
+            *generation,
+            vt_number,
+            TtyDeviceIdentity {
+                major: tty.major,
+                minor: tty.minor,
+                sysfs_path: tty.sysfs_path.clone(),
+            },
+            lifecycle_id.to_owned(),
+            boot_id.trim().to_owned(),
+            identity.owner.clone(),
+            identity.generation,
+        )
+        .map_err(|_| SessionError::SessionSeatUnavailable)?;
+        ValidatedSeatExecutionContext::new(
+            seat.to_owned(),
+            *generation,
+            lifecycle_id.to_owned(),
+            SeatConsoleBinding::VtBacked(binding),
+            inventory,
+        )
+        .map_err(|_| SessionError::SessionSeatUnavailable)
+    }
+
+    pub(in crate::launcher) fn promote_committed_to_running(
+        &mut self,
+        receipt: LaunchCommitReceipt,
+    ) -> Result<RunningSeatReceipt, SessionError> {
+        let seat = receipt.seat().to_owned();
+        self.existing_mut(&seat)?
+            .promote_committed_to_running(receipt)
+    }
+
+    pub(in crate::launcher) fn enter_recovery(
+        &mut self,
+        receipt: RunningSeatReceipt,
+        phase: &'static str,
+        reason: WorkerExitClassification,
+    ) -> Result<RecoverySeatReceipt, SessionError> {
+        let seat = receipt.seat().to_owned();
+        self.existing_mut(&seat)?
+            .enter_recovery(receipt, phase, reason)
+    }
+
+    pub(in crate::launcher) fn enter_quarantine_from_pending(
+        &mut self,
+        receipt: PendingLifecycleLease,
+        stage: EmergencyRecoveryStage,
+        reason: SupervisorRecoveryError,
+    ) -> Result<(), SessionError> {
+        let seat = receipt.seat().to_owned();
+        self.existing_mut(&seat)?
+            .enter_quarantine_from_pending(receipt, stage, reason)
+    }
+
+    pub(in crate::launcher) fn pending_recovery(
+        &mut self,
+        lease: &PendingLifecycleLease,
+        phase: &'static str,
+        reason: WorkerExitClassification,
+    ) -> Result<RecoverySeatReceipt, SessionError> {
+        self.existing_mut(lease.seat())?
+            .pending_recovery(lease.lifecycle_id(), phase, reason)
+    }
+
+    pub(in crate::launcher) fn release_after_a3_finalization(
+        &mut self,
+        receipt: RecoverySeatReceipt,
+    ) -> Result<(), SessionError> {
+        let seat = receipt.seat().to_owned();
+        self.existing_mut(&seat)?
+            .release_after_a3_finalization(receipt)
+    }
+
+    pub(in crate::launcher) fn release_running_after_a3_finalization(
+        &mut self,
+        receipt: RunningSeatReceipt,
+    ) -> Result<(), SessionError> {
+        let seat = receipt.seat().to_owned();
+        self.existing_mut(&seat)?
+            .release_running_after_a3_finalization(receipt)
+    }
+
+    pub(in crate::launcher) fn enter_quarantine_from_running(
+        &mut self,
+        receipt: RunningSeatReceipt,
+        stage: EmergencyRecoveryStage,
+        reason: SupervisorRecoveryError,
+    ) -> Result<(), SessionError> {
+        let seat = receipt.seat().to_owned();
+        self.existing_mut(&seat)?
+            .enter_quarantine_from_running(receipt, stage, reason)
+    }
+
+    pub(in crate::launcher) fn enter_quarantine_from_recovery(
+        &mut self,
+        receipt: RecoverySeatReceipt,
+        stage: EmergencyRecoveryStage,
+        reason: SupervisorRecoveryError,
+    ) -> Result<(), SessionError> {
+        let seat = receipt.seat().to_owned();
+        self.existing_mut(&seat)?
+            .enter_quarantine_from_recovery(receipt, stage, reason)
+    }
+
+    pub(in crate::launcher) fn quarantine_pending_lifecycle(
+        &mut self,
+        seat: &str,
+        lifecycle_id: &str,
+        stage: EmergencyRecoveryStage,
+        reason: SupervisorRecoveryError,
+    ) -> Result<(), SessionError> {
+        self.existing_mut(seat)?
+            .quarantine_pending_lifecycle(lifecycle_id, stage, reason)
+    }
+
+    pub(in crate::launcher) fn enter_quarantine_for_admin(
+        &mut self,
+        seat: &str,
+        lifecycle_id: &str,
+    ) -> Result<(), SessionError> {
+        self.existing_mut(seat)?
+            .enter_quarantine_for_admin(lifecycle_id)
+    }
+
+    pub(in crate::launcher) fn issue_admin_finalization_receipt(
+        &mut self,
+        seat: &str,
+        removed: &RecordRemovedReceipt,
+    ) -> Result<AdminFinalizationReceipt, SessionError> {
+        self.existing_mut(seat)?
+            .issue_admin_finalization_receipt(removed)
+    }
+
+    pub(in crate::launcher) fn release_after_admin_finalization(
+        &mut self,
+        receipt: AdminFinalizationReceipt,
+    ) -> Result<(), SessionError> {
+        let seat = receipt.seat.clone();
+        self.existing_mut(&seat)?
+            .release_after_admin_finalization(receipt)
+    }
+
+    #[cfg(test)]
+    pub(in crate::launcher) fn is_free(&self, seat: &str) -> bool {
+        self.seats
+            .get(seat)
+            .is_some_and(SeatAdmissionController::is_free)
+    }
+}
+
+#[cfg(any(
+    test,
+    feature = "integration-test-control",
+    feature = "supervisor-test-fixtures"
+))]
+fn synthetic_test_controller(seat: &str) -> SeatAdmissionController {
+    use crate::launcher::seat_discovery::{
+        LogindSeatDevice, LogindSeatDeviceClass, SeatDiscoveryGeneration,
+    };
+    let generation = SeatDiscoveryGeneration(1);
+    SeatAdmissionController {
+        seat: seat.to_owned(),
+        lifecycle: SeatLifecycle::Free,
+        logind_identity: Some(ValidatedLogindSeat {
+            owner: "test-logind-owner".to_owned(),
+            id: seat.to_owned(),
+            object_path: format!("/test/{seat}"),
+            generation,
+            active: true,
+            can_graphical: true,
+            can_tty: true,
+            devices: vec![
+                LogindSeatDevice {
+                    class: LogindSeatDeviceClass::Tty,
+                    major: 4,
+                    minor: 1,
+                    sysfs_path: "/sys/class/tty/tty1".to_owned(),
+                    seat: seat.to_owned(),
+                    generation,
+                },
+                LogindSeatDevice {
+                    class: LogindSeatDeviceClass::Tty,
+                    major: 4,
+                    minor: 2,
+                    sysfs_path: "/sys/class/tty/tty2".to_owned(),
+                    seat: seat.to_owned(),
+                    generation,
+                },
+            ],
+        }),
+        present: true,
+        reconciling: false,
+        generation: 1,
+        next_attempt_id: 1,
+        phase: AdmissionPhase::Free,
+    }
+}
+
 impl SeatAdmissionController {
+    fn current_generation(&self) -> Option<u64> {
+        (self.present && !self.reconciling && self.logind_identity.is_some() && self.generation > 0)
+            .then_some(self.generation)
+    }
+    #[allow(dead_code)]
     pub(in crate::launcher) fn new(seat: impl Into<String>, lifecycle: SeatLifecycle) -> Self {
         let generation = if matches!(&lifecycle, SeatLifecycle::Free) {
             0
@@ -107,19 +664,45 @@ impl SeatAdmissionController {
         Self {
             seat: seat.into(),
             lifecycle,
+            logind_identity: None,
+            present: true,
+            reconciling: false,
             generation,
             next_attempt_id: 1,
             phase: AdmissionPhase::Free,
         }
     }
 
+    fn from_logind(identity: ValidatedLogindSeat) -> Self {
+        Self {
+            seat: identity.id.clone(),
+            lifecycle: SeatLifecycle::Free,
+            logind_identity: Some(identity),
+            present: true,
+            reconciling: true,
+            generation: 1,
+            next_attempt_id: 1,
+            phase: AdmissionPhase::Free,
+        }
+    }
+
+    fn reappear(&mut self, identity: ValidatedLogindSeat) {
+        self.logind_identity = Some(identity);
+        self.present = true;
+        self.reconciling = true;
+        self.generation = self.generation.wrapping_add(1).max(1);
+    }
+
     pub(in crate::launcher) fn reserve(
         &mut self,
         lifecycle_id: String,
         recovery: RecoveryAdmissionState,
-        previous_vt: PreviousVtIdentity,
+        previous_vt: CapturedPreviousVt,
     ) -> Result<AdmissionLease, SessionError> {
         if lifecycle_id.is_empty()
+            || !self.present
+            || self.reconciling
+            || (!cfg!(test) && self.logind_identity.is_none())
             || !matches!(recovery, RecoveryAdmissionState::Clear)
             || !matches!(self.phase, AdmissionPhase::Free)
             || !matches!(self.lifecycle, SeatLifecycle::Free)
@@ -130,6 +713,14 @@ impl SeatAdmissionController {
         self.next_attempt_id = self.next_attempt_id.wrapping_add(1).max(1);
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
+        let device_inventory = self
+            .logind_identity
+            .as_ref()
+            .map(|identity| {
+                ValidatedSeatDeviceInventory::from_logind_snapshot(identity, generation)
+            })
+            .transpose()
+            .map_err(|_| SessionError::SessionSeatUnavailable)?;
         self.phase = AdmissionPhase::Reserved {
             attempt_id,
             lifecycle_id: lifecycle_id.clone(),
@@ -141,6 +732,7 @@ impl SeatAdmissionController {
             lifecycle_id,
             generation,
             previous_vt,
+            device_inventory,
             precommit_runtime: None,
         })
     }
@@ -150,8 +742,11 @@ impl SeatAdmissionController {
         &mut self,
         lease: AdmissionLease,
         recovery: RecoveryAdmissionState,
-    ) -> Result<(PendingLifecycleLease, PreviousVtIdentity), (SessionError, AdmissionLease)> {
-        if !matches!(recovery, RecoveryAdmissionState::Clear) || !self.matches_reserved(&lease) {
+    ) -> Result<(PendingLifecycleLease, CapturedPreviousVt), (SessionError, AdmissionLease)> {
+        if !matches!(recovery, RecoveryAdmissionState::Clear)
+            || !self.matches_reserved(&lease)
+            || (!cfg!(test) && lease.device_inventory.is_none())
+        {
             return Err((SessionError::SessionSeatUnavailable, lease));
         }
         self.phase = AdmissionPhase::PendingLifecycle {
@@ -164,6 +759,7 @@ impl SeatAdmissionController {
             attempt_id: lease.attempt_id,
             lifecycle_id: lease.lifecycle_id.clone(),
             generation: lease.generation,
+            device_inventory: lease.device_inventory,
             precommit_runtime: lease.precommit_runtime,
         };
         Ok((pending, lease.previous_vt))
@@ -175,7 +771,10 @@ impl SeatAdmissionController {
         lease: PendingLifecycleLease,
         recovery: RecoveryAdmissionState,
     ) -> Result<LaunchCommitReceipt, (SessionError, PendingLifecycleLease)> {
-        if !matches!(recovery, RecoveryAdmissionState::Clear) || !self.matches_pending(&lease) {
+        if !matches!(recovery, RecoveryAdmissionState::Clear)
+            || !self.matches_pending(&lease)
+            || (!cfg!(test) && lease.device_inventory.is_none())
+        {
             return Err((SessionError::SessionSeatUnavailable, lease));
         }
         self.phase = AdmissionPhase::LaunchCommitted {
@@ -188,6 +787,7 @@ impl SeatAdmissionController {
             attempt_id: lease.attempt_id,
             lifecycle_id: lease.lifecycle_id,
             generation: lease.generation,
+            device_inventory: lease.device_inventory,
             precommit_runtime: lease.precommit_runtime,
         })
     }
@@ -209,6 +809,7 @@ impl SeatAdmissionController {
             || receipt.lifecycle_id != *lifecycle_id
             || receipt.generation != *generation
             || receipt.generation != self.generation
+            || (!cfg!(test) && receipt.device_inventory.is_none())
         {
             return Err(SessionError::WorkerProtocolFailed);
         }
@@ -335,7 +936,9 @@ impl SeatAdmissionController {
         {
             return Err(SessionError::SessionSeatUnavailable);
         }
-        self.lifecycle = SeatLifecycle::Free;
+        if self.present {
+            self.lifecycle = SeatLifecycle::Free;
+        }
         Ok(())
     }
 
@@ -349,12 +952,14 @@ impl SeatAdmissionController {
         {
             return Err(SessionError::SessionSeatUnavailable);
         }
-        self.lifecycle = SeatLifecycle::Free;
+        if self.present {
+            self.lifecycle = SeatLifecycle::Free;
+        }
         Ok(())
     }
 
     pub(in crate::launcher) fn is_free(&self) -> bool {
-        matches!(self.lifecycle, SeatLifecycle::Free)
+        self.present && !self.reconciling && matches!(self.lifecycle, SeatLifecycle::Free)
     }
 
     pub(super) fn enter_quarantine_for_admin(
@@ -437,7 +1042,9 @@ impl SeatAdmissionController {
         {
             return Err(SessionError::SessionSeatUnavailable);
         }
-        self.lifecycle = SeatLifecycle::Free;
+        if self.present {
+            self.lifecycle = SeatLifecycle::Free;
+        }
         Ok(())
     }
 
@@ -450,6 +1057,17 @@ impl SeatAdmissionController {
             AdmissionRollbackLease::Pending(value) => self.matches_pending(value),
         };
         if !matches {
+            // A removal invalidates the registry generation before the
+            // transaction-owned guard gets a chance to run.  That guard still
+            // owns the only pre-commit capability and must be allowed to
+            // remove exactly its own durable binding.  It cannot change the
+            // absent seat's phase or publish Free.
+            if !self.present && self.matches_invalidated_removal_lease(&lease) {
+                return match &mut lease {
+                    AdmissionRollbackLease::Reserved(value) => value.remove_precommit_runtime(),
+                    AdmissionRollbackLease::Pending(value) => value.remove_precommit_runtime(),
+                };
+            }
             return Err(SessionError::SessionSeatUnavailable);
         }
         match &mut lease {
@@ -468,10 +1086,60 @@ impl SeatAdmissionController {
                 && lease.generation == *generation && lease.generation == self.generation)
     }
 
+    fn matches_invalidated_removal_lease(&self, lease: &AdmissionRollbackLease) -> bool {
+        match lease {
+            AdmissionRollbackLease::Reserved(value) => {
+                value.seat == self.seat && value.generation < self.generation
+            }
+            AdmissionRollbackLease::Pending(value) => {
+                value.seat == self.seat && value.generation < self.generation
+            }
+        }
+    }
+
     pub(super) fn matches_pending(&self, lease: &PendingLifecycleLease) -> bool {
         matches!(&self.phase, AdmissionPhase::PendingLifecycle { attempt_id, lifecycle_id, generation }
             if lease.seat == self.seat && lease.attempt_id == *attempt_id && lease.lifecycle_id == *lifecycle_id
                 && lease.generation == *generation && lease.generation == self.generation)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GoneTransition {
+    Gone,
+    A3(String),
+    CancelPrecommit(String),
+    Blocked,
+}
+
+impl SeatAdmissionController {
+    fn mark_gone(&mut self) -> GoneTransition {
+        if !self.present {
+            return GoneTransition::Blocked;
+        }
+        self.present = false;
+        self.reconciling = true;
+        self.logind_identity = None;
+        self.generation = self.generation.wrapping_add(1).max(1);
+        match (&self.lifecycle, &self.phase) {
+            (SeatLifecycle::Free, AdmissionPhase::Free) => GoneTransition::Gone,
+            (
+                SeatLifecycle::Active { lifecycle_id }
+                | SeatLifecycle::Recovering { lifecycle_id, .. },
+                _,
+            ) => GoneTransition::A3(lifecycle_id.clone()),
+            (SeatLifecycle::Quarantined { .. }, _) => GoneTransition::Blocked,
+            (
+                _,
+                AdmissionPhase::Reserved { lifecycle_id, .. }
+                | AdmissionPhase::PendingLifecycle { lifecycle_id, .. },
+            ) => {
+                let lifecycle_id = lifecycle_id.clone();
+                self.phase = AdmissionPhase::Free;
+                GoneTransition::CancelPrecommit(lifecycle_id)
+            }
+            _ => GoneTransition::Blocked,
+        }
     }
 }
 
@@ -541,6 +1209,10 @@ impl PendingLifecycleLease {
         &self.lifecycle_id
     }
 
+    pub(super) fn seat(&self) -> &str {
+        &self.seat
+    }
+
     fn remove_precommit_runtime(&mut self) -> Result<(), SessionError> {
         let Some(binding) = self.precommit_runtime.take() else {
             return Ok(());
@@ -555,6 +1227,9 @@ impl PendingLifecycleLease {
 }
 
 impl LaunchCommitReceipt {
+    pub(super) fn seat(&self) -> &str {
+        &self.seat
+    }
     pub(in crate::launcher) fn mark_precommit_handoff_committed(
         &mut self,
     ) -> Result<(), SessionError> {
@@ -584,8 +1259,20 @@ impl LaunchCommitReceipt {
     }
 }
 
+impl RunningSeatReceipt {
+    pub(super) fn seat(&self) -> &str {
+        &self.seat
+    }
+}
+
+impl RecoverySeatReceipt {
+    pub(super) fn seat(&self) -> &str {
+        &self.seat
+    }
+}
+
 #[cfg(test)]
-mod admin_receipt_tests {
+pub(crate) mod admin_receipt_tests {
     use super::*;
 
     fn quarantined() -> SeatAdmissionController {
@@ -620,7 +1307,7 @@ mod admin_receipt_tests {
     }
 
     #[test]
-    fn foreign_admin_receipt_cannot_release_seat() {
+    pub(crate) fn foreign_admin_receipt_cannot_release_seat() {
         let mut controller = quarantined();
         assert!(controller
             .release_after_admin_finalization(receipt("foreign", 1, "record"))
@@ -635,7 +1322,7 @@ mod admin_receipt_tests {
             .reserve(
                 "new".into(),
                 RecoveryAdmissionState::Clear,
-                PreviousVtIdentity { number: 1 },
+                CapturedPreviousVt { number: 1 },
             )
             .unwrap();
         let _ = controller.cancel(AdmissionRollbackLease::Reserved(lease));
@@ -643,7 +1330,7 @@ mod admin_receipt_tests {
             .reserve(
                 "newer".into(),
                 RecoveryAdmissionState::Clear,
-                PreviousVtIdentity { number: 1 },
+                CapturedPreviousVt { number: 1 },
             )
             .unwrap();
         assert!(controller

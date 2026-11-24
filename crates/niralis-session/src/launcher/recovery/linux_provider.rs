@@ -22,8 +22,8 @@ impl SupervisorRecoveryProvider for LinuxSupervisorRecoveryProvider {
     fn capture_previous_vt(
         &self,
         seat: &str,
-    ) -> Result<PreviousVtIdentity, SupervisorRecoveryError> {
-        if seat != "seat0" {
+    ) -> Result<CapturedPreviousVt, SupervisorRecoveryError> {
+        if seat.is_empty() {
             return Err(SupervisorRecoveryError::VtIdentityChanged);
         }
         let active = fs::read_to_string("/sys/class/tty/tty0/active")
@@ -34,16 +34,17 @@ impl SupervisorRecoveryProvider for LinuxSupervisorRecoveryProvider {
             .and_then(|value| value.parse::<u32>().ok())
             .filter(|value| (1..=63).contains(value))
             .ok_or(SupervisorRecoveryError::VtIdentityChanged)?;
-        Ok(PreviousVtIdentity { number })
+        Ok(CapturedPreviousVt { number })
     }
 
     fn prepare_payload(
         &self,
+        expected_seat: &str,
         identity: &crate::PayloadScopeIdentity,
         authoritative_leader_pid: u32,
         worker_pid: u32,
         launcher_pid: u32,
-        previous_vt: &PreviousVtIdentity,
+        previous_vt: &CapturedPreviousVt,
     ) -> Result<SupervisorPreparedPayload, SupervisorRecoveryError> {
         let leader = SupervisorLeaderPidfd::open(authoritative_leader_pid)?;
         let pin = LivePinnedInvocationUnit::acquire(
@@ -57,7 +58,7 @@ impl SupervisorRecoveryProvider for LinuxSupervisorRecoveryProvider {
         if logind.uid != identity.expected_uid
             || logind.id != identity.logind_session_id
             || logind.leader != worker_pid
-            || logind.seat != "seat0"
+            || logind.seat != expected_seat
             || logind.vt_number == previous_vt.number
         {
             return Err(SupervisorRecoveryError::LogindIdentityChanged);
@@ -72,6 +73,7 @@ impl SupervisorRecoveryProvider for LinuxSupervisorRecoveryProvider {
             previous: previous_vt.clone(),
             device_major: 4,
             device_minor: logind.vt_number,
+            execution_context: None,
         };
         Ok(SupervisorPreparedPayload {
             boundary: Box::new(LinuxLivePayloadBoundary { pin, leader }),
@@ -83,10 +85,11 @@ impl SupervisorRecoveryProvider for LinuxSupervisorRecoveryProvider {
 
     fn recover_pre_payload(
         &self,
+        expected_seat: &str,
         worker_pid: u32,
         expected_username: &str,
         session_name: &str,
-        previous_vt: &PreviousVtIdentity,
+        previous_vt: &CapturedPreviousVt,
     ) -> Result<SupervisorPrePayloadRecoveryResult, SupervisorRecoveryError> {
         let owner_before = logind_owner()?;
         let identity = match resolve_logind_identity_by_leader(worker_pid, session_name) {
@@ -105,7 +108,10 @@ impl SupervisorRecoveryProvider for LinuxSupervisorRecoveryProvider {
         if logind_owner()? != owner_before {
             return Err(SupervisorRecoveryError::LogindIdentityChanged);
         }
-        if identity.username != expected_username || identity.vt_number == previous_vt.number {
+        if identity.username != expected_username
+            || identity.seat != expected_seat
+            || identity.vt_number == previous_vt.number
+        {
             return Err(SupervisorRecoveryError::VtIdentityChanged);
         }
         let vt = SupervisorVtIdentity {
@@ -114,6 +120,7 @@ impl SupervisorRecoveryProvider for LinuxSupervisorRecoveryProvider {
             previous: previous_vt.clone(),
             device_major: 4,
             device_minor: identity.vt_number,
+            execution_context: None,
         };
         let logind_result = cleanup_logind_session(&identity)?;
         recover_virtual_terminal(&vt)?;

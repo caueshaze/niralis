@@ -68,6 +68,9 @@ fn map_worker_launcher_error(
         niralis_session::SessionError::PersistentRecoveryUnavailable => {
             NiralisdError::PersistentRecoveryUnavailable
         }
+        niralis_session::SessionError::LogindSeatSnapshotUnavailable => {
+            NiralisdError::LogindSeatSnapshotUnavailable
+        }
         _ => NiralisdError::InvalidWorkerPath(worker_path.to_path_buf()),
     }
 }

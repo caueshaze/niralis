@@ -207,9 +207,10 @@ mod tests {
         let identity = SupervisorVtIdentity {
             seat: "seat0".to_owned(),
             number: 2,
-            previous: PreviousVtIdentity { number: 1 },
+            previous: CapturedPreviousVt { number: 1 },
             device_major: 4,
             device_minor: 2,
+            execution_context: None,
         };
         assert_eq!(
             validate_vt_state(

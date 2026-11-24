@@ -99,6 +99,16 @@ pub(crate) fn recover_validated_runtime_release(
                 },
             )
             .map_err(|_| StartupRecoveryFailure::UnsupportedRehydration)?;
+        // The original pidfd remains an exact identity witness.  Recheck it
+        // before touching `/proc`: a process that exits immediately after the
+        // bounded SIGTERM wait may otherwise have its PID reused and be
+        // misclassified as an indeterminate worker.
+        if wait_for_pidfd(pidfd.as_raw_fd(), 0).unwrap_or(false) {
+            info!(lifecycle_id = %record.lifecycle_id, attempt_id, "runtime_release confirmed after sigterm boundary");
+            return ledger
+                .operation_confirmed(&record.lifecycle_id, "runtime_release", attempt_id)
+                .map_err(|_| StartupRecoveryFailure::UnsupportedRehydration);
+        }
     }
     let worker = rehydrate_process_identity(
         record.worker_pid,
@@ -106,7 +116,7 @@ pub(crate) fn recover_validated_runtime_release(
         record.worker_executable,
         record.worker_cgroup.as_deref(),
     );
-    let pidfd = match worker {
+    let replacement_pidfd = match worker {
         PersistedProcessIdentity::OriginalGone => {
             info!(lifecycle_id = %record.lifecycle_id, attempt_id, "runtime_release confirmed");
             return ledger
@@ -114,14 +124,31 @@ pub(crate) fn recover_validated_runtime_release(
                 .map_err(|_| StartupRecoveryFailure::UnsupportedRehydration);
         }
         PersistedProcessIdentity::OriginalStillAlive { pidfd } => pidfd,
+        PersistedProcessIdentity::PidReused | PersistedProcessIdentity::Indeterminate
+            if wait_for_pidfd(pidfd.as_raw_fd(), 0).unwrap_or(false) =>
+        {
+            // `/proc` can change immediately after the first zero-time pidfd
+            // observation.  The original pidfd remains the authoritative
+            // witness, so a newly-readable original is success, never PID
+            // reuse or an indeterminate replacement.
+            info!(lifecycle_id = %record.lifecycle_id, attempt_id, "runtime_release confirmed at rehydration boundary");
+            return ledger
+                .operation_confirmed(&record.lifecycle_id, "runtime_release", attempt_id)
+                .map_err(|_| StartupRecoveryFailure::UnsupportedRehydration);
+        }
         PersistedProcessIdentity::PidReused | PersistedProcessIdentity::Indeterminate => {
             warn!(lifecycle_id = %record.lifecycle_id, attempt_id, "runtime_release quarantined");
             return Err(StartupRecoveryFailure::WorkerIdentityIndeterminate);
         }
     };
     info!(lifecycle_id = %record.lifecycle_id, attempt_id, "runtime_release escalated");
-    let _ = force_validated_worker_exit(authority, record, pidfd.as_raw_fd());
-    if !wait_for_pidfd(pidfd.as_raw_fd(), RUNTIME_RELEASE_SIGKILL_WAIT_MS).unwrap_or(false) {
+    let _ = force_validated_worker_exit(authority, record, replacement_pidfd.as_raw_fd());
+    if !wait_for_pidfd(
+        replacement_pidfd.as_raw_fd(),
+        RUNTIME_RELEASE_SIGKILL_WAIT_MS,
+    )
+    .unwrap_or(false)
+    {
         warn!(lifecycle_id = %record.lifecycle_id, attempt_id, "runtime_release quarantined");
         return Err(StartupRecoveryFailure::WorkerIdentityIndeterminate);
     }
