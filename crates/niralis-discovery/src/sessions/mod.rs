@@ -26,6 +26,11 @@ pub trait SessionDirectory: Send + Sync {
 
     fn find_session(&self, id: &str) -> Result<Option<SessionInfo>, DiscoveryError>;
 
+    /// Resolve a configured symbolic name to a public catalog ID.
+    fn configured_session_id(&self, name: &str) -> Result<Option<String>, DiscoveryError> {
+        Ok(self.find_session(name)?.map(|session| session.id))
+    }
+
     fn resolve_launch_spec(
         &self,
         id: &str,
@@ -42,6 +47,10 @@ where
 {
     fn list_sessions(&self) -> Result<Vec<SessionInfo>, DiscoveryError> {
         (**self).list_sessions()
+    }
+
+    fn configured_session_id(&self, name: &str) -> Result<Option<String>, DiscoveryError> {
+        (**self).configured_session_id(name)
     }
 
     fn find_session(&self, id: &str) -> Result<Option<SessionInfo>, DiscoveryError> {

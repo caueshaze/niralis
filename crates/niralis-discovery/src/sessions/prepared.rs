@@ -122,6 +122,20 @@ impl SessionCatalog {
 }
 
 impl SessionDirectory for SessionCatalog {
+    fn configured_session_id(&self, name: &str) -> Result<Option<String>, DiscoveryError> {
+        let mut matches = self
+            .entries
+            .iter()
+            .filter(|entry| entry.launch_spec().session.id == name);
+        let Some(entry) = matches.next() else {
+            return Ok(None);
+        };
+        if matches.next().is_some() {
+            return Err(DiscoveryError::DuplicateSessionIdentity);
+        }
+        Ok(Some(entry.session.id.clone()))
+    }
+
     fn list_sessions(&self) -> Result<Vec<SessionInfo>, DiscoveryError> {
         Ok(self.public_sessions())
     }

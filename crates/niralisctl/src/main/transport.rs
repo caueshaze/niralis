@@ -173,7 +173,8 @@ fn print_response(response: &NiralisResponse) -> Result<(), CliError> {
         NiralisResponse::Status { status } => {
             println!("version: {}", status.version);
             println!("socket: {}", status.socket);
-            println!("default_session: {}", status.default_session);
+            println!("default_session: {}", status.default_session.as_deref().unwrap_or("unavailable"));
+            println!("configured_default_session: {}", status.configured_default_session);
             println!("greeter_user: {}", status.greeter_user);
         }
         NiralisResponse::Users { users } => {

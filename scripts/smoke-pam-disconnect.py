@@ -42,6 +42,38 @@ def connect_and_handshake(socket_path):
     return stream, hello
 
 
+def resolve_session(socket_path, requested):
+    stream, hello = connect_and_handshake(socket_path)
+    try:
+        payload = {"type": "get_sessions"}
+        send_line(stream, {
+            "protocol_version": PROTOCOL_VERSION,
+            "message_type": "get_sessions",
+            "connection_id": hello["connection_id"],
+            "connection_epoch": hello["connection_epoch"],
+            "request_id": 1,
+            "sequence": 1,
+            "seat": hello["seat"],
+            "payload_len": len(json.dumps(payload, separators=(",", ":")).encode()),
+            "payload": payload,
+        })
+        reply = read_line(stream)
+        if reply.get("request_id") != 1 or reply.get("connection_epoch") != hello["connection_epoch"]:
+            raise RuntimeError("invalid catalog response binding")
+        result = reply.get("result", {})
+        if result.get("type") != "sessions" or not isinstance(result.get("sessions"), list):
+            raise RuntimeError("catalog request failed")
+        sessions = result["sessions"]
+        matches = [item for item in sessions if item.get("id") == requested]
+        if not matches:
+            matches = [item for item in sessions if item.get("name", "").casefold() == requested.casefold()]
+        if len(matches) != 1 or not isinstance(matches[0].get("id"), str) or not matches[0]["id"]:
+            raise RuntimeError("requested session missing or ambiguous in catalog")
+        return matches[0]["id"]
+    finally:
+        stream.close()
+
+
 def login_payload(username, session):
     return {
         "type": "login",
@@ -137,8 +169,9 @@ def main():
     parser.add_argument("--session", default="niri")
     args = parser.parse_args()
 
+    session_id = resolve_session(args.socket, args.session)
     stream, hello = connect_and_handshake(args.socket)
-    send_line(stream, login_envelope(hello, args.user, args.session))
+    send_line(stream, login_envelope(hello, args.user, session_id))
     prompt = wait_for_secret_prompt(stream, args.user)
     print("received PAM prompt; closing connection without a response")
     stream.close()
@@ -156,7 +189,7 @@ def main():
     print("stale PAM response rejected after reconnect")
 
     fresh, fresh_hello = connect_and_handshake(args.socket)
-    send_line(fresh, login_envelope(fresh_hello, args.user, args.session))
+    send_line(fresh, login_envelope(fresh_hello, args.user, session_id))
     wait_for_secret_prompt(fresh, args.user)
     fresh.close()
     print("fresh connection started a new PAM conversation and was closed")

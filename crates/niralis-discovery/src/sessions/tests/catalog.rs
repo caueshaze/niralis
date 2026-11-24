@@ -187,3 +187,55 @@ fn symlink_is_rejected_even_when_target_is_valid() {
     };
     assert!(SessionCatalog::load(&config).unwrap().entries().is_empty());
 }
+
+#[test]
+fn public_catalog_ids_resolve_but_symbolic_names_do_not_authorize_login() {
+    use crate::sessions::SessionDirectory;
+    let temp = tempdir();
+    let bin = temp.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    make_executable(&bin.join("niri"));
+    write_file(
+        &temp.path().join("niri.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Niri\nExec=niri\n",
+    );
+    let mut config = config_for(temp.path());
+    config.exec_search_path = vec![bin];
+    let catalog = SessionCatalog::load(&config).unwrap();
+    let sessions = catalog.list_sessions().unwrap();
+    let id = &sessions[0].id;
+    assert_eq!(
+        catalog.configured_session_id("niri").unwrap().as_ref(),
+        Some(id)
+    );
+    assert!(catalog.resolve_launch_spec(id).unwrap().is_some());
+    assert!(SessionDirectory::prepare_launch(&catalog, id)
+        .unwrap()
+        .is_some());
+    assert!(catalog.resolve_launch_spec("niri").unwrap().is_none());
+    assert!(catalog.resolve_launch_spec("invalid").unwrap().is_none());
+    assert!(catalog.configured_session_id("missing").unwrap().is_none());
+}
+
+#[test]
+fn duplicate_symbolic_names_are_rejected_by_real_catalog() {
+    let temp = tempdir();
+    let other = temp.path().join("other");
+    fs::create_dir(&other).unwrap();
+    let bin = temp.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    make_executable(&bin.join("niri"));
+    for dir in [temp.path(), other.as_path()] {
+        write_file(
+            &dir.join("niri.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Niri\nExec=niri\n",
+        );
+    }
+    let mut config = config_for(temp.path());
+    config.wayland_dirs.push(other);
+    config.exec_search_path = vec![bin];
+    assert!(matches!(
+        SessionCatalog::load(&config),
+        Err(DiscoveryError::DuplicateSessionIdentity)
+    ));
+}

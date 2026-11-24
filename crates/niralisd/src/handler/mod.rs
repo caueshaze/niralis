@@ -60,13 +60,20 @@ where
     }
     fn handle(&self, request: NiralisRequest) -> NiralisResponse {
         match request {
-            NiralisRequest::Status => NiralisResponse::Status {
-                status: DaemonStatus {
-                    version: env!("CARGO_PKG_VERSION").to_owned(),
-                    socket: self.config.daemon.socket.display().to_string(),
-                    default_session: self.config.session.default.clone(),
-                    greeter_user: self.config.greeter.user.clone(),
+            NiralisRequest::Status => match self
+                .session_directory
+                .configured_session_id(&self.config.session.default)
+            {
+                Ok(default_session) => NiralisResponse::Status {
+                    status: DaemonStatus {
+                        version: env!("CARGO_PKG_VERSION").to_owned(),
+                        socket: self.config.daemon.socket.display().to_string(),
+                        default_session,
+                        configured_default_session: self.config.session.default.clone(),
+                        greeter_user: self.config.greeter.user.clone(),
+                    },
                 },
+                Err(error) => discovery_error_response("default session", error),
             },
             NiralisRequest::GetUsers => match self.user_directory.list_users() {
                 Ok(users) => NiralisResponse::Users { users },

@@ -56,7 +56,11 @@ pub enum NiralisResponse {
 pub struct DaemonStatus {
     pub version: String,
     pub socket: String,
-    pub default_session: String,
+    /// Public, generation-bound session ID, absent when the configured default is missing or ambiguous.
+    pub default_session: Option<String>,
+    /// Symbolic name configured by the administrator.
+    #[serde(default)]
+    pub configured_default_session: String,
     pub greeter_user: String,
 }
 
@@ -156,7 +160,7 @@ mod tests {
     #[test]
     fn deserializes_status_response() {
         let decoded: NiralisResponse = serde_json::from_str(
-            r#"{"type":"status","status":{"version":"0.1.0","socket":"/tmp/n.sock","default_session":"niri","greeter_user":"niralis"}}"#,
+            r#"{"type":"status","status":{"version":"0.1.0","socket":"/tmp/n.sock","default_session":"niri","configured_default_session":"niri","greeter_user":"niralis"}}"#,
         )
         .expect("status response should deserialize");
 
@@ -166,7 +170,8 @@ mod tests {
                 status: DaemonStatus {
                     version: "0.1.0".to_owned(),
                     socket: "/tmp/n.sock".to_owned(),
-                    default_session: "niri".to_owned(),
+                    default_session: Some("niri".to_owned()),
+                    configured_default_session: "niri".to_owned(),
                     greeter_user: "niralis".to_owned(),
                 }
             }

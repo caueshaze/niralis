@@ -11,7 +11,9 @@ use crate::login_backend::LocalLoginBackend;
 fn handles_status() {
     let response = handler().handle(NiralisRequest::Status);
     match response {
-        NiralisResponse::Status { status } => assert_eq!(status.default_session, "niri"),
+        NiralisResponse::Status { status } => {
+            assert_eq!(status.default_session.as_deref(), Some("niri"))
+        }
         other => panic!("expected status response, got {other:?}"),
     }
 }
