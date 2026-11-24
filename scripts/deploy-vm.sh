@@ -48,6 +48,8 @@ for artifact in niralisd niralisctl niralis-session-worker niralis-session-child
     cp "target/release/$artifact" "$stage/target/release/$artifact"
 done
 cp systemd/niralisd.service "$stage/systemd/niralisd.service"
+mkdir -p "$stage/systemd/tmpfiles.d"
+cp systemd/tmpfiles.d/niralis.conf "$stage/systemd/tmpfiles.d/niralis.conf"
 cp config/pam/niralis "$stage/config/pam/niralis"
 cp selinux/niralis.pp "$stage/selinux/niralis.pp"
 cp selinux/manage_default_contexts.py "$stage/selinux/manage_default_contexts.py"

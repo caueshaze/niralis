@@ -5,7 +5,7 @@ pub(crate) const RECOVERY_FORMAT_VERSION: u32 = 4;
 pub(crate) const MAX_RECOVERY_RECORD_BYTES: u64 = 128 * 1024;
 pub(crate) const MAX_RECOVERY_RECORDS: usize = 64;
 pub(crate) const DEFAULT_RECOVERY_DIR: &str = "/var/lib/niralis/recovery";
-pub(crate) const DEFAULT_RECOVERY_LOCK: &str = "/run/niralis/recovery.lock";
+pub(crate) const DEFAULT_RECOVERY_LOCK: &str = "/run/niralis-admission/recovery.lock";
 
 /// Facts persisted for diagnosis and a future SameBoot revalidation.  This is
 /// deliberately not a runtime capability: deserializing it grants no VT I/O.

@@ -1,7 +1,7 @@
 
 #[test]
 fn auth_failure_with_exit_zero_is_protocol_error() {
-    let launcher = launcher_for(env!("CARGO_BIN_EXE_fixture-auth-failed-exit0"));
+    let (launcher, _barrier, release) = launcher_with_worker_barrier(env!("CARGO_BIN_EXE_fixture-auth-failed-exit0"));
     let error = launcher
         .start_pam_session(
             request(),
@@ -11,6 +11,7 @@ fn auth_failure_with_exit_zero_is_protocol_error() {
             None,
         )
         .expect_err("exit zero auth failure should fail");
+    release.join().unwrap();
     assert_eq!(error, SessionError::WorkerProtocolFailed);
 }
 

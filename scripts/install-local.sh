@@ -161,6 +161,20 @@ else
     root=(sudo)
 fi
 
+# Fail closed before replacing an existing installation: no admission-freeze
+# protocol is available for coordinating with an older running daemon.
+for path in /usr/sbin/niralisd /usr/bin/niralisd /usr/bin/niralisctl /usr/local/bin/niralisctl \
+    /usr/libexec/niralis-session-worker /usr/libexec/niralis-session-child /usr/libexec/niralis-session-probe \
+    /etc/systemd/system/niralisd.service /usr/lib/systemd/system/niralisd.service \
+    /etc/pam.d/niralis /usr/lib/tmpfiles.d/niralis.conf /etc/tmpfiles.d/niralis.conf \
+    /run/niralis /run/niralis-admission /var/lib/niralis/recovery; do
+    if "${root[@]}" test -e "$path" || "${root[@]}" test -L "$path"; then
+        die "existing installation or state at $path; upgrade is not supported without a coordinated admission freeze"
+    fi
+done
+load_state="$("${root[@]}" systemctl show niralisd.service -p LoadState --value)" || die 'cannot inspect existing service'
+[[ "$load_state" == not-found ]] || die "existing service state $load_state; refusing upgrade"
+
 install_artifact() {
     local source=$1
     local destination=$2
@@ -173,6 +187,7 @@ install_artifact target/release/niralis-session-worker /usr/libexec/niralis-sess
 install_artifact target/release/niralis-session-child /usr/libexec/niralis-session-child
 install_artifact target/release/niralis-session-probe /usr/libexec/niralis-session-probe
 "${root[@]}" install -Dm0644 systemd/niralisd.service /etc/systemd/system/niralisd.service
+"${root[@]}" install -Dm0644 systemd/tmpfiles.d/niralis.conf /usr/lib/tmpfiles.d/niralis.conf
 "${root[@]}" install -Dm0644 systemd/user/niri.service.d/90-niralis-session-environment.conf /etc/systemd/user/niri.service.d/90-niralis-session-environment.conf
 
 # The persistent ledger tree is provisioned by root before niralisd starts.
@@ -225,10 +240,9 @@ if "$restart"; then
         printf '%s\n' 'niralisd failed-state cleanup skipped; continuing with explicit service start.'
     fi
     if "${root[@]}" systemctl is-active --quiet niralisd.service; then
-        "${root[@]}" systemctl restart niralisd.service
-    else
-        "${root[@]}" systemctl start niralisd.service
+        die "service started concurrently; refusing to disturb active admissions"
     fi
+    "${root[@]}" systemctl start niralisd.service
     if ! "${root[@]}" systemctl is-active --quiet niralisd.service; then
         "${root[@]}" systemctl status niralisd.service --no-pager -l || true
         die "niralisd did not become active after restart"

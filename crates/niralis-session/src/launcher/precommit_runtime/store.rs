@@ -1,8 +1,8 @@
 use super::*;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 impl Drop for PreCommitRuntimeStore {
@@ -16,38 +16,15 @@ impl PreCommitRuntimeStore {
         directory: impl AsRef<Path>,
         lock_path: impl AsRef<Path>,
     ) -> io::Result<Self> {
-        let directory = directory.as_ref().to_path_buf();
-        create_secure_directory(&directory)?;
-        if let Some(parent) = lock_path.as_ref().parent() {
-            create_lock_parent(parent)?;
-        }
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .mode(0o600)
-            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-            .open(lock_path)?;
-        let metadata = lock.metadata()?;
-        if (metadata.uid() != 0 && !allow_non_root_test_storage())
-            || metadata.permissions().mode() & 0o077 != 0
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "precommit runtime lock permissions",
-            ));
-        }
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "precommit runtime lock is held",
-            ));
-        }
+        let (directory, directory_handle) = pin_directory(directory.as_ref())?;
+        let lock = open_secure_lock(lock_path.as_ref())?;
+        let (records, startup_quarantined) = load_records(&directory)?;
         Ok(Self {
             directory: directory.clone(),
+            _directory_handle: directory_handle,
             _lock: lock,
-            records: load_records(&directory)?,
-            startup_quarantined: false,
+            records,
+            startup_quarantined,
             startup_quarantined_seats: Default::default(),
         })
     }

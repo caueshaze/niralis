@@ -9,7 +9,7 @@ impl PersistentRecoveryLedger {
         self.startup_quarantined_seats.remove(seat);
     }
     pub(crate) fn historical_journal_path(&self) -> std::path::PathBuf {
-        self.directory.join("previous-boot-finalization.journal")
+        self.io_directory.join("previous-boot-finalization.journal")
     }
     pub(crate) fn read_historical_journal(&self) -> io::Result<Option<Vec<u8>>> {
         let path = self.historical_journal_path();
@@ -40,7 +40,7 @@ impl PersistentRecoveryLedger {
                 "historical journal too large",
             ));
         }
-        let tmp = self.directory.join(".previous-boot-finalization.tmp");
+        let tmp = self.io_directory.join(".previous-boot-finalization.tmp");
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -51,7 +51,7 @@ impl PersistentRecoveryLedger {
         file.sync_all()?;
         drop(file);
         fs::rename(tmp, self.historical_journal_path())?;
-        sync_directory(&self.directory)
+        sync_directory(&self.io_directory)
     }
     pub(crate) fn remove_record_exact(
         &mut self,
@@ -75,7 +75,7 @@ impl PersistentRecoveryLedger {
             ));
         }
         fs::remove_file(self.record_path(id)?)?;
-        sync_directory(&self.directory)?;
+        sync_directory(&self.io_directory)?;
         self.records.remove(id);
         Ok(())
     }

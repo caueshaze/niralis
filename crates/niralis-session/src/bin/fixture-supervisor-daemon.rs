@@ -59,6 +59,12 @@ fn main() {
             value.to_string_lossy().into_owned(),
         ));
     }
+    if std::env::var_os("NIRALIS_FIXTURE_PRECOMMIT_BARRIER").is_some() {
+        worker_environment.push((
+            "NIRALIS_FIXTURE_PRECOMMIT_BARRIER".to_owned(),
+            "1".to_owned(),
+        ));
+    }
     let launcher = WorkerSessionLauncher::new_persistent_supervisor_fixture_for_test(
         PersistentSupervisorFixtureOptions {
             worker_path: worker,

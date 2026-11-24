@@ -33,6 +33,19 @@ done
 [[ -n "$release_root" ]] || { usage >&2; die '--root is required'; }
 [[ -d "$release_root" ]] || die "release root does not exist: $release_root"
 command -v sudo >/dev/null 2>&1 || die 'sudo is required'
+# No reliable admission freeze exists for an already-installed daemon yet.
+# Refuse all upgrades before changing users, services, files, or state.
+for path in /usr/sbin/niralisd /usr/bin/niralisd /usr/bin/niralisctl /usr/local/bin/niralisctl \
+    /usr/libexec/niralis-session-worker /usr/libexec/niralis-session-child /usr/libexec/niralis-session-probe \
+    /etc/systemd/system/niralisd.service /usr/lib/systemd/system/niralisd.service \
+    /etc/pam.d/niralis /usr/lib/tmpfiles.d/niralis.conf /etc/tmpfiles.d/niralis.conf \
+    /run/niralis /run/niralis-admission /var/lib/niralis/recovery; do
+    if sudo test -e "$path" || sudo test -L "$path"; then
+        die "existing installation or state at $path; upgrade is not supported without a coordinated admission freeze"
+    fi
+done
+load_state="$(sudo systemctl show niralisd.service -p LoadState --value)" || die 'cannot inspect existing service'
+[[ "$load_state" == not-found ]] || die "existing service state $load_state; refusing upgrade"
 if ! id niralis >/dev/null 2>&1; then
     sudo useradd --system --user-group \
         --home-dir /var/lib/niralis \
@@ -46,6 +59,7 @@ for artifact in niralisd niralisctl niralis-session-worker niralis-session-child
     [[ -x "$artifact_dir/$artifact" ]] || die "missing executable: $artifact_dir/$artifact"
 done
 [[ -f "$release_root/systemd/niralisd.service" ]] || die 'missing systemd/niralisd.service'
+[[ -f "$release_root/systemd/tmpfiles.d/niralis.conf" ]] || die 'missing tmpfiles configuration'
 [[ -f "$release_root/config/pam/niralis" ]] || die 'missing config/pam/niralis'
 
 sudo install -Dm0755 "$artifact_dir/niralisd" /usr/sbin/niralisd
@@ -55,6 +69,7 @@ sudo install -Dm0755 "$artifact_dir/niralis-session-worker" /usr/libexec/niralis
 sudo install -Dm0755 "$artifact_dir/niralis-session-child" /usr/libexec/niralis-session-child
 sudo install -Dm0755 "$artifact_dir/niralis-session-probe" /usr/libexec/niralis-session-probe
 sudo install -Dm0644 "$release_root/systemd/niralisd.service" /etc/systemd/system/niralisd.service
+sudo install -Dm0644 "$release_root/systemd/tmpfiles.d/niralis.conf" /usr/lib/tmpfiles.d/niralis.conf
 sudo install -Dm0644 "$release_root/config/pam/niralis" /etc/pam.d/niralis
 sudo install -d -o root -g root -m 0700 /var/lib/niralis/recovery
 
@@ -85,23 +100,23 @@ fi
 sudo systemctl daemon-reload
 sudo systemctl enable niralisd.service
 if "$restart"; then
-    # The daemon tightens ownership/mode of RuntimeDirectory. Remove only its
-    # known ephemeral entries before systemd recreates the directory on start.
-    sudo systemctl stop niralisd.service || true
-    sudo rm -f \
-        /run/niralis/niralisd.sock \
-        /run/niralis/recovery-admin/recovery.sock
-    sudo rmdir /run/niralis/recovery-admin 2>/dev/null || true
-    sudo rmdir /run/niralis 2>/dev/null || true
-    sudo systemctl reset-failed || true
+    # This is a fresh-only installer. Never stop a concurrently started
+    # daemon or remove runtime state: its admissions may already be active.
+    if sudo systemctl is-active --quiet niralisd.service; then
+        die 'service started concurrently; refusing to disturb active admissions'
+    fi
     sudo systemctl start niralisd.service
+fi
+if ! "$restart"; then
+    printf '%s\n' 'Installation completed; service not started (--no-restart).'
+    exit 0
 fi
 sudo systemctl is-active --quiet niralisd.service
 
 # The service has now created RuntimeDirectory and its sockets. Label the
 # resulting runtime tree only after it exists.
 if [[ "$selinux_mode" == "Enforcing" || "$selinux_mode" == "Permissive" ]]; then
-    sudo restorecon -Rv /run/niralis
+    sudo matchpathcon -V /run/niralis /run/niralis-admission /run/niralis-admission/records /run/niralis/recovery-admin /run/niralis/recovery-admin/recovery.sock || die 'unexpected runtime SELinux context'
 fi
 
 socket=/run/niralis/niralisd.sock

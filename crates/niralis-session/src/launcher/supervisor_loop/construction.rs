@@ -50,7 +50,7 @@ impl WorkerSupervisor {
         recovery_provider: Arc<dyn SupervisorRecoveryProvider>,
         mut ledger: PersistentRecoveryLedger,
     ) -> Result<Self, SessionError> {
-        let precommit_store = open_precommit_store(&ledger);
+        let precommit_store = Some(open_precommit_store(&ledger)?);
         StartupRecoveryCoordinator::new(recovery_provider.as_ref()).reconcile(&mut ledger);
         let snapshot = stable_logind_seat_snapshot().map_err(|error| {
             warn!(
@@ -138,16 +138,23 @@ impl WorkerSupervisor {
 
 fn open_precommit_store(
     ledger: &PersistentRecoveryLedger,
-) -> Option<Arc<Mutex<PreCommitRuntimeStore>>> {
-    PreCommitRuntimeStore::open(
-        DEFAULT_PRECOMMIT_RUNTIME_DIR,
-        DEFAULT_PRECOMMIT_RUNTIME_LOCK,
+) -> Result<Arc<Mutex<PreCommitRuntimeStore>>, SessionError> {
+    open_precommit_store_at(
+        ledger,
+        std::path::Path::new(DEFAULT_PRECOMMIT_RUNTIME_DIR),
+        std::path::Path::new(DEFAULT_PRECOMMIT_RUNTIME_LOCK),
     )
-    .ok()
-    .map(|mut store| {
-        let _ = store.reconcile_startup(Some(ledger));
-        Arc::new(Mutex::new(store))
-    })
+}
+
+fn open_precommit_store_at(
+    ledger: &PersistentRecoveryLedger,
+    directory: &std::path::Path,
+    lock: &std::path::Path,
+) -> Result<Arc<Mutex<PreCommitRuntimeStore>>, SessionError> {
+    let mut store = PreCommitRuntimeStore::open(directory, lock)
+        .map_err(|_| SessionError::PersistentRecoveryUnavailable)?;
+    let _ = store.reconcile_startup(Some(ledger));
+    Ok(Arc::new(Mutex::new(store)))
 }
 
 #[cfg(any(
@@ -173,5 +180,32 @@ mod construction_tests {
     #[test]
     fn fixture_constructor_accepts_an_explicit_admin_host() {
         let _ = WorkerSupervisor::new_with_persistent_ledger_and_admin_host;
+    }
+}
+
+#[cfg(test)]
+mod precommit_open_tests {
+    use super::*;
+    #[test]
+    fn locked_or_invalid_precommit_store_returns_persistent_recovery_unavailable() {
+        let root = tempfile::tempdir().unwrap();
+        let ledger = PersistentRecoveryLedger::open(
+            root.path().join("ledger"),
+            root.path().join("ledger.lock"),
+        )
+        .unwrap();
+        let dir = root.path().join("admission");
+        let lock = root.path().join("admission.lock");
+        let _first = open_precommit_store_at(&ledger, &dir, &lock).unwrap();
+        assert!(matches!(
+            open_precommit_store_at(&ledger, &dir, &lock),
+            Err(SessionError::PersistentRecoveryUnavailable)
+        ));
+        let link = root.path().join("symlink");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert!(matches!(
+            open_precommit_store_at(&ledger, &link, &root.path().join("other.lock")),
+            Err(SessionError::PersistentRecoveryUnavailable)
+        ));
     }
 }

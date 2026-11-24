@@ -21,36 +21,6 @@ pub(crate) fn validate_lifecycle_id(value: &str) -> io::Result<()> {
     }
 }
 
-pub(crate) fn create_secure_directory(path: &Path) -> io::Result<()> {
-    fs::create_dir_all(path)?;
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_dir()
-        || metadata.uid() != 0 && !allow_non_root_test_storage()
-        || metadata.permissions().mode() & 0o077 != 0 && !allow_non_root_test_storage()
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "recovery directory is not secure",
-        ));
-    }
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-}
-
-pub(crate) fn create_lock_parent(path: &Path) -> io::Result<()> {
-    if !path.exists() {
-        fs::create_dir_all(path)?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    }
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_dir() || metadata.uid() != 0 && !allow_non_root_test_storage() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "recovery lock parent is not secure",
-        ));
-    }
-    Ok(())
-}
-
 pub(crate) fn load_records(
     directory: &Path,
     current_boot: Option<&BootIdentity>,

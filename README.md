@@ -113,8 +113,7 @@ For the root-only VT quarantine inspection and explicit recovery procedure,
 see [Recovery administration](docs/recovery-administration.md). It is not a
 normal login-control interface and is unavailable through the greeter socket.
 
-For the normal edit/build/install/restart loop, when no Niralis graphical
-session is active:
+For a fresh development installation with no existing Niralis service or state:
 
 ```sh
 ./scripts/install-local.sh --restart
@@ -131,11 +130,12 @@ non-default test socket. The installer runs the full workspace tests by
 default; use `--skip-tests` only when they have already been run for the same
 build.
 
-The installer refuses `--restart` if a systemd drop-in overrides the canonical
-`ExecStart`. Remove obsolete local smoke overrides that point to an old daemon
-path, then run `sudo systemctl daemon-reload` and the installer again. The
-real-graphical gate and logging drop-ins may remain; only an `ExecStart=` reset
-or replacement is incompatible with this layout.
+Both installers refuse an existing Niralis installation or runtime/recovery
+state before changing installed files. A safe upgrade requires a coordinated
+admission freeze that is not yet implemented; no migration or downgrade is
+performed. Do not remove runtime state to bypass this guard. The service uses
+`systemd-tmpfiles` to create `/run/niralis-admission/records` and the two
+root-only lock files are kept outside the service-owned `/run/niralis` tree.
 
 ## PAM Setup
 

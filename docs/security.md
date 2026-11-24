@@ -261,8 +261,8 @@ reaps a live child on startup failure.
 
 The worker control endpoint is selected by the daemon before the worker starts;
 it is never returned by `Started`. The endpoint is created under the trusted
-`/run/niralis/worker-control` hierarchy when available, with a private
-temporary fallback for unprivileged tests. Each lifecycle also has an opaque
+`/run/niralis/worker-control` hierarchy; production fails closed if it cannot
+be prepared. A private temporary fallback exists only in test builds. Each lifecycle also has an opaque
 worker ID.
 
 The bounded control protocol binds a termination request to the worker ID,
@@ -398,3 +398,13 @@ Mock credentials remain:
 - PAM environment import back into the daemon
 - persistent worker lifetime
 - interactive password prompt in `niralisctl`
+
+### Admission storage lifecycle
+
+Admission records and their lock, together with the persistent recovery lock,
+are stored in `/run/niralis-admission` across daemon restarts during the same
+boot. The service-owned `/run/niralis` contains only ephemeral endpoints.
+The v4 durable ledger remains under `/var/lib/niralis/recovery`. Invalid or
+unrecognized admission records are preserved and globally quarantine new
+admissions. Existing installations are not upgraded automatically until a
+coordinated admission freeze can be proven.

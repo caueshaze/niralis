@@ -50,6 +50,7 @@ manage_files_pattern(niralis_t, niralis_etc_t, niralis_etc_t)
 manage_dirs_pattern(niralis_t, niralis_var_run_t, niralis_var_run_t)
 manage_files_pattern(niralis_t, niralis_var_run_t, niralis_var_run_t)
 manage_sock_files_pattern(niralis_t, niralis_var_run_t, niralis_var_run_t)
+filetrans_pattern(niralis_t, niralis_var_run_t, niralis_recovery_admin_var_run_t, dir, "recovery-admin")
 manage_dirs_pattern(niralis_t, niralis_recovery_admin_var_run_t, niralis_recovery_admin_var_run_t)
 manage_sock_files_pattern(niralis_t, niralis_recovery_admin_var_run_t, niralis_recovery_admin_var_run_t)
 # The administrative client is still authenticated by SO_PEERCRED uid 0 in

@@ -7,30 +7,54 @@ use std::path::{Path, PathBuf};
 
 pub(crate) fn load_records(
     directory: &Path,
-) -> io::Result<BTreeMap<String, PreCommitRuntimeRecord>> {
+) -> io::Result<(BTreeMap<String, PreCommitRuntimeRecord>, bool)> {
+    use std::io::Read;
     let mut records = BTreeMap::new();
+    let mut quarantined = false;
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            continue;
-        }
         let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+        let metadata = fs::symlink_metadata(&path)?;
+        if !metadata.file_type().is_file()
+            || metadata.nlink() != 1
+            || metadata.len() > MAX_PRECOMMIT_RECORD_BYTES
+            || path.extension().and_then(|ext| ext.to_str()) != Some("json")
+            || ((metadata.uid() != 0 || metadata.gid() != 0) && !allow_non_root_test_storage())
+            || metadata.permissions().mode() & 0o077 != 0
+        {
+            quarantined = true;
             continue;
         }
-        let bytes = fs::read(&path)?;
-        if bytes.len() as u64 > MAX_PRECOMMIT_RECORD_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "precommit runtime record too large",
-            ));
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&path)?;
+        let opened = file.metadata()?;
+        if opened.dev() != metadata.dev() || opened.ino() != metadata.ino() {
+            return Err(io::Error::other("precommit record changed during open"));
         }
-        let record: PreCommitRuntimeRecord =
-            serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-        validate_record(&record)?;
+        let mut bytes = Vec::new();
+        file.by_ref()
+            .take(MAX_PRECOMMIT_RECORD_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        let record: PreCommitRuntimeRecord = match serde_json::from_slice(&bytes) {
+            Ok(record) if bytes.len() as u64 <= MAX_PRECOMMIT_RECORD_BYTES => record,
+            _ => {
+                quarantined = true;
+                continue;
+            }
+        };
+        if validate_record(&record).is_err()
+            || path.file_name().and_then(|name| name.to_str())
+                != Some(format!("{}.json", record.lifecycle_id).as_str())
+            || records.contains_key(&record.lifecycle_id)
+        {
+            quarantined = true;
+            continue;
+        }
         records.insert(record.lifecycle_id.clone(), record);
     }
-    Ok(records)
+    Ok((records, quarantined))
 }
 
 pub(crate) fn validate_record(record: &PreCommitRuntimeRecord) -> io::Result<()> {
@@ -42,6 +66,20 @@ pub(crate) fn validate_record(record: &PreCommitRuntimeRecord) -> io::Result<()>
         || record.seat.is_empty()
         || record.seat_generation == 0
         || record.boot_id.is_empty()
+        || record.worker_pid == Some(0)
+        || record.worker_starttime == Some(0)
+        || record
+            .worker_executable
+            .is_some_and(|(_, inode)| inode == 0)
+        || (record.stage != "reserved"
+            && (record.worker_pid.is_none()
+                || record.worker_starttime.is_none()
+                || record.worker_executable.is_none()))
+        || (record.stage == "reserved"
+            && (record.worker_pid.is_some()
+                || record.worker_starttime.is_some()
+                || record.worker_executable.is_some()))
+        || (record.handoff_committed != (record.stage == "handoff_started"))
         || !matches!(
             record.stage.as_str(),
             "reserved"
@@ -75,22 +113,94 @@ pub(crate) fn validate_lifecycle_id(value: &str) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn create_secure_directory(path: &Path) -> io::Result<()> {
-    fs::create_dir_all(path)?;
-    let metadata = fs::metadata(path)?;
-    if (metadata.uid() != 0 && !allow_non_root_test_storage())
-        || metadata.permissions().mode() & 0o022 != 0
+pub(crate) fn open_secure_directory(path: &Path) -> io::Result<File> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+    let raw = unsafe {
+        libc::open(
+            c"/".as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let root = File::from(unsafe { OwnedFd::from_raw_fd(raw) });
+    let root_meta = root.metadata()?;
+    if !allow_non_root_test_storage()
+        && (root_meta.uid() != 0 || root_meta.gid() != 0 || root_meta.mode() & 0o022 != 0)
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "precommit runtime directory permissions",
+            "insecure root directory",
         ));
     }
-    Ok(())
-}
-
-pub(crate) fn create_lock_parent(path: &Path) -> io::Result<()> {
-    fs::create_dir_all(path)
+    let mut dir: OwnedFd = root.into();
+    let components = path
+        .components()
+        .filter(|c| !matches!(c, Component::RootDir))
+        .collect::<Vec<_>>();
+    if !path.is_absolute() || components.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "directory must be absolute",
+        ));
+    }
+    for (index, component) in components.iter().enumerate() {
+        let Component::Normal(name) = component else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unsafe path component",
+            ));
+        };
+        let name = CString::new(name.as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in path"))?;
+        let mut raw = unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if raw < 0 && io::Error::last_os_error().kind() == io::ErrorKind::NotFound {
+            if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o700) } < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(error);
+                }
+            }
+            raw = unsafe {
+                libc::openat(
+                    dir.as_raw_fd(),
+                    name.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+        }
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let next = unsafe { OwnedFd::from_raw_fd(raw) };
+        let stat = File::from(next);
+        let metadata = stat.metadata()?;
+        let final_component = index + 1 == components.len();
+        if !allow_non_root_test_storage()
+            && (metadata.uid() != 0
+                || metadata.gid() != 0
+                || metadata.mode() & 0o022 != 0
+                || (final_component && metadata.mode() & 0o077 != 0))
+            || (allow_non_root_test_storage() && final_component && metadata.mode() & 0o022 != 0)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "insecure directory component",
+            ));
+        }
+        dir = stat.into();
+    }
+    Ok(File::from(dir))
 }
 
 pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {

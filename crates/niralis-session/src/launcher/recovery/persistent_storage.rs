@@ -3,10 +3,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 #[derive(Debug)]
 pub(crate) struct PersistentRecoveryLedger {
+    #[cfg(any(
+        test,
+        feature = "integration-test-control",
+        feature = "supervisor-test-fixtures"
+    ))]
     pub(crate) directory: std::path::PathBuf,
+    pub(crate) io_directory: std::path::PathBuf,
+    _directory_handle: File,
     _lock: File,
     pub(crate) records: BTreeMap<String, PersistentRecoveryRecord>,
     pub(crate) read_results: Vec<DurableRecoveryRecordReadResult>,
@@ -25,39 +32,16 @@ impl PersistentRecoveryLedger {
         lock_path: impl AsRef<Path>,
     ) -> io::Result<Self> {
         let directory = directory.as_ref().to_path_buf();
-        create_secure_directory(&directory)?;
-        if let Some(parent) = lock_path.as_ref().parent() {
-            create_lock_parent(parent)?;
-        }
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .mode(0o600)
-            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-            .open(lock_path)?;
-        let lock_metadata = lock.metadata()?;
-        if lock_metadata.uid() != 0 && !allow_non_root_test_storage()
-            || lock_metadata.permissions().mode() & 0o077 != 0
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "recovery lock permissions",
-            ));
-        }
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "recovery lock is held",
-            ));
-        }
+        let (io_directory, directory_handle) =
+            crate::launcher::precommit_runtime::pin_directory(&directory)?;
+        let lock = crate::launcher::precommit_runtime::open_secure_lock(lock_path.as_ref())?;
         info!(path = %directory.display(), "opening persistent recovery ledger");
         info!("persistent recovery lock acquired");
         let current_boot = current_boot_id()
             .ok()
             .and_then(|value| BootIdentity::parse(value).ok());
         let (records, read_results, startup_quarantined) =
-            load_records(&directory, current_boot.as_ref())?;
+            load_records(&io_directory, current_boot.as_ref())?;
         let record_set = current_boot
             .as_ref()
             .map(|boot| classify_recovery_record_set(&read_results, boot))
@@ -66,7 +50,14 @@ impl PersistentRecoveryLedger {
                 ..RecoveryRecordSetClassification::default()
             });
         let mut ledger = Self {
+            #[cfg(any(
+                test,
+                feature = "integration-test-control",
+                feature = "supervisor-test-fixtures"
+            ))]
             directory,
+            io_directory,
+            _directory_handle: directory_handle,
             _lock: lock,
             records,
             read_results,
@@ -197,7 +188,7 @@ impl PersistentRecoveryLedger {
             ));
         }
         fs::remove_file(self.record_path(id)?)?;
-        sync_directory(&self.directory)?;
+        sync_directory(&self.io_directory)?;
         self.records.remove(id);
         info!(lifecycle_id = id, "persistent recovery record removed");
         Ok(())
@@ -205,7 +196,9 @@ impl PersistentRecoveryLedger {
     pub(crate) fn commit(&mut self, record: PersistentRecoveryRecord) -> io::Result<()> {
         validate_record(&record)?;
         let path = self.record_path(&record.lifecycle_id)?;
-        let tmp = self.directory.join(format!(".{}.tmp", record.lifecycle_id));
+        let tmp = self
+            .io_directory
+            .join(format!(".{}.tmp", record.lifecycle_id));
         let bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
         if bytes.len() as u64 > MAX_RECOVERY_RECORD_BYTES {
             return Err(io::Error::new(
@@ -223,7 +216,7 @@ impl PersistentRecoveryLedger {
         file.sync_all()?;
         drop(file);
         fs::rename(&tmp, &path)?;
-        sync_directory(&self.directory)?;
+        sync_directory(&self.io_directory)?;
         info!(
             lifecycle_id = %record.lifecycle_id,
             sequence = record.sequence,
@@ -235,7 +228,7 @@ impl PersistentRecoveryLedger {
     }
     pub(crate) fn record_path(&self, id: &str) -> io::Result<std::path::PathBuf> {
         validate_lifecycle_id(id)?;
-        Ok(self.directory.join(format!("{id}.json")))
+        Ok(self.io_directory.join(format!("{id}.json")))
     }
 }
 

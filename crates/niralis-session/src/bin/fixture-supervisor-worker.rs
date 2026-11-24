@@ -1,14 +1,15 @@
-use std::io::{BufWriter, Read, Write};
-use std::os::fd::FromRawFd;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::process::{Child, Command, Stdio};
-
+#[path = "fixture-supervisor-worker/precommit_barrier.rs"]
+mod fixture_precommit_barrier;
 use niralis_session::{
     read_control_request, read_envelope, write_control_request, write_envelope, LogindSessionId,
     PayloadScopeIdentity, StartedSession, TerminalVtCleanupResult, VtCleanupSnapshot,
     WorkerControlRequest, WorkerEnvelope, WorkerPamSessionRequest, WorkerRequest, WorkerResponse,
     WORKER_CONTROL_PROTOCOL_VERSION,
 };
+use std::io::{BufWriter, Read, Write};
+use std::os::fd::FromRawFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::process::{Child, Command, Stdio};
 
 fn main() {
     if run().is_err() {
@@ -34,6 +35,7 @@ fn run() -> Result<(), ()> {
     else {
         return Err(());
     };
+    fixture_precommit_barrier::wait()?;
     let listener = UnixListener::bind(&*control_path).map_err(|_| fail("control-bind"))?;
     let mut leader = spawn_payload().map_err(|_| fail("leader-spawn"))?;
     let mut remaining_member = spawn_payload().map_err(|_| fail("member-spawn"))?;

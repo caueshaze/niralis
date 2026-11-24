@@ -39,6 +39,38 @@ fn launcher_for(bin: &str) -> WorkerSessionLauncher {
     launcher
 }
 
+fn launcher_with_worker_barrier(bin: &str) -> (WorkerSessionLauncher, tempfile::TempDir, std::thread::JoinHandle<()>) {
+    let barrier = tempfile::tempdir().unwrap();
+    let release = barrier.path().join("release");
+    let mut launcher = WorkerSessionLauncher::new(
+        PathBuf::from(bin), PathBuf::from("/usr/libexec/niralis-session-child"),
+        PathBuf::from("/usr/libexec/niralis-session-probe"), Duration::from_secs(2),
+        vec![("NIRALIS_TEST_WORKER_RELEASE".into(), release.to_string_lossy().into_owned())],
+    ).unwrap();
+    launcher.use_supervisor_test_fixture_for_test();
+    let records = launcher.fixture_admission_directory_for_test().unwrap();
+    let join = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(entries) = std::fs::read_dir(&records) {
+                for entry in entries.flatten() {
+                    if let Ok(bytes) = std::fs::read(entry.path()) {
+                        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                            if value["worker_pid"].as_u64().is_some() && value["worker_starttime"].as_u64().is_some() && value["worker_executable"].is_array() {
+                                std::fs::write(&release, b"release").unwrap();
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(std::time::Instant::now() < deadline, "precommit identity was not persisted");
+            std::thread::yield_now();
+        }
+    });
+    (launcher, barrier, join)
+}
+
 fn controlled_launcher(bin: &str) -> WorkerSessionLauncher {
     let mut launcher = WorkerSessionLauncher::new(
         PathBuf::from(bin),

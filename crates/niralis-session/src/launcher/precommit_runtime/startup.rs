@@ -32,7 +32,12 @@ impl PreCommitRuntimeStore {
                 summary.quarantined += 1;
                 continue;
             }
-            if record.handoff_committed && exact_a3_record_exists(ledger, &record) {
+            if record.handoff_committed {
+                if !exact_a3_record_exists(ledger, &record) {
+                    self.startup_quarantined_seats.insert(record.seat.clone());
+                    summary.quarantined += 1;
+                    continue;
+                }
                 if self.remove_record_by_id(&record.lifecycle_id).is_ok() {
                     summary.cleared += 1;
                 } else {
@@ -44,7 +49,7 @@ impl PreCommitRuntimeStore {
             match inspect_worker_identity(&record) {
                 WorkerIdentityStatus::Absent => clear_or_quarantine(self, &record, &mut summary),
                 WorkerIdentityStatus::Exact => {
-                    if kill_exact_pid(record.worker_pid.unwrap()).is_ok()
+                    if kill_exact_pid(&record).is_ok()
                         && self.remove_record_by_id(&record.lifecycle_id).is_ok()
                     {
                         summary.cleared += 1;

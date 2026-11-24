@@ -70,3 +70,136 @@ fn startup_reconciles_exact_orphan_worker() {
     assert_eq!(summary.cleared, 1);
     assert!(store.records.is_empty());
 }
+
+#[test]
+fn corrupt_record_quarantines_and_preserves_bytes_while_reconciling_valid_worker() {
+    let root = tempdir().unwrap();
+    let directory = root.path().join("records");
+    let lock = root.path().join("lock");
+    let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+    let mut store = PreCommitRuntimeStore::open(&directory, &lock).unwrap();
+    let binding = store.create_reserved("valid", 1, "seat0", 1).unwrap();
+    store
+        .update_stage(binding, "worker_attached", Some("valid"), Some(child.id()))
+        .unwrap();
+    drop(store);
+    let corrupt = directory.join("bad.json");
+    std::fs::write(&corrupt, b"{broken").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&corrupt, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut store = PreCommitRuntimeStore::open(&directory, &lock).unwrap();
+    let summary = store.reconcile_startup(None);
+    let _ = child.wait();
+    assert_eq!(summary.cleared, 1);
+    assert!(store.startup_quarantined());
+    assert_eq!(std::fs::read(&corrupt).unwrap(), b"{broken");
+    assert!(!directory.join("valid.json").exists());
+}
+
+#[test]
+fn committed_handoff_without_ledger_is_quarantined_and_preserved() {
+    let root = tempdir().unwrap();
+    let mut store =
+        PreCommitRuntimeStore::open(root.path().join("records"), root.path().join("lock")).unwrap();
+    let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+    let binding = store.create_reserved("handoff", 1, "seat0", 1).unwrap();
+    let binding = store
+        .update_stage(
+            binding,
+            "worker_attached",
+            Some("handoff"),
+            Some(child.id()),
+        )
+        .unwrap();
+    store.mark_handoff_committed(binding).unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let summary = store.reconcile_startup(None);
+    assert_eq!(summary.quarantined, 1);
+    assert!(store.startup_quarantined());
+    assert!(store.seat_startup_quarantined("seat0"));
+    assert!(root.path().join("records/handoff.json").exists());
+}
+
+#[test]
+fn advanced_stage_without_worker_identity_is_invalid() {
+    let root = tempdir().unwrap();
+    let mut store =
+        PreCommitRuntimeStore::open(root.path().join("records"), root.path().join("lock")).unwrap();
+    let binding = store.create_reserved("invalid", 1, "seat0", 1).unwrap();
+    let mut record = binding.record.clone();
+    record.stage = "preparing_launch".into();
+    assert!(validate_record(&record).is_err());
+    assert_eq!(
+        inspect_worker_identity(&record),
+        WorkerIdentityStatus::Indeterminate
+    );
+}
+
+#[test]
+fn precommit_lock_contention_fails_closed() {
+    let root = tempdir().unwrap();
+    let directory = root.path().join("records");
+    let lock = root.path().join("lock");
+    let _store = PreCommitRuntimeStore::open(&directory, &lock).unwrap();
+    assert!(PreCommitRuntimeStore::open(&directory, &lock).is_err());
+}
+
+#[test]
+fn symlink_in_ancestor_and_lock_is_rejected() {
+    use std::os::unix::fs::symlink;
+    let root = tempdir().unwrap();
+    let real = root.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = root.path().join("link");
+    symlink(&real, &link).unwrap();
+    assert!(PreCommitRuntimeStore::open(link.join("records"), root.path().join("lock")).is_err());
+    let lock = root.path().join("symlink-lock");
+    symlink(root.path().join("other"), &lock).unwrap();
+    assert!(PreCommitRuntimeStore::open(root.path().join("records"), lock).is_err());
+}
+
+#[test]
+fn unrecognized_and_temporary_entries_quarantine_without_removal() {
+    let root = tempdir().unwrap();
+    let dir = root.path().join("records");
+    let lock = root.path().join("lock");
+    drop(PreCommitRuntimeStore::open(&dir, &lock).unwrap());
+    std::fs::write(dir.join(".unfinished.tmp"), b"unfinished").unwrap();
+    let store = PreCommitRuntimeStore::open(&dir, &lock).unwrap();
+    assert!(store.startup_quarantined());
+    assert_eq!(
+        std::fs::read(dir.join(".unfinished.tmp")).unwrap(),
+        b"unfinished"
+    );
+}
+
+#[test]
+fn admission_lock_inode_survives_store_replacement() {
+    use std::os::unix::fs::MetadataExt;
+    let root = tempdir().unwrap();
+    let dir = root.path().join("records");
+    let lock = root.path().join("admission.lock");
+    let first = PreCommitRuntimeStore::open(&dir, &lock).unwrap();
+    let inode = std::fs::metadata(&lock).unwrap().ino();
+    drop(first);
+    let _second = PreCommitRuntimeStore::open(&dir, &lock).unwrap();
+    assert_eq!(std::fs::metadata(lock).unwrap().ino(), inode);
+}
+
+#[test]
+fn record_operations_remain_bound_to_opened_directory_after_path_replacement() {
+    use std::os::unix::fs::symlink;
+    let root = tempdir().unwrap();
+    let dir = root.path().join("records");
+    let moved = root.path().join("original");
+    let replacement = root.path().join("replacement");
+    let mut store = PreCommitRuntimeStore::open(&dir, root.path().join("lock")).unwrap();
+    std::fs::create_dir(&replacement).unwrap();
+    std::fs::rename(&dir, &moved).unwrap();
+    symlink(&replacement, &dir).unwrap();
+    let binding = store.create_reserved("pinned", 1, "seat0", 1).unwrap();
+    assert!(moved.join("pinned.json").exists());
+    assert!(!replacement.join("pinned.json").exists());
+    store.remove(&binding).unwrap();
+}

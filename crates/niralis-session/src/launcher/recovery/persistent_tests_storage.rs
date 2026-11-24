@@ -186,3 +186,32 @@ fn future_format_is_rejected_and_preserved_without_replay() {
     )));
     assert_eq!(fs::read(path).unwrap(), bytes);
 }
+
+#[test]
+fn recovery_lock_inode_survives_ledger_replacement() {
+    use std::os::unix::fs::MetadataExt;
+    let root = tempdir().unwrap();
+    let records = root.path().join("records");
+    let lock = root.path().join("recovery.lock");
+    let ledger = PersistentRecoveryLedger::open(&records, &lock).unwrap();
+    let inode = fs::metadata(&lock).unwrap().ino();
+    drop(ledger);
+    let _next = PersistentRecoveryLedger::open(&records, &lock).unwrap();
+    assert_eq!(fs::metadata(&lock).unwrap().ino(), inode);
+}
+
+#[test]
+fn ledger_operations_remain_bound_to_opened_directory_after_path_replacement() {
+    use std::os::unix::fs::symlink;
+    let root = tempdir().unwrap();
+    let records = root.path().join("records");
+    let moved = root.path().join("original");
+    let replacement = root.path().join("replacement");
+    let mut ledger = PersistentRecoveryLedger::open(&records, root.path().join("lock")).unwrap();
+    fs::create_dir(&replacement).unwrap();
+    fs::rename(&records, &moved).unwrap();
+    symlink(&replacement, &records).unwrap();
+    ledger.create(record("pinned")).unwrap();
+    assert!(moved.join("pinned.json").exists());
+    assert!(!replacement.join("pinned.json").exists());
+}

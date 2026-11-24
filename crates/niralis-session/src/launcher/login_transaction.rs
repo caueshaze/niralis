@@ -145,27 +145,29 @@ impl LoginTransaction {
                 return Err(Box::new((error, self)));
             }
         }
-        let conversation = self
-            .greeter
-            .connection_id
-            .as_ref()
-            .and_then(|connection_id| {
-                let request_id = self.greeter.request_id?;
-                PamConversationAuthority::issue(
-                    self.lifecycle_id.clone(),
-                    self.attempt_id,
-                    self.lifecycle_id.clone(),
-                    self.seat.clone(),
-                    self.seat_generation,
-                    connection_id.clone(),
-                    self.greeter.connection_epoch.unwrap_or(0),
-                    request_id,
-                    channel.worker_id.clone(),
-                    PamConversationId::new_for_wire(format!("pam-{}", self.lifecycle_id)),
-                    self.deadline,
-                )
-                .ok()
-            });
+        let conversation = if let Some(connection_id) = self.greeter.connection_id.as_ref() {
+            let Some(request_id) = self.greeter.request_id else {
+                return Err(Box::new((SessionError::WorkerProtocolFailed, self)));
+            };
+            match PamConversationAuthority::issue(
+                self.lifecycle_id.clone(),
+                self.attempt_id,
+                self.lifecycle_id.clone(),
+                self.seat.clone(),
+                self.seat_generation,
+                connection_id.clone(),
+                self.greeter.connection_epoch.unwrap_or(0),
+                request_id,
+                channel.worker_id.clone(),
+                PamConversationId::new_for_wire(format!("pam-{}", self.lifecycle_id)),
+                self.deadline,
+            ) {
+                Ok(authority) => Some(authority),
+                Err(_) => return Err(Box::new((SessionError::WorkerProtocolFailed, self))),
+            }
+        } else {
+            None
+        };
         Ok(TransactionOwnedLoginBackend {
             transaction: self,
             _backend: backend,
@@ -785,6 +787,19 @@ mod tests {
             .commit(&mut controller, RecoveryAdmissionState::Clear)
             .unwrap();
         assert!(!format!("{receipt:?}").is_empty());
+    }
+
+    #[test]
+    fn greeter_without_request_authority_is_rejected() {
+        let mut controller = controller();
+        let mut tx = transaction(&mut controller);
+        tx.greeter.connection_id = Some("connection".into());
+        tx.greeter.connection_epoch = Some(1);
+        tx.greeter.request_id = None;
+        assert!(matches!(
+            tx.attach_backend(UnboundLocalLoginBackend::private(), ValidatedWorkerChannel::private("tx-1".into(), 1)),
+            Err(error) if matches!(error.0, SessionError::WorkerProtocolFailed)
+        ));
     }
 
     #[test]

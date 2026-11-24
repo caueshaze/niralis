@@ -67,7 +67,7 @@ fn ready_then_hang_times_out() {
 
 #[test]
 fn authentication_failed_is_reported() {
-    let launcher = launcher_for(env!("CARGO_BIN_EXE_fixture-auth-failed"));
+    let (launcher, _barrier, release) = launcher_with_worker_barrier(env!("CARGO_BIN_EXE_fixture-auth-failed"));
     let error = launcher
         .start_pam_session(
             request(),
@@ -77,12 +77,13 @@ fn authentication_failed_is_reported() {
             None,
         )
         .expect_err("auth failure should fail");
+    release.join().unwrap();
     assert_eq!(error, SessionError::AuthenticationFailed);
 }
 
 #[test]
 fn session_failed_is_reported() {
-    let launcher = launcher_for(env!("CARGO_BIN_EXE_fixture-session-failed"));
+    let (launcher, _barrier, release) = launcher_with_worker_barrier(env!("CARGO_BIN_EXE_fixture-session-failed"));
     let error = launcher
         .start_pam_session(
             request(),
@@ -92,6 +93,7 @@ fn session_failed_is_reported() {
             None,
         )
         .expect_err("session failure should fail");
+    release.join().unwrap();
     assert_eq!(error, SessionError::AuthenticatedSessionFailed);
 }
 

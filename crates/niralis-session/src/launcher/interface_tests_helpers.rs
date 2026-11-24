@@ -62,17 +62,32 @@ fn expected_started_session(request: &SessionRequest) -> StartedSession {
 }
 
 fn create_control_endpoint() -> Result<(TempDir, PathBuf, String), SessionError> {
-    let root = Path::new("/run/niralis/worker-control");
+    create_control_endpoint_at(
+        Path::new("/run/niralis/worker-control"),
+        cfg!(any(
+            test,
+            feature = "integration-test-control",
+            feature = "supervisor-test-fixtures"
+        )),
+    )
+}
+
+fn create_control_endpoint_at(
+    root: &Path,
+    fixture_fallback: bool,
+) -> Result<(TempDir, PathBuf, String), SessionError> {
     let directory = if prepare_control_root(root).is_ok() {
         Builder::new()
             .prefix("worker-")
             .tempdir_in(root)
             .map_err(|_| SessionError::WorkerIoFailed)?
-    } else {
+    } else if fixture_fallback {
         Builder::new()
             .prefix("niralis-worker-control-")
             .tempdir()
             .map_err(|_| SessionError::WorkerIoFailed)?
+    } else {
+        return Err(SessionError::WorkerIoFailed);
     };
     let worker_id = directory
         .path()
@@ -85,13 +100,69 @@ fn create_control_endpoint() -> Result<(TempDir, PathBuf, String), SessionError>
 }
 
 fn prepare_control_root(root: &Path) -> Result<(), SessionError> {
-    fs::create_dir_all(root).map_err(|_| SessionError::WorkerIoFailed)?;
-    let metadata = fs::symlink_metadata(root).map_err(|_| SessionError::WorkerIoFailed)?;
-    if !metadata.is_dir() || metadata.uid() != 0 || metadata.gid() != 0 {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    if root != Path::new("/run/niralis/worker-control") {
         return Err(SessionError::WorkerIoFailed);
     }
-    fs::set_permissions(root, fs::Permissions::from_mode(0o700))
-        .map_err(|_| SessionError::WorkerIoFailed)
+    let run_fd = unsafe {
+        libc::open(
+            c"/run".as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if run_fd < 0 {
+        return Err(SessionError::WorkerIoFailed);
+    }
+    let run = fs::File::from(unsafe { OwnedFd::from_raw_fd(run_fd) });
+    let run_meta = run.metadata().map_err(|_| SessionError::WorkerIoFailed)?;
+    if run_meta.uid() != 0 || run_meta.gid() != 0 || run_meta.mode() & 0o022 != 0 {
+        return Err(SessionError::WorkerIoFailed);
+    }
+    let parent_fd = unsafe {
+        libc::openat(
+            run.as_raw_fd(),
+            c"niralis".as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if parent_fd < 0 {
+        return Err(SessionError::WorkerIoFailed);
+    }
+    let parent = fs::File::from(unsafe { OwnedFd::from_raw_fd(parent_fd) });
+    let parent_meta = parent
+        .metadata()
+        .map_err(|_| SessionError::WorkerIoFailed)?;
+    if parent_meta.uid() != 0 || parent_meta.mode() & 0o022 != 0 {
+        return Err(SessionError::WorkerIoFailed);
+    }
+    let mut fd = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            c"worker-control".as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound {
+        if unsafe { libc::mkdirat(parent.as_raw_fd(), c"worker-control".as_ptr(), 0o700) } < 0 {
+            return Err(SessionError::WorkerIoFailed);
+        }
+        fd = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                c"worker-control".as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+    }
+    if fd < 0 {
+        return Err(SessionError::WorkerIoFailed);
+    }
+    let child = fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+    let metadata = child.metadata().map_err(|_| SessionError::WorkerIoFailed)?;
+    if metadata.uid() != 0 || metadata.gid() != 0 || metadata.mode() & 0o077 != 0 {
+        return Err(SessionError::WorkerIoFailed);
+    }
+    Ok(())
 }
 
 fn install_control_request(request: &mut WorkerRequest, path: PathBuf, worker_id: String) {
@@ -136,6 +207,15 @@ fn map_response(
 #[cfg(test)]
 mod ownership_tests {
     use super::*;
+
+    #[test]
+    fn rejected_control_root_fails_closed_without_fixture_fallback() {
+        assert!(matches!(
+            create_control_endpoint_at(Path::new("/invalid-root"), false),
+            Err(SessionError::WorkerIoFailed)
+        ));
+        assert!(create_control_endpoint_at(Path::new("/invalid-root"), true).is_ok());
+    }
 
     #[test]
     fn expired_runtime_id_cannot_match_a_future_lifecycle() {

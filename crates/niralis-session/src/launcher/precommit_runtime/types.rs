@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 pub(crate) const PRECOMMIT_FORMAT_VERSION: u32 = 1;
 pub(crate) const MAX_PRECOMMIT_RECORD_BYTES: u64 = 32 * 1024;
-pub(crate) const DEFAULT_PRECOMMIT_RUNTIME_DIR: &str = "/run/niralis/admission";
-pub(crate) const DEFAULT_PRECOMMIT_RUNTIME_LOCK: &str = "/run/niralis/admission.lock";
+pub(crate) const DEFAULT_PRECOMMIT_RUNTIME_DIR: &str = "/run/niralis-admission/records";
+pub(crate) const DEFAULT_PRECOMMIT_RUNTIME_LOCK: &str = "/run/niralis-admission/admission.lock";
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,6 +58,7 @@ pub(crate) struct PreCommitRecordFileIdentity {
 #[derive(Debug)]
 pub(crate) struct PreCommitRuntimeStore {
     pub(super) directory: PathBuf,
+    pub(super) _directory_handle: File,
     pub(super) _lock: File,
     pub(super) records: BTreeMap<String, PreCommitRuntimeRecord>,
     pub(super) startup_quarantined: bool,

@@ -9,9 +9,11 @@ Type=simple
 # deliberately rejects any capability inherited across its privileged child
 # boundary; permitted/effective capabilities remain available until that child
 # performs the verified credential drop.
+ExecStartPre=/usr/bin/systemd-tmpfiles --create /usr/lib/tmpfiles.d/niralis.conf
 ExecStart=/usr/bin/setpriv --inh-caps=-all -- /usr/sbin/niralisd --config /etc/niralis/niralis.toml
 Restart=on-failure
 RuntimeDirectory=niralis
+RuntimeDirectoryPreserve=no
 RuntimeDirectoryMode=0710
 UMask=0077
 

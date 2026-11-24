@@ -91,7 +91,7 @@ impl HistoricalFinalizationJournal {
 }
 
 pub(super) fn validate_journal_files(ledger: &PersistentRecoveryLedger) -> io::Result<()> {
-    let tmp = ledger.directory.join(".previous-boot-finalization.tmp");
+    let tmp = ledger.io_directory.join(".previous-boot-finalization.tmp");
     if tmp.exists() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -101,7 +101,7 @@ pub(super) fn validate_journal_files(ledger: &PersistentRecoveryLedger) -> io::R
             ),
         ));
     }
-    let candidates = fs::read_dir(&ledger.directory)
+    let candidates = fs::read_dir(&ledger.io_directory)
         .map_err(io::Error::other)?
         .filter_map(Result::ok)
         .filter(|entry| {
