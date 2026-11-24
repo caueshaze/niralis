@@ -31,7 +31,7 @@ mod tests {
             events: std::sync::Mutex::new(Vec::new()),
         };
         assert!(matches!(
-            host.disallocate_vt_once(&host.vt),
+            host.finalize_vt_recovery(&host.vt),
             Err(SupervisorRecoveryError::VtDisallocateBusy)
         ));
         assert_eq!(

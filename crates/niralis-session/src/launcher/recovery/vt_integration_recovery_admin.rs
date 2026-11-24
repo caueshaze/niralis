@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 struct SacrificialRecoveryAdminHost {
     target: u32,
     previous: u32,
-    disallocate_calls: AtomicUsize,
+    finalize_calls: AtomicUsize,
 }
 
 impl crate::launcher::recovery_admin_host::RecoveryAdminHost for SacrificialRecoveryAdminHost {
@@ -38,12 +38,12 @@ impl crate::launcher::recovery_admin_host::RecoveryAdminHost for SacrificialReco
         })
     }
 
-    fn disallocate_vt_once(
+    fn finalize_vt_recovery(
         &self,
         identity: &SupervisorVtIdentity,
     ) -> Result<(), SupervisorRecoveryError> {
-        self.disallocate_calls.fetch_add(1, Ordering::SeqCst);
-        disallocate_virtual_terminal_once(identity)
+        self.finalize_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(())
     }
 
     fn runtime_release(&self, _: &PersistentRecoveryRecord) -> Result<(), SupervisorRecoveryError> {

@@ -42,10 +42,25 @@ fn emergency_vt_releases_the_target_before_using_a_separate_control_tty() {
     let vt = include_str!("../../vt.rs");
     let target_release = vt.find("drop(tty_fd);").unwrap();
     let control_open = vt.find("CString::new(\"/dev/tty0\")").unwrap();
-    let disallocate = vt.find("VT_DISALLOCATE").unwrap();
-    assert!(target_release < control_open && control_open < disallocate);
+    let retained = vt.find("retaining VT structure").unwrap();
+    assert!(target_release < control_open && control_open < retained);
+    assert!(!vt.contains("VT_DISALLOCATE"));
     assert!(!vt.contains("try_clone"));
     assert!(!vt.contains("dup("));
+}
+
+#[test]
+fn recovery_and_administrative_paths_retain_structure_without_global_disallocation() {
+    let recovery_vt = include_str!("../../vt.rs");
+    let admin_effects = include_str!("../../vt_admin_effects.rs");
+    let admin = include_str!("../../../supervisor_loop/admin.rs");
+    assert!(!recovery_vt.contains("VT_DISALLOCATE"));
+    assert!(!recovery_vt.contains("0x5608"));
+    assert!(admin_effects.contains("retain_virtual_terminal_after_recovery"));
+    assert!(!admin_effects.contains("VT_DISALLOCATE"));
+    assert!(admin.contains("finalize_vt_recovery"));
+    assert!(!admin.contains("VT_DISALLOCATE"));
+    assert!(!admin.contains("0x5608"));
 }
 
 fn recovery_source() -> String {

@@ -8,7 +8,6 @@ use niralis_auth::{SeatId, VirtualTerminalId};
 const VT_OPENQRY: libc::c_ulong = 0x5600;
 const VT_ACTIVATE: libc::c_ulong = 0x5606;
 const VT_GETSTATE: libc::c_ulong = 0x5603;
-const VT_DISALLOCATE: libc::c_ulong = 0x5608;
 const VT_MIN: u32 = 1;
 const VT_MAX: u32 = 63;
 const VT_RELEASE_WAIT: Duration = Duration::from_secs(1);

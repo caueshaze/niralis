@@ -34,7 +34,7 @@ pub(crate) trait RecoveryAdminHost: Send + Sync {
         &self,
         record: &PersistentRecoveryRecord,
     ) -> Result<SupervisorVtIdentity, SupervisorRecoveryError>;
-    fn disallocate_vt_once(
+    fn finalize_vt_recovery(
         &self,
         identity: &SupervisorVtIdentity,
     ) -> Result<(), SupervisorRecoveryError>;
@@ -158,11 +158,11 @@ impl RecoveryAdminHost for LinuxRecoveryAdminHost {
     ) -> Result<SupervisorVtIdentity, SupervisorRecoveryError> {
         persisted_vt_identity(record).map_err(|_| SupervisorRecoveryError::VtIdentityChanged)
     }
-    fn disallocate_vt_once(
+    fn finalize_vt_recovery(
         &self,
         identity: &SupervisorVtIdentity,
     ) -> Result<(), SupervisorRecoveryError> {
-        disallocate_virtual_terminal_once(identity)
+        retain_virtual_terminal_after_recovery(identity)
     }
     fn runtime_release(
         &self,

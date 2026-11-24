@@ -154,7 +154,7 @@ impl SupervisorLoopState {
                         ),
                     )
                     .map_err(|_| SessionError::PersistentRecoveryUnavailable)?;
-                match self.recovery_admin_host.disallocate_vt_once(&vt) {
+                match self.recovery_admin_host.finalize_vt_recovery(&vt) {
                     Ok(()) => {
                         let after = self.recovery_admin_host.inspect_vt(&record, &vt);
                         if after.target_is_foreground != Some(false) {
@@ -214,10 +214,7 @@ impl SupervisorLoopState {
                         })
                     }
                     Err(error) => {
-                        let errno = match error {
-                            SupervisorRecoveryError::VtDisallocateFailed(errno) => errno,
-                            _ => libc::EIO,
-                        };
+                        let errno = libc::EIO;
                         ledger
                             .finish_vt_recovery_attempt(
                                 &record_id,
@@ -226,7 +223,10 @@ impl SupervisorLoopState {
                                 None,
                             )
                             .map_err(|_| SessionError::PersistentRecoveryUnavailable)?;
-                        Ok(reject(&format!("VT retry failed: {error:?}"), None))
+                        Ok(reject(
+                            &format!("VT recovery finalization failed: {error:?}"),
+                            None,
+                        ))
                     }
                 }
             }

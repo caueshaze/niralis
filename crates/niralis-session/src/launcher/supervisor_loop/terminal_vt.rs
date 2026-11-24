@@ -209,8 +209,7 @@ impl SupervisorLoopState {
                         .map_err(|_| SupervisorRecoveryError::InvalidRecord)?;
                 } else {
                     let errno = match error {
-                        SupervisorRecoveryError::VtDisallocateFailed(errno)
-                        | SupervisorRecoveryError::VtActivationFailed(errno)
+                        SupervisorRecoveryError::VtActivationFailed(errno)
                         | SupervisorRecoveryError::VtKernelRestoreFailed(errno)
                         | SupervisorRecoveryError::VtOpenFailed(errno) => errno,
                         _ => libc::EIO,

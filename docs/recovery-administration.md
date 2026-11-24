@@ -1,8 +1,10 @@
 # Recovery administration
 
 This document describes the root-only control plane used after a supervisor
-recovery reaches `vt_disallocate_busy`. It is an incident/recovery interface,
-not a normal login or greeter API.
+recovery reaches the legacy `vt_disallocate_busy` quarantine. It is an
+incident/recovery interface, not a normal login or greeter API. The operation
+name remains for protocol compatibility; it restores terminal context and
+releases recovery authority while retaining the kernel VT structure for reuse.
 
 ## Access boundary
 
@@ -29,10 +31,11 @@ The output includes the durable sequence, operation ledger, original EBUSY
 provenance, and bounded administrative-attempt history. A record is never
 selected heuristically: seat, record ID, and sequence are exact inputs.
 
-## Explicit VT retry
+## Explicit VT finalization
 
 There is no startup, timer, background, or holder-disappearance retry. Each
-command below authorizes at most one new `VT_DISALLOCATE` call:
+command below authorizes one exact, identity-bound recovery attempt. It never
+issues `VT_DISALLOCATE`:
 
 ```sh
 sudo niralisctl recovery retry-vt-disallocate \
@@ -41,11 +44,11 @@ sudo niralisctl recovery retry-vt-disallocate \
   --record-sequence SEQUENCE
 ```
 
-Before persisting an intent or issuing the ioctl, Niralis revalidates same
+Before persisting an intent or restoring terminal state, Niralis revalidates same
 boot, quarantine reason, durable payload cleanup, worker/launcher/session
 absence, systemd/logind authority, VT foreground state, target identity, and
 the recovery boundary. A failed precondition is persisted as `Rejected` when
-appropriate and does not issue the ioctl. A crash after a persisted intent is
+appropriate and does not restore state or release the seat. A crash after a persisted intent is
 `Indeterminate`; a later command requires the exact
 `--acknowledge-indeterminate ATTEMPT_ID`.
 
@@ -55,8 +58,8 @@ first.
 
 ## Provenance and safety invariants
 
-After `VT_DISALLOCATE` returns `EBUSY`, the daemon collects bounded,
-read-only provenance: active VT, target major/minor identity, visible holders,
+For legacy `EBUSY` records, the daemon collects bounded, read-only provenance:
+active VT, target major/minor identity, visible holders,
 PID/starttime/UID/FD, optional executable/cgroup metadata, and inspection
 failures. Holder identity is revalidated against PID reuse.
 
@@ -68,15 +71,16 @@ failures. Holder identity is revalidated against PID reuse.
   remains quarantined and a retry is blocked.
 
 Niralis never kills a holder, closes another process's FD, invokes
-`TIOCVHANGUP`/`vhangup`, activates or restores a VT during administrative
-recovery, or retries an ioctl automatically.
+`TIOCVHANGUP`/`vhangup`, or issues `VT_DISALLOCATE`. Recovery restores terminal
+modes and context only after exact identity, authority, active-state, and
+no-holder checks. The structure remains available for subsequent safe reuse.
 
 On a confirmed explicit retry the durable order is:
 
 ```text
 AdminIntentPersisted
-→ VT_DISALLOCATE (once)
-→ VtDisallocateConfirmed
+→ VT context restored; descriptor closed; structure retained
+→ RecoveryFinalizationConfirmed
 → RecordResolved
 → RuntimeReleaseConfirmed
 → RecordRemoved
@@ -85,7 +89,9 @@ AdminIntentPersisted
 
 If runtime release fails, the record remains durable and the seat remains
 quarantined. The original startup `Failed(errno=16)` is preserved; later
-administrative attempts are recorded separately.
+administrative attempts are recorded separately. Older durable `Confirmed`
+records remain readable and retain their historical meaning (a completed prior
+ioctl).
 
 ## SELinux requirement
 

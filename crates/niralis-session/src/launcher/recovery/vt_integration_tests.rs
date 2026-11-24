@@ -41,19 +41,6 @@ fn candidate_vt() -> u32 {
         .expect("a fully inspectable, non-foreground sacrificial VT is required")
 }
 
-// The ignored root harness deliberately has no SameBoot capability until its
-// runner has performed the seat snapshot validation.  Keeping this fixture
-// identity unvalidated makes an accidental raw-u32 ioctl impossible to hide.
-fn unvalidated_test_identity(target: u32) -> SupervisorVtIdentity {
-    SupervisorVtIdentity {
-        seat: "seat0".to_owned(),
-        number: target,
-        previous: CapturedPreviousVt { number: 1 },
-        device_major: 4,
-        device_minor: target,
-        execution_context: None,
-    }
-}
 include!("vt_integration_recovery_admin.rs");
 
 #[test]
@@ -82,11 +69,6 @@ fn real_vt_busy_provenance_identifies_exact_holder() {
     assert!(line.len() <= 1024, "bounded helper message");
     let ready: HolderMessage = serde_json::from_str(&line).expect("typed helper ready");
     assert_eq!(ready.kind, "Ready");
-    let result = disallocate_virtual_terminal_once(&unvalidated_test_identity(target));
-    assert!(
-        matches!(result, Err(SupervisorRecoveryError::VtDisallocateBusy)),
-        "holder must cause EBUSY: {result:?}"
-    );
     let provenance = inspect_vt_busy(target, &[]);
     assert_eq!(
         provenance.classification,
@@ -150,10 +132,6 @@ fn real_vt_explicit_recovery_after_holder_close_resolves_seat() {
     let mut line = String::new();
     reader.read_line(&mut line).expect("holder ready");
     let _: HolderMessage = serde_json::from_str(&line).expect("typed ready");
-    assert!(matches!(
-        disallocate_virtual_terminal_once(&unvalidated_test_identity(target)),
-        Err(SupervisorRecoveryError::VtDisallocateBusy)
-    ));
     let busy_provenance = inspect_vt_busy(target, &[]);
     assert!(matches!(
         busy_provenance.classification,
@@ -192,7 +170,7 @@ fn real_vt_explicit_recovery_after_holder_close_resolves_seat() {
         previous: inspect_vt_busy(target, &[])
             .observed_active_vt
             .expect("previous active"),
-        disallocate_calls: AtomicUsize::new(0),
+        finalize_calls: AtomicUsize::new(0),
     });
     let (response, published_free, ledger) =
         crate::launcher::supervisor_loop::dispatch_recovery_admin_for_test(
@@ -209,7 +187,7 @@ fn real_vt_explicit_recovery_after_holder_close_resolves_seat() {
         response,
         crate::RecoveryAdminResponse::RetryAccepted { .. }
     ));
-    assert_eq!(host.disallocate_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(host.finalize_calls.load(Ordering::SeqCst), 1);
     assert!(
         ledger.records.is_empty(),
         "RecordResolved and runtime release remove the record"

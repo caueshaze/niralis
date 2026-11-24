@@ -17,13 +17,11 @@
         Active,
         Activate(u32),
         CloseTerminal,
-        Disallocate(u32),
     }
 
     struct FakeVtControl {
         active: VecDeque<Result<u32, libc::c_int>>,
         activate: Result<(), libc::c_int>,
-        disallocate: Result<(), libc::c_int>,
         operations: Vec<VtOperation>,
     }
 
@@ -32,7 +30,6 @@
             Self {
                 active: active.into_iter().map(Ok).collect(),
                 activate: Ok(()),
-                disallocate: Ok(()),
                 operations: Vec::new(),
             }
         }
@@ -49,10 +46,6 @@
             self.activate
         }
 
-        fn disallocate(&mut self, number: u32) -> Result<(), libc::c_int> {
-            self.operations.push(VtOperation::Disallocate(number));
-            self.disallocate
-        }
     }
 
     impl VtReleaseOperations for FakeVtControl {

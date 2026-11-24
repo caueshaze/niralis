@@ -5,13 +5,9 @@ fn release_allocated_terminal(
     previous: u32,
     wait: Duration,
 ) -> Result<(), VirtualTerminalError> {
-    prepare_allocated_terminal(operations, allocated, previous, wait)?;
-    operations.disallocate(allocated).map_err(|errno| {
-        VirtualTerminalError::CleanupOperationFailed {
-            stage: "disallocate",
-            errno,
-        }
-    })
+    // Restore terminal context and close the descriptor, but retain the
+    // kernel VT structure because its pre-open provenance is not proven.
+    prepare_allocated_terminal(operations, allocated, previous, wait)
 }
 
 fn prepare_allocated_terminal(

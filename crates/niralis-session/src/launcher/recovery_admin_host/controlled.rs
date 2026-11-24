@@ -62,7 +62,7 @@ impl RecoveryAdminHost for ControlledRecoveryAdminHost {
         self.event(ControlledRecoveryAdminEvent::PersistedVtIdentity);
         Ok(self.vt.clone())
     }
-    fn disallocate_vt_once(&self, _: &SupervisorVtIdentity) -> Result<(), SupervisorRecoveryError> {
+    fn finalize_vt_recovery(&self, _: &SupervisorVtIdentity) -> Result<(), SupervisorRecoveryError> {
         self.event(ControlledRecoveryAdminEvent::DisallocateVtOnce);
         self.disallocate.clone()
     }

@@ -153,7 +153,6 @@ pub(crate) enum SupervisorRecoveryError {
     SelinuxRestoreFailed(i32),
     VtActivationFailed(i32),
     VtDisallocateBusy,
-    VtDisallocateFailed(i32),
     #[cfg(test)]
     PersistentRecordConflict,
     #[cfg(test)]

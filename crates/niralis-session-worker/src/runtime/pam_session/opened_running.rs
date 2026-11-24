@@ -168,7 +168,12 @@
             info!(username = %canonical_username, session = %session.session.id, ?child_status, "worker session child reaped");
             drop(transaction);
             info!(username = %canonical_username, session = %session.session.id, "worker PAM transaction closed");
-            let _ = terminal.release();
+            terminal
+                .release()
+                .map_err(|error| {
+                    warn!(?error, "session VT restoration or descriptor close failed");
+                    SessionError::AuthenticatedSessionFailed
+                })?;
             if child_status.success() {
                 Ok(())
             } else {

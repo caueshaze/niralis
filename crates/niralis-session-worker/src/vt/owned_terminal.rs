@@ -144,12 +144,9 @@ impl VirtualTerminalLease for OwnedVirtualTerminal {
                 VT_RELEASE_WAIT,
             )
         } else {
-            KernelVtControl::new(control_fd)
-                .disallocate(self.vtnr.number())
-                .map_err(|errno| VirtualTerminalError::CleanupOperationFailed {
-                    stage: "disallocate",
-                    errno,
-                })
+            // The VT_OPENQRY/open sequence does not prove that this process
+            // created the kernel console structure. Keep it for safe reuse.
+            Ok(())
         };
         if result.is_ok() {
             self.terminal = OwnedTerminalHandleState::Released;
@@ -161,7 +158,6 @@ impl VirtualTerminalLease for OwnedVirtualTerminal {
 trait VtControlOperations {
     fn active(&mut self) -> Result<u32, libc::c_int>;
     fn activate(&mut self, number: u32) -> Result<(), libc::c_int>;
-    fn disallocate(&mut self, number: u32) -> Result<(), libc::c_int>;
 }
 
 trait VtReleaseOperations: VtControlOperations {
@@ -200,13 +196,6 @@ impl VtControlOperations for KernelVtControl {
         }
     }
 
-    fn disallocate(&mut self, number: u32) -> Result<(), libc::c_int> {
-        if unsafe { libc::ioctl(self.fd, VT_DISALLOCATE, number as libc::c_int) } < 0 {
-            Err(last_errno())
-        } else {
-            Ok(())
-        }
-    }
 }
 
 struct KernelVtReleaseOperations<'a> {
@@ -232,9 +221,6 @@ impl VtControlOperations for KernelVtReleaseOperations<'_> {
         self.control.activate(number)
     }
 
-    fn disallocate(&mut self, number: u32) -> Result<(), libc::c_int> {
-        self.control.disallocate(number)
-    }
 }
 
 impl VtReleaseOperations for KernelVtReleaseOperations<'_> {

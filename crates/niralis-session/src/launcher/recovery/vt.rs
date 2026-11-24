@@ -85,7 +85,7 @@ pub(super) fn recover_virtual_terminal_raw(
     info!(
         expected_previous_vt = identity.previous.number,
         active_vt = active_vt_number(console_fd.as_raw_fd())?,
-        "supervisor confirmed VT activation before disallocation"
+        "supervisor confirmed VT activation before retaining VT structure"
     );
     let proof =
         super::vt_preconditions::prove_vt_reusable_preconditions(console_fd.as_raw_fd(), identity)?;
@@ -97,8 +97,10 @@ pub(super) fn recover_virtual_terminal_raw(
         captured_at_boottime_ns = proof.captured_at_boottime_ns,
         "supervisor proved VT reusable preconditions"
     );
-    disallocate_virtual_terminal_with_console(console_fd.as_raw_fd(), identity.number)?;
-    info!("emergency VT recovery complete");
+    info!(
+        vt = identity.number,
+        "emergency VT context restored; structure retained for safe reuse"
+    );
     Ok(())
 }
 
@@ -130,26 +132,6 @@ pub(crate) fn recover_virtual_terminal(
     recover_virtual_terminal_raw(identity)
 }
 
-pub(super) fn disallocate_virtual_terminal_with_console(
-    console_fd: RawFd,
-    target_vt: u32,
-) -> Result<(), SupervisorRecoveryError> {
-    const VT_DISALLOCATE: libc::c_ulong = 0x5608;
-    info!(
-        control_device = "/dev/tty0",
-        target_vt, "requesting VT_DISALLOCATE"
-    );
-    if unsafe { libc::ioctl(console_fd, VT_DISALLOCATE, target_vt as libc::c_int) } < 0 {
-        let errno = last_errno();
-        warn!(vt = target_vt, active_vt = ?active_vt_number(console_fd).ok(), errno, "supervisor VT disallocation failed");
-        return if errno == libc::EBUSY {
-            Err(SupervisorRecoveryError::VtDisallocateBusy)
-        } else {
-            Err(SupervisorRecoveryError::VtDisallocateFailed(errno))
-        };
-    }
-    Ok(())
-}
 #[path = "vt_post.rs"]
 mod vt_post;
 use vt_post::active_vt_number;

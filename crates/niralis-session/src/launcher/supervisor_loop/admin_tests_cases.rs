@@ -190,7 +190,7 @@ fn inspection_unavailable_never_calls_ioctl() {
 
 #[test]
 fn non_ebusy_failure_is_single_shot_and_quarantined() {
-    let host = host(Err(SupervisorRecoveryError::VtDisallocateFailed(libc::EPERM)), Ok(()));
+    let host = host(Err(SupervisorRecoveryError::VtKernelRestoreFailed(libc::EPERM)), Ok(()));
     let (mut state, ledger) = state(host.clone());
     assert!(matches!(state.recovery_admin(request()).unwrap(), crate::RecoveryAdminResponse::Rejected { .. }));
     assert!(!state.admission.is_free("seat0"));

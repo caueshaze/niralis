@@ -17,10 +17,7 @@
     #[test]
     fn guard_failed_release_is_not_retried_explicitly_or_from_drop() {
         let releases = Arc::new(AtomicUsize::new(0));
-        let expected = VirtualTerminalError::CleanupOperationFailed {
-            stage: "disallocate",
-            errno: libc::EBUSY,
-        };
+        let expected = VirtualTerminalError::CleanupTimedOut;
         {
             let mut guard = VirtualTerminalGuard::new(Box::new(FakeLease {
                 seat: SeatId::new("seat0".to_owned()).unwrap(),
@@ -35,7 +32,7 @@
     }
 
     #[test]
-    fn active_owned_vt_restores_previous_before_disallocate() {
+    fn active_vt_restores_previous_and_closes_without_disallocation() {
         let mut control = FakeVtControl::with_active([2, 1]);
         release_allocated_terminal(&mut control, 2, 1, Duration::ZERO).unwrap();
         assert_eq!(
@@ -45,9 +42,29 @@
                 VtOperation::Activate(1),
                 VtOperation::Active,
                 VtOperation::CloseTerminal,
-                VtOperation::Disallocate(2),
             ]
         );
+    }
+
+    #[test]
+    fn preexisting_or_uncertain_structure_is_retained_after_normal_release() {
+        let mut control = FakeVtControl::with_active([3]);
+        release_allocated_terminal(&mut control, 2, 1, Duration::ZERO).unwrap();
+        assert_eq!(
+            control.operations,
+            [VtOperation::Active, VtOperation::CloseTerminal],
+            "closing our descriptor must not destroy a preexisting or uncertain console structure"
+        );
+    }
+
+    #[test]
+    fn openqry_and_open_are_not_treated_as_exclusive_ownership_proof() {
+        let source = include_str!("../owned_terminal.rs");
+        assert!(source.contains("VT_OPENQRY"));
+        assert!(source.contains("open_device(device.as_c_str())"));
+        assert!(!source.contains("preexisting_vc_observed"));
+        assert!(!source.contains("VT_DISALLOCATE"));
+        assert!(!source.contains("0x5608"));
     }
 
     #[test]
@@ -114,7 +131,7 @@
     }
 
     #[test]
-    fn already_inactive_owned_vt_does_not_override_current_terminal() {
+    fn release_of_inactive_vt_closes_descriptor_and_retains_structure() {
         let mut control = FakeVtControl::with_active([3]);
         release_allocated_terminal(&mut control, 2, 1, Duration::ZERO).unwrap();
         assert_eq!(
@@ -122,7 +139,6 @@
             [
                 VtOperation::Active,
                 VtOperation::CloseTerminal,
-                VtOperation::Disallocate(2),
             ]
         );
     }
@@ -145,22 +161,16 @@
     }
 
     #[test]
-    fn disallocate_failure_preserves_stage_and_errno() {
-        let mut control = FakeVtControl::with_active([1]);
-        control.disallocate = Err(libc::EBUSY);
-        assert_eq!(
-            release_allocated_terminal(&mut control, 2, 1, Duration::ZERO),
-            Err(VirtualTerminalError::CleanupOperationFailed {
-                stage: "disallocate",
-                errno: libc::EBUSY,
-            })
-        );
+    fn active_vt_is_restored_before_descriptor_close_and_retained_for_reuse() {
+        let mut control = FakeVtControl::with_active([2, 1]);
+        release_allocated_terminal(&mut control, 2, 1, Duration::ZERO).unwrap();
         assert_eq!(
             control.operations,
             [
                 VtOperation::Active,
+                VtOperation::Activate(1),
+                VtOperation::Active,
                 VtOperation::CloseTerminal,
-                VtOperation::Disallocate(2),
             ]
         );
     }
