@@ -154,6 +154,14 @@ esac
                     self.assert_no_mutations(calls)
         self.env["TEST_EXISTING"] = ""
 
+    def test_existing_niri_dropin_is_not_overwritten_by_local_installer(self):
+        self.env["TEST_EXISTING"] = "/etc/systemd/user/niri.service.d/90-niralis-session-environment.conf"
+        result, calls = self.invoke("install-local.sh")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refusing to overwrite it", result.stderr)
+        self.assert_no_mutations(calls)
+        self.env["TEST_EXISTING"] = ""
+
     def test_incompatible_account_is_rejected_before_any_mutation(self):
         self.env["TEST_ACCOUNT"] = "incompatible"
         for script, args in (("install-local.sh", ()), ("install-vm.sh", ("--no-restart",))):

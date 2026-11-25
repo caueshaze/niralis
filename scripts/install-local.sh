@@ -200,6 +200,9 @@ fi
 # Fail closed before replacing an existing installation: no admission-freeze
 # protocol is available for coordinating with an older running daemon.
 ni_check_fresh_install_guard || exit 1
+if ni_path_exists /etc/systemd/user/niri.service.d/90-niralis-session-environment.conf; then
+    die 'existing Niri user-service drop-in; refusing to overwrite it'
+fi
 ni_validate_account || exit 1
 account_present=$NI_ACCOUNT_PRESENT
 if [[ "$account_present" == false ]]; then
