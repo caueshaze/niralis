@@ -63,6 +63,8 @@ pub(crate) struct PreCommitRuntimeStore {
     pub(super) records: BTreeMap<String, PreCommitRuntimeRecord>,
     pub(super) startup_quarantined: bool,
     pub(super) startup_quarantined_seats: BTreeSet<String>,
+    #[cfg(test)]
+    pub(super) failpoint: Option<super::failpoint::PreCommitPersistenceFailpoint>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

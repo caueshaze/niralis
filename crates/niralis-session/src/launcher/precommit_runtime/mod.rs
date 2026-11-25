@@ -1,6 +1,8 @@
 use super::*;
 
 mod diagnostics;
+#[cfg(test)]
+pub(crate) mod failpoint;
 mod filesystem;
 mod proc_identity;
 mod secure_open;

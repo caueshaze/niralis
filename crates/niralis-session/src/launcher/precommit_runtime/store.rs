@@ -43,6 +43,8 @@ impl PreCommitRuntimeStore {
             records,
             startup_quarantined,
             startup_quarantined_seats: Default::default(),
+            #[cfg(test)]
+            failpoint: None,
         })
     }
 
@@ -144,6 +146,8 @@ impl PreCommitRuntimeStore {
     pub(super) fn commit(&mut self, record: PreCommitRuntimeRecord) -> io::Result<()> {
         validate_record(&record)?;
         let path = self.record_path(&record.lifecycle_id)?;
+        #[cfg(test)]
+        self.evaluate_persistence_failpoint(&record)?;
         let tmp = filesystem::temporary_record_path(&self.directory, &record.lifecycle_id);
         let bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
         if bytes.len() as u64 > MAX_PRECOMMIT_RECORD_BYTES {

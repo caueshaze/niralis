@@ -79,6 +79,37 @@ impl WorkerSupervisor {
         })
     }
 
+    #[cfg(test)]
+    pub(in crate::launcher) fn new_with_persistent_ledger_and_precommit_store_for_test(
+        recovery_provider: Arc<dyn SupervisorRecoveryProvider>,
+        mut ledger: PersistentRecoveryLedger,
+        precommit_store: Arc<Mutex<PreCommitRuntimeStore>>,
+    ) -> Self {
+        {
+            let mut store = precommit_store
+                .lock()
+                .expect("test precommit store must be lockable");
+            let _ = store.reconcile_startup(Some(&ledger));
+        }
+        StartupRecoveryCoordinator::new(recovery_provider.as_ref()).reconcile(&mut ledger);
+        let (sender, receiver) = mpsc::channel();
+        let ledger = Arc::new(Mutex::new(ledger));
+        let join = thread::spawn(move || {
+            SupervisorLoopState::new(
+                SeatRegistry::default(),
+                recovery_provider,
+                Arc::new(LinuxRecoveryAdminHost),
+                Some(ledger),
+                Some(precommit_store),
+            )
+            .run(receiver)
+        });
+        Self {
+            sender,
+            join: Mutex::new(Some(join)),
+        }
+    }
+
     #[cfg(all(test, feature = "supervisor-test-fixtures"))]
     pub(in crate::launcher) fn new_with_persistent_ledger_and_admin_host(
         recovery_provider: Arc<dyn SupervisorRecoveryProvider>,

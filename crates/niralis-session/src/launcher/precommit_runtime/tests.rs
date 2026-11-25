@@ -2,6 +2,14 @@ use super::*;
 use std::process::Command;
 use tempfile::tempdir;
 
+#[path = "active_persistence_fixture.rs"]
+mod active_persistence_fixture;
+#[path = "active_persistence_ipc.rs"]
+mod active_persistence_ipc;
+#[path = "active_persistence_tests.rs"]
+mod active_persistence_tests;
+#[path = "failpoint_tests.rs"]
+mod failpoint_tests;
 #[path = "secure_directory_tests.rs"]
 mod secure_directory_tests;
 

@@ -90,6 +90,46 @@ impl WorkerSessionLauncher {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn new_persistent_with_precommit_store_for_test(
+        worker_path: PathBuf,
+        session_child_path: PathBuf,
+        session_probe_path: PathBuf,
+        timeout: Duration,
+        worker_environment: Vec<(String, String)>,
+        ledger: PersistentRecoveryLedger,
+        precommit_store: Arc<Mutex<PreCommitRuntimeStore>>,
+    ) -> Result<Self, SessionError> {
+        if !worker_path.is_absolute()
+            || !session_child_path.is_absolute()
+            || !session_probe_path.is_absolute()
+        {
+            return Err(SessionError::InvalidWorkerPath);
+        }
+        let provider = Arc::new(SupervisorFixtureRecoveryProvider::successful());
+        Ok(Self {
+            worker_path,
+            session_child_path,
+            session_probe_path,
+            timeout,
+            worker_environment,
+            supervisor: Arc::new(
+                WorkerSupervisor::new_with_persistent_ledger_and_precommit_store_for_test(
+                    provider,
+                    ledger,
+                    precommit_store,
+                ),
+            ),
+            release_verifier: Arc::new(crate::SystemdPayloadScopeReleaseVerifier),
+            fixture_supervisor_transport: false,
+            fixture_inherited_supervisor_control: false,
+            #[cfg(any(feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
+            fixture_recovery_provider: None,
+            #[cfg(any(feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
+            fixture_recovery_directory: None,
+        })
+    }
+
     #[cfg(any(test, feature = "integration-test-control"))]
     pub fn set_payload_scope_release_verifier_for_test(
         &mut self,
