@@ -191,7 +191,10 @@ pub(crate) fn open_secure_directory(path: &Path) -> io::Result<File> {
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "insecure directory component",
+                format!(
+                    "insecure directory component {}",
+                    component.as_os_str().to_string_lossy()
+                ),
             ));
         }
         dir = stat.into();

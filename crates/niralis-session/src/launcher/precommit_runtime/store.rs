@@ -16,9 +16,26 @@ impl PreCommitRuntimeStore {
         directory: impl AsRef<Path>,
         lock_path: impl AsRef<Path>,
     ) -> io::Result<Self> {
-        let (directory, directory_handle) = pin_directory(directory.as_ref())?;
-        let lock = open_secure_lock(lock_path.as_ref())?;
-        let (records, startup_quarantined) = load_records(&directory)?;
+        let (directory, directory_handle) =
+            pin_directory(directory.as_ref()).inspect_err(|error| {
+                log_open_failure(
+                    "admission-store",
+                    "open-directory",
+                    "records-directory",
+                    error,
+                );
+            })?;
+        let lock = open_secure_lock(lock_path.as_ref()).inspect_err(|error| {
+            log_open_failure("admission-store", "open-lock", "admission-lock", error);
+        })?;
+        let (records, startup_quarantined) = load_records(&directory).inspect_err(|error| {
+            log_open_failure(
+                "admission-store",
+                "read-records",
+                "records-directory",
+                error,
+            );
+        })?;
         Ok(Self {
             directory: directory.clone(),
             _directory_handle: directory_handle,

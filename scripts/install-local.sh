@@ -155,25 +155,59 @@ for artifact in "${artifacts[@]}"; do
 done
 
 if ((EUID == 0)); then
-    root=()
+    NI_PRIV=()
 else
     command -v sudo >/dev/null 2>&1 || die "sudo is required when not running as root"
-    root=(sudo)
+    NI_PRIV=(sudo)
+fi
+root=("${NI_PRIV[@]}")
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+[[ -f "$script_dir/installer-common.sh" ]] || die 'missing installer-common.sh'
+source "$script_dir/installer-common.sh"
+NI_INSTALLER_NAME=install-local
+
+[[ -f systemd/niralisd.service ]] || die 'missing systemd/niralisd.service'
+[[ -f systemd/tmpfiles.d/niralis.conf ]] || die 'missing systemd/tmpfiles.d/niralis.conf'
+[[ -f config/pam/niralis ]] || die 'missing config/pam/niralis'
+[[ -f systemd/user/niri.service.d/90-niralis-session-environment.conf ]] ||
+    die 'missing Niri user-service drop-in'
+for tool in install getent useradd stat systemctl systemd-tmpfiles; do
+    command -v "$tool" >/dev/null 2>&1 || die "$tool is required"
+done
+if "$restart"; then
+    for tool in runuser journalctl; do
+        command -v "$tool" >/dev/null 2>&1 || die "$tool is required for startup readiness/diagnostics"
+    done
+    ni_priv test -f /etc/niralis/niralis.toml ||
+        die 'startup requested but /etc/niralis/niralis.toml is absent; refusing to create or overwrite it'
+fi
+if "$install_selinux"; then
+    for tool in make semodule restorecon matchpathcon python3; do
+        command -v "$tool" >/dev/null 2>&1 || die "$tool is required by --selinux"
+    done
+    [[ -f selinux/Makefile && -f selinux/manage_default_contexts.py ]] ||
+        die 'SELinux policy sources and context manager are required'
+    make -C selinux all
+    [[ -s selinux/niralis.pp ]] || die 'compiled SELinux policy selinux/niralis.pp is missing'
+    "${root[@]}" test -f /etc/selinux/targeted/contexts/default_contexts ||
+        die 'SELinux default_contexts file required by context manager is absent'
+    context_metadata="$("${root[@]}" stat -c '%F %u' /etc/selinux/targeted/contexts/default_contexts)" ||
+        die 'cannot inspect SELinux default_contexts file'
+    [[ "$context_metadata" == 'regular file 0' ]] ||
+        die 'SELinux default_contexts must be a root-owned regular file'
 fi
 
 # Fail closed before replacing an existing installation: no admission-freeze
 # protocol is available for coordinating with an older running daemon.
-for path in /usr/sbin/niralisd /usr/bin/niralisd /usr/bin/niralisctl /usr/local/bin/niralisctl \
-    /usr/libexec/niralis-session-worker /usr/libexec/niralis-session-child /usr/libexec/niralis-session-probe \
-    /etc/systemd/system/niralisd.service /usr/lib/systemd/system/niralisd.service \
-    /etc/pam.d/niralis /usr/lib/tmpfiles.d/niralis.conf /etc/tmpfiles.d/niralis.conf \
-    /run/niralis /run/niralis-admission /var/lib/niralis/recovery; do
-    if "${root[@]}" test -e "$path" || "${root[@]}" test -L "$path"; then
-        die "existing installation or state at $path; upgrade is not supported without a coordinated admission freeze"
-    fi
-done
-load_state="$("${root[@]}" systemctl show niralisd.service -p LoadState --value)" || die 'cannot inspect existing service'
-[[ "$load_state" == not-found ]] || die "existing service state $load_state; refusing upgrade"
+ni_check_fresh_install_guard || exit 1
+ni_validate_account || exit 1
+account_present=$NI_ACCOUNT_PRESENT
+if [[ "$account_present" == false ]]; then
+    "${root[@]}" useradd --system --user-group --home-dir /nonexistent --no-create-home \
+        --shell /usr/sbin/nologin niralis || die 'failed to create system account niralis'
+    ni_validate_account || die 'new niralis account does not satisfy the account contract'
+    [[ "$NI_ACCOUNT_PRESENT" == true ]] || die 'new niralis account is not visible through NSS'
+fi
 
 install_artifact() {
     local source=$1
@@ -188,32 +222,38 @@ install_artifact target/release/niralis-session-child /usr/libexec/niralis-sessi
 install_artifact target/release/niralis-session-probe /usr/libexec/niralis-session-probe
 "${root[@]}" install -Dm0644 systemd/niralisd.service /etc/systemd/system/niralisd.service
 "${root[@]}" install -Dm0644 systemd/tmpfiles.d/niralis.conf /usr/lib/tmpfiles.d/niralis.conf
+"${root[@]}" install -Dm0644 config/pam/niralis /etc/pam.d/niralis
 "${root[@]}" install -Dm0644 systemd/user/niri.service.d/90-niralis-session-environment.conf /etc/systemd/user/niri.service.d/90-niralis-session-environment.conf
 
-# The persistent ledger tree is provisioned by root before niralisd starts.
-# SELinux labels it separately from /run/niralis when --selinux is enabled.
-"${root[@]}" install -d -o root -g root -m 0700 /var/lib/niralis/recovery
+"${root[@]}" install -d -o root -g root -m 0700 /var/lib/niralis /var/lib/niralis/recovery
 
 if "$install_selinux"; then
-    command -v semodule >/dev/null 2>&1 || die "semodule is required by --selinux"
-    command -v restorecon >/dev/null 2>&1 || die "restorecon is required by --selinux"
-    make -C selinux clean all
     "${root[@]}" semodule -i selinux/niralis.pp
     "${root[@]}" python3 selinux/manage_default_contexts.py install
+fi
+"${root[@]}" systemd-tmpfiles --create /usr/lib/tmpfiles.d/niralis.conf
+ni_validate_storage_metadata || exit 1
+
+if "$install_selinux"; then
     relabel_paths=(
         /etc/niralis
         /run/niralis
+        /run/niralis-admission
+        /run/niralis-admission/records
         /var/lib/niralis
         /var/lib/niralis/recovery
         /usr/libexec/niralis-session-worker
         /usr/libexec/niralis-session-child
         /usr/libexec/niralis-session-probe
     )
-    for daemon_path in /usr/bin/niralisd /usr/sbin/niralisd; do
-        [[ -e "$daemon_path" ]] && relabel_paths+=("$daemon_path")
+    existing_relabel_paths=()
+    for daemon_path in "${relabel_paths[@]}"; do
+        if "${root[@]}" test -e "$daemon_path" && ! "${root[@]}" test -L "$daemon_path"; then
+            existing_relabel_paths+=("$daemon_path")
+        fi
     done
-    "${root[@]}" restorecon -Rv "${relabel_paths[@]}"
-    "${root[@]}" matchpathcon -V /var/lib/niralis /var/lib/niralis/recovery
+    "${root[@]}" restorecon -Rv "${existing_relabel_paths[@]}"
+    "${root[@]}" matchpathcon -V "${existing_relabel_paths[@]}" || die 'unexpected SELinux context before startup'
 else
     printf '%s\n' 'SELinux installation skipped (--no-selinux/default).'
 fi
@@ -224,9 +264,6 @@ ledger_metadata="$("${root[@]}" stat -c '%U:%G %a' /var/lib/niralis/recovery)"
 "${root[@]}" systemctl daemon-reload
 
 if "$restart"; then
-    if [[ ! -f /etc/niralis/niralis.toml ]]; then
-        die "not restarting: /etc/niralis/niralis.toml does not exist"
-    fi
     load_state="$("${root[@]}" systemctl show niralisd.service -p LoadState --value 2>/dev/null || true)"
     [[ "$load_state" == "loaded" ]] || die "niralisd.service is not loaded after daemon-reload (LoadState=${load_state:-unknown})"
     configured_exec="$("${root[@]}" systemctl show niralisd.service -p ExecStart --value)"
@@ -242,10 +279,13 @@ if "$restart"; then
     if "${root[@]}" systemctl is-active --quiet niralisd.service; then
         die "service started concurrently; refusing to disturb active admissions"
     fi
-    "${root[@]}" systemctl start niralisd.service
-    if ! "${root[@]}" systemctl is-active --quiet niralisd.service; then
-        "${root[@]}" systemctl status niralisd.service --no-pager -l || true
-        die "niralisd did not become active after restart"
+    if ! "${root[@]}" systemctl start niralisd.service; then
+        ni_report_start_failure 'systemctl start returned failure'
+        die "niralisd failed to start"
+    fi
+    if ! ni_wait_for_ipc; then
+        ni_report_start_failure "bounded IPC readiness check failed: ${NI_READINESS_ERROR:-unknown IPC error}"
+        die "niralisd did not reach stable, valid IPC readiness"
     fi
 fi
 

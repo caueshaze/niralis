@@ -40,7 +40,7 @@ pub(crate) fn open_secure_lock(path: &Path) -> io::Result<File> {
         ));
     }
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Err(io::Error::new(io::ErrorKind::WouldBlock, "lock is held"));
+        return Err(io::Error::last_os_error());
     }
     Ok(lock)
 }

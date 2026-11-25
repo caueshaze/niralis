@@ -4,6 +4,14 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+fn log_storage_failure(operation: &'static str, component: &'static str, error: &io::Error) {
+    crate::launcher::precommit_runtime::log_open_failure(
+        "recovery-ledger",
+        operation,
+        component,
+        error,
+    );
+}
 #[derive(Debug)]
 pub(crate) struct PersistentRecoveryLedger {
     #[cfg(any(
@@ -33,15 +41,20 @@ impl PersistentRecoveryLedger {
     ) -> io::Result<Self> {
         let directory = directory.as_ref().to_path_buf();
         let (io_directory, directory_handle) =
-            crate::launcher::precommit_runtime::pin_directory(&directory)?;
-        let lock = crate::launcher::precommit_runtime::open_secure_lock(lock_path.as_ref())?;
+            crate::launcher::precommit_runtime::pin_directory(&directory).inspect_err(|error| {
+                log_storage_failure("open-directory", "ledger-directory", error)
+            })?;
+        let lock = crate::launcher::precommit_runtime::open_secure_lock(lock_path.as_ref())
+            .inspect_err(|error| log_storage_failure("open-lock", "recovery-lock", error))?;
         info!(path = %directory.display(), "opening persistent recovery ledger");
         info!("persistent recovery lock acquired");
         let current_boot = current_boot_id()
             .ok()
             .and_then(|value| BootIdentity::parse(value).ok());
         let (records, read_results, startup_quarantined) =
-            load_records(&io_directory, current_boot.as_ref())?;
+            load_records(&io_directory, current_boot.as_ref()).inspect_err(|error| {
+                log_storage_failure("read-records", "ledger-directory", error);
+            })?;
         let record_set = current_boot
             .as_ref()
             .map(|boot| classify_recovery_record_set(&read_results, boot))

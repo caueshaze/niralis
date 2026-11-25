@@ -1,5 +1,6 @@
 use super::*;
 
+mod diagnostics;
 mod filesystem;
 mod proc_identity;
 mod secure_open;
@@ -9,6 +10,7 @@ mod store;
 mod tests;
 mod types;
 
+pub(crate) use diagnostics::log_open_failure;
 pub(crate) use filesystem::{load_records, sync_directory, validate_lifecycle_id, validate_record};
 pub(crate) use proc_identity::{
     inspect_worker_identity, kill_exact_pid, proc_executable, proc_starttime,
