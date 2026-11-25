@@ -52,8 +52,8 @@ ni_validate_account() {
     NI_ACCOUNT_PRESENT=true
 }
 
-ni_validate_storage_metadata() {
-    local path value expected mode
+ni_validate_storage_ancestors() {
+    local path value mode
     for path in / /var /var/lib /run; do
         if ni_priv test -L "$path"; then ni_die "storage ancestor is a symlink: $path"; return 1; fi
         value="$(ni_priv stat -c '%F %u:%g %a' "$path")" || { ni_die "cannot inspect ancestor $path"; return 1; }
@@ -61,6 +61,11 @@ ni_validate_storage_metadata() {
         mode=${value##* }
         (( (8#$mode & 0022) == 0 )) || { ni_die "writable storage ancestor $path ($value)"; return 1; }
     done
+}
+
+ni_validate_storage_metadata() {
+    local path value expected
+    ni_validate_storage_ancestors || return 1
     for path in /var/lib/niralis /var/lib/niralis/recovery /run/niralis-admission /run/niralis-admission/records; do
         if ni_priv test -L "$path"; then ni_die "protected directory is a symlink: $path"; return 1; fi
         value="$(ni_priv stat -c '%F %u:%g %a' "$path")" || { ni_die "cannot inspect protected directory $path"; return 1; }

@@ -57,6 +57,9 @@ case "$cmd" in
     exit 2 ;;
   getenforce) echo "${TEST_SELINUX:-Disabled}" ;;
   stat)
+    if [ "$TEST_UNSAFE_ANCESTOR" = /var/lib ] && [ "$*" = "-c %F %u:%g %a /var/lib" ]; then
+      echo 'directory 501:501 755'; exit 0
+    fi
     case "$*" in
       *%U:%G*) echo 'root:root 700' ;;
       */niralis|*/recovery|*/records|*/run/niralis-admission) echo 'directory 0:0 700' ;;
@@ -94,6 +97,7 @@ esac
             "TEST_ACCOUNT_MARKER": str(self.root / "account-created"),
             "TEST_RELOADED": str(self.root / "reloaded"),
             "TEST_STARTED": str(self.root / "started"),
+            "TEST_UNSAFE_ANCESTOR": "",
         })
         self.local_repo = self.root / "repo"
         self.make_release(self.local_repo)
@@ -219,9 +223,22 @@ esac
                 self.assertTrue("install -Dm0644 config/pam/niralis /etc/pam.d/niralis" in joined or
                                 "/config/pam/niralis /etc/pam.d/niralis" in joined)
                 self.assertIn("systemd-tmpfiles --create /usr/lib/tmpfiles.d/niralis.conf", joined)
-                self.assertLess(joined.index("systemd-tmpfiles --create"), joined.index("stat -c"))
+                self.assertLess(joined.index("stat -c %F %u:%g %a /var/lib"),
+                                joined.index("useradd --system"))
+                self.assertLess(joined.index("systemd-tmpfiles --create"),
+                                joined.index("stat -c %F %u:%g %a /run/niralis-admission/records"))
                 self.assertNotIn("--create-home", joined)
                 self.assertNotIn("--home-dir /var/lib/niralis", joined)
+
+    def test_insecure_storage_ancestor_fails_preflight_before_mutations(self):
+        self.env["TEST_UNSAFE_ANCESTOR"] = "/var/lib"
+        for script, args in (("install-local.sh", ()), ("install-vm.sh", ("--no-restart",))):
+            with self.subTest(script=script):
+                result, calls = self.invoke(script, *args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("unsafe storage ancestor /var/lib", result.stderr)
+                self.assert_no_mutations(calls)
+        self.env["TEST_UNSAFE_ANCESTOR"] = ""
 
     def test_startup_failure_before_valid_ipc_preserves_diagnostics(self):
         self.env["TEST_CONFIG"] = "yes"

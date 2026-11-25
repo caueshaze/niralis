@@ -204,6 +204,7 @@ if ni_path_exists /etc/systemd/user/niri.service.d/90-niralis-session-environmen
     die 'existing Niri user-service drop-in; refusing to overwrite it'
 fi
 ni_validate_account || exit 1
+ni_validate_storage_ancestors || exit 1
 account_present=$NI_ACCOUNT_PRESENT
 if [[ "$account_present" == false ]]; then
     "${root[@]}" useradd --system --user-group --home-dir /nonexistent --no-create-home \

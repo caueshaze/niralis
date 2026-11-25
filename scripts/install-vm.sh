@@ -76,6 +76,7 @@ fi
 # Read-only preflight completes before user, directory, or service mutation.
 ni_check_fresh_install_guard || exit 1
 ni_validate_account || exit 1
+ni_validate_storage_ancestors || exit 1
 account_present=$NI_ACCOUNT_PRESENT
 
 if [[ "$account_present" == false ]]; then
