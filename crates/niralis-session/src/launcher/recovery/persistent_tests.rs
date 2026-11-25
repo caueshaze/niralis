@@ -3,6 +3,8 @@ use std::os::unix::fs::PermissionsExt;
 use tempfile::tempdir;
 #[path = "persistent_tests_compat.rs"]
 mod compat;
+#[path = "persistent_tests_secure_directory.rs"]
+mod secure_directory;
 #[path = "persistent_tests_storage.rs"]
 mod storage;
 #[path = "persistent_tests_terminal_vt.rs"]

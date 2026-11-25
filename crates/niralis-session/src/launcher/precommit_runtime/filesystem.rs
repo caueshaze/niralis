@@ -121,7 +121,7 @@ pub(crate) fn open_secure_directory(path: &Path) -> io::Result<File> {
     let raw = unsafe {
         libc::open(
             c"/".as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
         )
     };
     if raw < 0 {
@@ -129,8 +129,9 @@ pub(crate) fn open_secure_directory(path: &Path) -> io::Result<File> {
     }
     let root = File::from(unsafe { OwnedFd::from_raw_fd(raw) });
     let root_meta = root.metadata()?;
-    if !allow_non_root_test_storage()
-        && (root_meta.uid() != 0 || root_meta.gid() != 0 || root_meta.mode() & 0o022 != 0)
+    if !root_meta.is_dir()
+        || (!allow_non_root_test_storage()
+            && (root_meta.uid() != 0 || root_meta.gid() != 0 || root_meta.mode() & 0o022 != 0))
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -157,13 +158,13 @@ pub(crate) fn open_secure_directory(path: &Path) -> io::Result<File> {
         };
         let name = CString::new(name.as_bytes())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in path"))?;
-        let mut raw = unsafe {
-            libc::openat(
-                dir.as_raw_fd(),
-                name.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
+        let final_component = index + 1 == components.len();
+        let flags = if final_component {
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC
+        } else {
+            libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC
         };
+        let mut raw = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
         if raw < 0 && io::Error::last_os_error().kind() == io::ErrorKind::NotFound {
             if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o700) } < 0 {
                 let error = io::Error::last_os_error();
@@ -171,13 +172,7 @@ pub(crate) fn open_secure_directory(path: &Path) -> io::Result<File> {
                     return Err(error);
                 }
             }
-            raw = unsafe {
-                libc::openat(
-                    dir.as_raw_fd(),
-                    name.as_ptr(),
-                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                )
-            };
+            raw = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
         }
         if raw < 0 {
             return Err(io::Error::last_os_error());
@@ -185,13 +180,14 @@ pub(crate) fn open_secure_directory(path: &Path) -> io::Result<File> {
         let next = unsafe { OwnedFd::from_raw_fd(raw) };
         let stat = File::from(next);
         let metadata = stat.metadata()?;
-        let final_component = index + 1 == components.len();
         if !allow_non_root_test_storage()
-            && (metadata.uid() != 0
+            && (!metadata.is_dir()
+                || metadata.uid() != 0
                 || metadata.gid() != 0
                 || metadata.mode() & 0o022 != 0
                 || (final_component && metadata.mode() & 0o077 != 0))
-            || (allow_non_root_test_storage() && final_component && metadata.mode() & 0o022 != 0)
+            || (allow_non_root_test_storage()
+                && (!metadata.is_dir() || (final_component && metadata.mode() & 0o022 != 0)))
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,

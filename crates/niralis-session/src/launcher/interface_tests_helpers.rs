@@ -107,7 +107,7 @@ fn prepare_control_root(root: &Path) -> Result<(), SessionError> {
     let run_fd = unsafe {
         libc::open(
             c"/run".as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
         )
     };
     if run_fd < 0 {
@@ -115,14 +115,18 @@ fn prepare_control_root(root: &Path) -> Result<(), SessionError> {
     }
     let run = fs::File::from(unsafe { OwnedFd::from_raw_fd(run_fd) });
     let run_meta = run.metadata().map_err(|_| SessionError::WorkerIoFailed)?;
-    if run_meta.uid() != 0 || run_meta.gid() != 0 || run_meta.mode() & 0o022 != 0 {
+    if !run_meta.is_dir()
+        || run_meta.uid() != 0
+        || run_meta.gid() != 0
+        || run_meta.mode() & 0o022 != 0
+    {
         return Err(SessionError::WorkerIoFailed);
     }
     let parent_fd = unsafe {
         libc::openat(
             run.as_raw_fd(),
             c"niralis".as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
         )
     };
     if parent_fd < 0 {
@@ -132,7 +136,7 @@ fn prepare_control_root(root: &Path) -> Result<(), SessionError> {
     let parent_meta = parent
         .metadata()
         .map_err(|_| SessionError::WorkerIoFailed)?;
-    if parent_meta.uid() != 0 || parent_meta.mode() & 0o022 != 0 {
+    if !parent_meta.is_dir() || parent_meta.uid() != 0 || parent_meta.mode() & 0o022 != 0 {
         return Err(SessionError::WorkerIoFailed);
     }
     let mut fd = unsafe {
@@ -159,7 +163,11 @@ fn prepare_control_root(root: &Path) -> Result<(), SessionError> {
     }
     let child = fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
     let metadata = child.metadata().map_err(|_| SessionError::WorkerIoFailed)?;
-    if metadata.uid() != 0 || metadata.gid() != 0 || metadata.mode() & 0o077 != 0 {
+    if !metadata.is_dir()
+        || metadata.uid() != 0
+        || metadata.gid() != 0
+        || metadata.mode() & 0o077 != 0
+    {
         return Err(SessionError::WorkerIoFailed);
     }
     Ok(())

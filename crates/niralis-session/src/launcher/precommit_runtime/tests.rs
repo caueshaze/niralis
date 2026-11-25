@@ -2,6 +2,9 @@ use super::*;
 use std::process::Command;
 use tempfile::tempdir;
 
+#[path = "secure_directory_tests.rs"]
+mod secure_directory_tests;
+
 #[test]
 fn reserved_record_round_trips_and_removes_exact_file() {
     let root = tempdir().unwrap();
@@ -157,6 +160,20 @@ fn symlink_in_ancestor_and_lock_is_rejected() {
     let lock = root.path().join("symlink-lock");
     symlink(root.path().join("other"), &lock).unwrap();
     assert!(PreCommitRuntimeStore::open(root.path().join("records"), lock).is_err());
+}
+
+#[test]
+fn final_pinned_directory_handle_is_rdonly_and_supports_direct_fsync() {
+    use std::os::fd::AsRawFd;
+
+    let root = tempdir().unwrap();
+    let directory = root.path().join("records");
+    let handle = super::filesystem::open_secure_directory(&directory).unwrap();
+    let flags = unsafe { libc::fcntl(handle.as_raw_fd(), libc::F_GETFL) };
+    assert!(flags >= 0);
+    assert_eq!(flags & libc::O_PATH, 0);
+    assert_eq!(flags & libc::O_ACCMODE, libc::O_RDONLY);
+    handle.sync_all().unwrap();
 }
 
 #[test]
