@@ -91,7 +91,7 @@ impl WorkerSessionLauncher {
     }
 
     #[cfg(test)]
-    pub(crate) fn new_persistent_with_precommit_store_for_test(
+    pub(in crate::launcher) fn new_persistent_with_precommit_store_for_test(
         worker_path: PathBuf,
         session_child_path: PathBuf,
         session_probe_path: PathBuf,
