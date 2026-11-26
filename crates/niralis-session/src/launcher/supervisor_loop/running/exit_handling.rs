@@ -47,10 +47,29 @@ impl SupervisorLoopState {
                     .resolve_clean_worker_record(&worker.record.seat, &worker.record.lifecycle_id)
                     .is_ok()
             {
-                info!(worker_id = %worker.worker_id, "supervisor finalized prepared VT after exact worker reap");
-                let _ = self
+                match self
                     .admission
-                    .release_running_after_a3_finalization(worker.admission);
+                    .release_running_after_a3_finalization(worker.admission)
+                {
+                    Ok(super::admission::ReleaseOutcome::FreePublished { .. }) => {}
+                    Ok(super::admission::ReleaseOutcome::SeatAbsent {
+                        seat,
+                        lifecycle_id,
+                        seat_generation,
+                    }) => warn!(
+                        seat = %seat,
+                        lifecycle_id = %lifecycle_id,
+                        seat_generation,
+                        "normal logout finalized but seat is absent; Free was not published"
+                    ),
+                    Err(error) => warn!(
+                        seat = %worker.record.seat,
+                        lifecycle_id = %worker.record.lifecycle_id,
+                        seat_generation = worker.record.seat_generation,
+                        ?error,
+                        "normal logout finalized but seat release was rejected"
+                    ),
+                }
                 return;
             }
             let reason = result.err().unwrap_or(SupervisorRecoveryError::InvalidRecord);

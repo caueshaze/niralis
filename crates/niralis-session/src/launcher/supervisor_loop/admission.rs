@@ -62,6 +62,20 @@ pub(in crate::launcher) struct RunningSeatReceipt {
     generation: u64,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::launcher) enum ReleaseOutcome {
+    FreePublished {
+        seat: String,
+        lifecycle_id: String,
+        seat_generation: u64,
+    },
+    SeatAbsent {
+        seat: String,
+        lifecycle_id: String,
+        seat_generation: u64,
+    },
+}
+
 #[derive(Debug)]
 pub(in crate::launcher) struct RecoverySeatReceipt {
     seat: String,
@@ -545,7 +559,7 @@ impl SeatRegistry {
     pub(in crate::launcher) fn release_running_after_a3_finalization(
         &mut self,
         receipt: RunningSeatReceipt,
-    ) -> Result<(), SessionError> {
+    ) -> Result<ReleaseOutcome, SessionError> {
         let seat = receipt.seat().to_owned();
         self.existing_mut(&seat)?
             .release_running_after_a3_finalization(receipt)
@@ -967,17 +981,37 @@ impl SeatAdmissionController {
     pub(super) fn release_running_after_a3_finalization(
         &mut self,
         receipt: RunningSeatReceipt,
-    ) -> Result<(), SessionError> {
+    ) -> Result<ReleaseOutcome, SessionError> {
         if receipt.seat != self.seat
             || receipt.generation != self.generation
             || !matches!(&self.lifecycle, SeatLifecycle::Active { lifecycle_id } if lifecycle_id == &receipt.lifecycle_id)
         {
             return Err(SessionError::SessionSeatUnavailable);
         }
-        if self.present {
-            self.lifecycle = SeatLifecycle::Free;
+        if !self.present {
+            return Ok(ReleaseOutcome::SeatAbsent {
+                seat: self.seat.clone(),
+                lifecycle_id: receipt.lifecycle_id,
+                seat_generation: self.generation,
+            });
         }
-        Ok(())
+        self.lifecycle = SeatLifecycle::Free;
+        let seat = self.seat.clone();
+        let lifecycle_id = receipt.lifecycle_id;
+        let seat_generation = self.generation;
+        tracing::info!(
+            event = "seat_free_published",
+            seat = %seat,
+            lifecycle_id = %lifecycle_id,
+            seat_generation,
+            origin = "normal_logout",
+            "seat lifecycle Free published after normal logout"
+        );
+        Ok(ReleaseOutcome::FreePublished {
+            seat,
+            lifecycle_id,
+            seat_generation,
+        })
     }
 
     pub(in crate::launcher) fn is_free(&self) -> bool {
@@ -1361,5 +1395,159 @@ pub(crate) mod admin_receipt_tests {
         assert!(controller
             .release_after_admin_finalization(receipt("recovery-lifecycle", 1, "record"))
             .is_ok());
+    }
+}
+
+#[cfg(test)]
+mod running_release_tests {
+    use super::*;
+    use std::io::{self, Write};
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::fmt::MakeWriter;
+
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+
+    struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for CaptureWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for Capture {
+        type Writer = CaptureWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            CaptureWriter(Arc::clone(&self.0))
+        }
+    }
+
+    fn capture_events(run: impl FnOnce()) -> String {
+        let capture = Capture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(capture.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, run);
+        let bytes = capture.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    fn active() -> (SeatAdmissionController, RunningSeatReceipt) {
+        let mut controller = SeatAdmissionController::new("seat0", SeatLifecycle::Free);
+        let lease = controller
+            .reserve(
+                "lifecycle".into(),
+                RecoveryAdmissionState::Clear,
+                CapturedPreviousVt { number: 1 },
+            )
+            .unwrap();
+        let (pending, _) = controller
+            .promote(lease, RecoveryAdmissionState::Clear)
+            .unwrap();
+        let committed = controller
+            .commit(pending, RecoveryAdmissionState::Clear)
+            .unwrap();
+        let receipt = controller.promote_committed_to_running(committed).unwrap();
+        (controller, receipt)
+    }
+
+    #[test]
+    fn valid_running_receipt_reports_exact_free_publication() {
+        let (mut controller, receipt) = active();
+        let mut outcome = None;
+        let output = capture_events(|| {
+            outcome = Some(controller.release_running_after_a3_finalization(receipt));
+        });
+        assert_eq!(
+            outcome,
+            Some(Ok(ReleaseOutcome::FreePublished {
+                seat: "seat0".into(),
+                lifecycle_id: "lifecycle".into(),
+                seat_generation: 1,
+            }))
+        );
+        assert_eq!(output.matches("seat_free_published").count(), 1);
+        for field in [
+            "seat=seat0",
+            "lifecycle_id=lifecycle",
+            "seat_generation=1",
+            "origin=\"normal_logout\"",
+        ] {
+            assert!(output.contains(field), "missing {field} in {output}");
+        }
+        assert!(controller.is_free());
+    }
+
+    #[test]
+    fn absent_seat_is_distinct_and_preserves_active_lifecycle() {
+        let (mut controller, receipt) = active();
+        controller.present = false;
+        let mut outcome = None;
+        let output = capture_events(|| {
+            outcome = Some(controller.release_running_after_a3_finalization(receipt));
+        });
+        assert_eq!(
+            outcome,
+            Some(Ok(ReleaseOutcome::SeatAbsent {
+                seat: "seat0".into(),
+                lifecycle_id: "lifecycle".into(),
+                seat_generation: 1,
+            }))
+        );
+        assert!(!output.contains("seat_free_published"));
+        assert!(
+            matches!(controller.lifecycle, SeatLifecycle::Active { ref lifecycle_id } if lifecycle_id == "lifecycle")
+        );
+    }
+
+    #[test]
+    fn mismatched_receipts_and_duplicate_release_do_not_publish() {
+        let (mut controller, receipt) = active();
+        let output = capture_events(|| {
+            for invalid in [
+                RunningSeatReceipt {
+                    seat: "other-seat".into(),
+                    lifecycle_id: "lifecycle".into(),
+                    generation: 1,
+                },
+                RunningSeatReceipt {
+                    seat: "seat0".into(),
+                    lifecycle_id: "lifecycle".into(),
+                    generation: 2,
+                },
+                RunningSeatReceipt {
+                    seat: "seat0".into(),
+                    lifecycle_id: "other-lifecycle".into(),
+                    generation: 1,
+                },
+            ] {
+                assert_eq!(
+                    controller.release_running_after_a3_finalization(invalid),
+                    Err(SessionError::SessionSeatUnavailable)
+                );
+                assert!(!controller.is_free());
+            }
+            assert!(matches!(
+                controller.release_running_after_a3_finalization(receipt),
+                Ok(ReleaseOutcome::FreePublished { .. })
+            ));
+            assert_eq!(
+                controller.release_running_after_a3_finalization(RunningSeatReceipt {
+                    seat: "seat0".into(),
+                    lifecycle_id: "lifecycle".into(),
+                    generation: 1,
+                }),
+                Err(SessionError::SessionSeatUnavailable)
+            );
+        });
+        assert_eq!(output.matches("seat_free_published").count(), 1);
     }
 }
