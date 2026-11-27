@@ -60,6 +60,10 @@ fi
 selinux_mode="$(sudo getenforce 2>/dev/null)" || die 'cannot inspect SELinux mode'
 if [[ "$selinux_mode" == Enforcing || "$selinux_mode" == Permissive ]]; then
     [[ -s "$release_root/selinux/niralis.pp" ]] || die 'missing compiled selinux/niralis.pp'
+    [[ -f "$script_dir/check-selinux-package.py" ]] || die 'missing SELinux package checker'
+    command -v semodule_unpackage >/dev/null 2>&1 || die 'semodule_unpackage is required'
+    python3 "$script_dir/check-selinux-package.py" "$release_root/selinux/niralis.pp" ||
+        die 'compiled SELinux policy lacks required file contexts'
     [[ -f "$release_root/selinux/manage_default_contexts.py" ]] || die 'missing SELinux context manager'
     for tool in semodule restorecon matchpathcon python3; do
         command -v "$tool" >/dev/null 2>&1 || die "$tool is required by SELinux installation"

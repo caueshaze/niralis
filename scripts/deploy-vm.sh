@@ -33,7 +33,8 @@ command -v scp >/dev/null || die 'scp is required'
 "$run_format" && cargo fmt --all -- --check
 "$run_tests" && cargo test --workspace
 "$run_build" && cargo build --release --workspace
-make -C selinux all
+make -B -C selinux all
+python3 scripts/check-selinux-package.py selinux/niralis.pp
 
 for artifact in niralisd niralisctl niralis-session-worker niralis-session-child niralis-session-probe; do
     [[ -x "target/release/$artifact" ]] || die "missing artifact: target/release/$artifact"
@@ -52,8 +53,10 @@ mkdir -p "$stage/systemd/tmpfiles.d"
 cp systemd/tmpfiles.d/niralis.conf "$stage/systemd/tmpfiles.d/niralis.conf"
 cp config/pam/niralis "$stage/config/pam/niralis"
 cp selinux/niralis.pp "$stage/selinux/niralis.pp"
+cp scripts/check-selinux-package.py "$stage/scripts/check-selinux-package.py"
 cp selinux/manage_default_contexts.py "$stage/selinux/manage_default_contexts.py"
 cp scripts/install-vm.sh "$stage/scripts/install-vm.sh"
+cp scripts/installer-common.sh "$stage/scripts/installer-common.sh"
 tar -C "$stage" -czf "$bundle" target systemd config selinux scripts
 
 checksum=$(sha256sum "$bundle" | awk '{print $1}')
