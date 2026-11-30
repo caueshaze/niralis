@@ -1,16 +1,25 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use super::catalog::{
-    SessionCatalog, SessionCatalogGeneration, SessionId, ValidatedSessionSelection,
+use niralis_protocol::SessionInfo;
+
+use super::authority::{
+    LaunchMode, LaunchModeSelector, PreparedLaunchPayload, ResolvedSessionLaunch,
+    SessionCatalogAuthorityId,
+};
+use super::catalog::{SessionCatalog, ValidatedSessionSelection};
+use super::catalog_types::{
+    PreparedSessionLaunch, SessionCatalogGeneration, SessionId, ValidatedSessionEntry,
 };
 use super::identity::{content_digest, executable_identity, file_identity};
 use super::launch;
-use super::{PreparedSessionLaunch, ResolvedSessionLaunchSpec, SessionDirectory};
+use super::ResolvedSessionLaunchSpec;
 use crate::DiscoveryError;
-use niralis_protocol::SessionInfo;
 
 impl ValidatedSessionSelection {
+    pub fn authority_id(&self) -> SessionCatalogAuthorityId {
+        self.authority_id
+    }
     pub fn generation(&self) -> SessionCatalogGeneration {
         self.generation
     }
@@ -36,6 +45,8 @@ impl ValidatedSessionSelection {
         environment: Vec<(OsString, OsString)>,
         working_directory: PathBuf,
     ) -> Result<PreparedSessionLaunch, DiscoveryError> {
+        self.active_authority
+            .ensure_active(self.authority_id, self.generation)?;
         if !working_directory.is_absolute() {
             return Err(DiscoveryError::SessionSelectionChanged);
         }
@@ -67,8 +78,12 @@ impl ValidatedSessionSelection {
         {
             return Err(DiscoveryError::SessionSelectionChanged);
         }
+        self.active_authority
+            .ensure_active(self.authority_id, self.generation)?;
         Ok(PreparedSessionLaunch {
             profile: None,
+            launch_mode: LaunchMode::Traditional,
+            authority_id: self.authority_id,
             session_id: self.entry.session_id,
             catalog_generation: self.generation,
             desktop_entry_identity: identity,
@@ -88,21 +103,26 @@ impl SessionCatalog {
         &self,
         selection: &ValidatedSessionSelection,
     ) -> Result<ResolvedSessionLaunchSpec, DiscoveryError> {
-        if selection.generation != self.generation {
+        self.ensure_active()?;
+        if selection.authority_id != self.authority_id || selection.generation != self.generation {
             return Err(DiscoveryError::StaleSessionSelection);
         }
         selection.prepare_launch()?;
+        self.ensure_active()?;
         Ok(selection.launch_spec().clone())
     }
 
     pub fn select(&self, id: SessionId) -> Result<ValidatedSessionSelection, DiscoveryError> {
+        self.ensure_active()?;
         self.entries
             .iter()
             .find(|entry| entry.session_id == id)
             .cloned()
             .map(|entry| ValidatedSessionSelection {
                 entry,
+                authority_id: self.authority_id,
                 generation: self.generation,
+                active_authority: self.active_authority.clone(),
                 config: self.config.clone(),
             })
             .ok_or(DiscoveryError::StaleSessionSelection)
@@ -112,56 +132,69 @@ impl SessionCatalog {
         &self,
         public_id: &str,
     ) -> Result<ValidatedSessionSelection, DiscoveryError> {
+        self.ensure_active()?;
         let id = self
-            .entries
-            .iter()
-            .find(|entry| entry.session.id == public_id)
-            .map(|entry| entry.session_id)
-            .ok_or(DiscoveryError::StaleSessionSelection)?;
+            .find_unique_entry(public_id)?
+            .ok_or(DiscoveryError::StaleSessionSelection)?
+            .session_id;
         self.select(id)
     }
-}
 
-impl SessionDirectory for SessionCatalog {
-    fn configured_session_id(&self, name: &str) -> Result<Option<String>, DiscoveryError> {
+    pub(super) fn find_unique_entry(
+        &self,
+        public_id: &str,
+    ) -> Result<Option<&ValidatedSessionEntry>, DiscoveryError> {
         let mut matches = self
             .entries
             .iter()
-            .filter(|entry| entry.launch_spec().session.id == name);
-        let Some(entry) = matches.next() else {
+            .filter(|entry| entry.session.id == public_id);
+        let Some(first) = matches.next() else {
             return Ok(None);
         };
         if matches.next().is_some() {
             return Err(DiscoveryError::DuplicateSessionIdentity);
         }
-        Ok(Some(entry.session.id.clone()))
+        Ok(Some(first))
     }
 
-    fn list_sessions(&self) -> Result<Vec<SessionInfo>, DiscoveryError> {
-        Ok(self.public_sessions())
-    }
-    fn find_session(&self, id: &str) -> Result<Option<SessionInfo>, DiscoveryError> {
-        Ok(self
-            .entries
-            .iter()
-            .find(|entry| entry.session.id == id)
-            .map(|entry| entry.session.clone()))
-    }
-    fn resolve_launch_spec(
+    pub fn resolve_launch_for_mode(
         &self,
         id: &str,
-    ) -> Result<Option<ResolvedSessionLaunchSpec>, DiscoveryError> {
-        let Some(entry) = self.entries.iter().find(|entry| entry.session.id == id) else {
+        mode: &LaunchModeSelector,
+    ) -> Result<Option<ResolvedSessionLaunch>, DiscoveryError> {
+        self.ensure_active()?;
+        let Some(entry) = self.find_unique_entry(id)? else {
             return Ok(None);
         };
-        let selection = self.select(entry.session_id)?;
-        selection.prepare_launch()?;
-        Ok(Some(selection.launch_spec().clone()))
-    }
-    fn prepare_launch(&self, id: &str) -> Result<Option<PreparedSessionLaunch>, DiscoveryError> {
-        let Some(entry) = self.entries.iter().find(|entry| entry.session.id == id) else {
-            return Ok(None);
+        let resolved = match mode {
+            LaunchModeSelector::Traditional => {
+                let selection = self.select(entry.session_id)?;
+                let prepared = selection.prepare_launch()?;
+                ResolvedSessionLaunch {
+                    mode: LaunchMode::Traditional,
+                    authority_id: Some(self.authority_id),
+                    catalog_generation: Some(self.generation),
+                    payload: PreparedLaunchPayload::Traditional {
+                        launch_spec: selection.launch_spec().clone(),
+                        prepared_launch: Some(prepared),
+                    },
+                }
+            }
+            LaunchModeSelector::TrustedProfile { profile_id } => {
+                let selection = self.select_trusted_profile(entry.session_id, profile_id)?;
+                let prepared = self.prepare_trusted_profile(&selection)?;
+                ResolvedSessionLaunch {
+                    mode: LaunchMode::TrustedProfile,
+                    authority_id: Some(self.authority_id),
+                    catalog_generation: Some(self.generation),
+                    payload: PreparedLaunchPayload::TrustedProfile {
+                        session: entry.session.clone(),
+                        prepared_launch: prepared,
+                    },
+                }
+            }
         };
-        self.select(entry.session_id)?.prepare_launch().map(Some)
+        self.ensure_active()?;
+        Ok(Some(resolved))
     }
 }

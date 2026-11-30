@@ -1,7 +1,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use super::catalog::{ExecutableIdentity, FileIdentity};
+use super::catalog_types::{ExecutableIdentity, FileIdentity};
 
 pub(super) fn file_identity(metadata: &std::fs::Metadata) -> FileIdentity {
     let modified_ns = metadata.modified().ok().and_then(|time| {

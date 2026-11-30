@@ -3,3 +3,4 @@ mod find;
 mod fixtures;
 mod list;
 mod profile;
+mod profile_authority;

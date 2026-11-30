@@ -1,12 +1,15 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use niralis_discovery::{PreparedSessionLaunch, SessionDirectory, UserDirectory};
 use niralis_protocol::NiralisResponse;
 
+use super::launch_binding::{
+    ConsumedLaunchBinding, LaunchBinding, LaunchBindingContext, LaunchBindingError,
+};
 use super::DaemonHandler;
 use crate::connection::GreeterConnectionAuthority;
 use crate::login_backend::LoginBackend;
-use niralis_discovery::{SessionDirectory, UserDirectory};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct TransactionKey {
@@ -17,15 +20,15 @@ pub(super) struct TransactionKey {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct LaunchBinding {
-    pub(super) session_id: u128,
-    pub(super) catalog_generation: u64,
-    pub(super) desktop_entry_digest: [u8; 32],
+pub(super) enum LaunchBindingSlot {
+    Unbound,
+    Bound(Box<LaunchBinding>),
+    Consumed(Box<LaunchBinding>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum TransactionState {
-    PreCommit { launch: Option<LaunchBinding> },
+    PreCommit { launch: LaunchBindingSlot },
     Committed,
 }
 
@@ -33,31 +36,78 @@ pub(super) type TransactionTable = Mutex<HashMap<TransactionKey, TransactionStat
 
 pub(super) fn begin(table: &TransactionTable, binding: &niralis_session::LoginRequestBinding) {
     if let Ok(mut transactions) = table.lock() {
-        transactions.insert(key(binding), TransactionState::PreCommit { launch: None });
+        transactions.insert(
+            key(binding),
+            TransactionState::PreCommit {
+                launch: LaunchBindingSlot::Unbound,
+            },
+        );
     }
 }
 
 pub(super) fn bind_launch(
     table: &TransactionTable,
     binding: &niralis_session::LoginRequestBinding,
-    launch: &niralis_discovery::PreparedSessionLaunch,
-) -> bool {
+    context: &LaunchBindingContext,
+    launch: &PreparedSessionLaunch,
+) -> Result<LaunchBinding, LaunchBindingError> {
+    let launch_binding = LaunchBinding::from_prepared(binding, context, launch)?;
     let Ok(mut transactions) = table.lock() else {
-        return false;
+        return Err(LaunchBindingError::TransactionNotActive);
     };
     let Some(TransactionState::PreCommit { launch: slot }) = transactions.get_mut(&key(binding))
     else {
-        return false;
+        return Err(LaunchBindingError::TransactionNotActive);
     };
-    if slot.is_some() {
-        return false;
+    if !matches!(slot, LaunchBindingSlot::Unbound) {
+        return Err(LaunchBindingError::DuplicateBinding);
     }
-    *slot = Some(LaunchBinding {
-        session_id: launch.session_id().as_u128(),
-        catalog_generation: launch.catalog_generation().as_u64(),
-        desktop_entry_digest: *launch.desktop_entry_digest(),
-    });
-    true
+    *slot = LaunchBindingSlot::Bound(Box::new(launch_binding.clone()));
+    Ok(launch_binding)
+}
+
+pub(super) fn consume_launch<D: SessionDirectory>(
+    table: &TransactionTable,
+    session_directory: &D,
+    binding: &niralis_session::LoginRequestBinding,
+    context: &LaunchBindingContext,
+    launch: &PreparedSessionLaunch,
+) -> Result<ConsumedLaunchBinding, LaunchBindingError> {
+    let _permit = session_directory
+        .acquire_active_launch_permit(launch)
+        .map_err(|_| LaunchBindingError::StaleAuthority)?;
+    let expected = LaunchBinding::from_prepared(binding, context, launch)?;
+    let Ok(mut transactions) = table.lock() else {
+        return Err(LaunchBindingError::TransactionNotActive);
+    };
+    let tx_key = key(binding);
+    let stored = match transactions.get(&tx_key) {
+        Some(TransactionState::PreCommit {
+            launch: LaunchBindingSlot::Bound(stored),
+        }) => (**stored).clone(),
+        Some(TransactionState::PreCommit {
+            launch: LaunchBindingSlot::Unbound,
+        }) => return Err(LaunchBindingError::UnboundTransaction),
+        Some(TransactionState::PreCommit {
+            launch: LaunchBindingSlot::Consumed(_),
+        }) => return Err(LaunchBindingError::DuplicateConsumption),
+        Some(TransactionState::Committed) | None => {
+            return Err(LaunchBindingError::TransactionNotActive);
+        }
+    };
+    if stored.validate_contract().is_err() {
+        transactions.remove(&tx_key);
+        return Err(LaunchBindingError::InvalidContract);
+    }
+    if stored != expected {
+        transactions.remove(&tx_key);
+        return Err(LaunchBindingError::IdentityMismatch);
+    }
+    let Some(TransactionState::PreCommit { launch: slot }) = transactions.get_mut(&tx_key) else {
+        return Err(LaunchBindingError::TransactionNotActive);
+    };
+    *slot = LaunchBindingSlot::Consumed(Box::new(stored.clone()));
+    Ok(ConsumedLaunchBinding::from_binding(stored))
 }
 
 pub(super) fn finish(
@@ -141,8 +191,6 @@ where
         .unwrap_or(false);
     if removed {
         let _ = handler.login_backend.cancel_login(&binding);
-    }
-    if removed {
         NiralisResponse::Error {
             message: "login cancelled".to_owned(),
         }
@@ -153,7 +201,7 @@ where
     }
 }
 
-fn key(binding: &niralis_session::LoginRequestBinding) -> TransactionKey {
+pub(super) fn key(binding: &niralis_session::LoginRequestBinding) -> TransactionKey {
     TransactionKey {
         connection_id: binding.connection_id.clone(),
         epoch: binding.connection_epoch,

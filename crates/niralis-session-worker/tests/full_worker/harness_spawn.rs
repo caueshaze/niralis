@@ -118,11 +118,11 @@ impl FullWorker {
                     },
                 },
                 connection: None,
-                launch_plan: Box::new(SessionExecPlan {
-                    source_path: b"/niri.desktop".to_vec(),
-                    executable: b"/bin/true".to_vec(),
-                    argv: vec![b"true".to_vec()],
-                }),
+                launch_plan: Box::new(SessionExecPlan::traditional(
+                    b"/niri.desktop".to_vec(),
+                    b"/bin/true".to_vec(),
+                    vec![b"true".to_vec()],
+                )),
                 pam_service: "niralis-fixture".into(),
                 password: WorkerSecret::new("fixture-secret".into()),
                 session_child_path: Box::new("/fixture/session-child".into()),

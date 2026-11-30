@@ -1,8 +1,10 @@
 mod contracts;
+mod launch_binding;
 mod login;
 mod rate_limit;
 mod transactions;
 pub use contracts::{RecoveryAdminHandler, RequestHandler};
+pub(crate) use launch_binding::{ConsumedLaunchBinding, LaunchBindingContext};
 include!("conversation.rs");
 
 #[cfg(test)]
@@ -24,6 +26,8 @@ pub struct DaemonHandler<L, U, D> {
     session_directory: D,
     rate_limiter: std::sync::Mutex<LoginRateLimiter>,
     transactions: transactions::TransactionTable,
+    #[cfg(test)]
+    pre_consume_hook: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl<L, U, D> DaemonHandler<L, U, D>
@@ -45,7 +49,24 @@ where
             session_directory,
             rate_limiter: std::sync::Mutex::new(rate_limiter),
             transactions: transactions::TransactionTable::new(std::collections::HashMap::new()),
+            #[cfg(test)]
+            pre_consume_hook: std::sync::Mutex::new(None),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_pre_consume_hook(&self, hook: impl FnOnce() + Send + 'static) {
+        if let Ok(mut slot) = self.pre_consume_hook.lock() {
+            *slot = Some(Box::new(hook));
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_pre_consume_hook(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        self.pre_consume_hook
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
     }
 }
 

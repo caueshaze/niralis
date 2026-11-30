@@ -19,11 +19,11 @@ fn request() -> SessionRequest {
 }
 
 fn plan() -> SessionExecPlan {
-    SessionExecPlan {
-        source_path: b"/source.desktop".to_vec(),
-        executable: b"/bin/true".to_vec(),
-        argv: vec![b"true".to_vec()],
-    }
+    SessionExecPlan::traditional(
+        b"/source.desktop".to_vec(),
+        b"/bin/true".to_vec(),
+        vec![b"true".to_vec()],
+    )
 }
 
 fn launcher_for(bin: &str) -> WorkerSessionLauncher {

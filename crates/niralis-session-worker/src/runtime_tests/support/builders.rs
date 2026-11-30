@@ -31,11 +31,11 @@ pub(super) fn request() -> WorkerEnvelope<WorkerRequest> {
             worker_id: String::new(),
             launcher_pid: 0,
             transaction: Box::new(niralis_session::WorkerTransactionIdentity { transaction_id: "fixture-worker".into(), admission_attempt_id: 1, lifecycle_id: "fixture-worker".into(), seat: "seat0".into(), seat_generation: 1, stage: "reserved".into() }),
-            launch_plan: Box::new(niralis_session::SessionExecPlan {
-                source_path: b"/niri.desktop".to_vec(),
-                executable: b"/bin/true".to_vec(),
-                argv: vec![b"true".to_vec()],
-            }),
+            launch_plan: Box::new(niralis_session::SessionExecPlan::traditional(
+                b"/niri.desktop".to_vec(),
+                b"/bin/true".to_vec(),
+                vec![b"true".to_vec()],
+            )),
         }),
     }
 }

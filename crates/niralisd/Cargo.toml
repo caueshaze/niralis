@@ -23,6 +23,7 @@ tracing-subscriber.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+niralis-discovery = { workspace = true, features = ["test-fixtures"] }
 tempfile.workspace = true
 
 [[bin]]

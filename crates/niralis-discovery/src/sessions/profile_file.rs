@@ -127,7 +127,7 @@ fn capture_at_with(
     Err(failure())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub(super) fn capture_fixture(
     root: &Path,
     path: &Path,

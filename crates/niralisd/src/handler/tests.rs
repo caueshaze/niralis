@@ -4,3 +4,7 @@ mod requests;
 mod support;
 
 mod catalog_integration;
+mod profile_backend_barriers;
+mod profile_barriers;
+mod profile_binding;
+mod profile_support;

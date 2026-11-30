@@ -36,11 +36,11 @@ fn real_launcher_stdin_eof_is_benign_and_dedicated_ack_allows_commit() {
             kind: SessionKind::Wayland,
         },
     };
-    let plan = SessionExecPlan {
-        source_path: b"/niri.desktop".to_vec(),
-        executable: b"/bin/true".to_vec(),
-        argv: vec![b"true".to_vec()],
-    };
+    let plan = SessionExecPlan::traditional(
+        b"/niri.desktop".to_vec(),
+        b"/bin/true".to_vec(),
+        vec![b"true".to_vec()],
+    );
     let (started, _runtime_id) = launcher
         .start_pam_session_for_test(
             request.clone(),

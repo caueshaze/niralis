@@ -1,4 +1,6 @@
 mod error;
+#[cfg(test)]
+mod exec_plan_contract_tests;
 mod launcher;
 mod mock;
 mod pam_conversation;
@@ -43,13 +45,15 @@ pub use pam_conversation::{
     PamPrompt, PendingPamPrompt,
 };
 pub use protocol::{
-    ControlTransactionIdentity, PayloadScopeIdentity, PayloadScopeRecoveryReason, SessionExecPlan,
-    SessionExecPlanValidationError, TerminalVtCleanupResult, VtCleanupInspectionFailure,
-    VtCleanupInspectionStage, VtCleanupSnapshot, VtModeSnapshot, VtTargetStateSnapshot,
-    WorkerControlRequest, WorkerEnvelope, WorkerErrorCode, WorkerPamSessionRequest, WorkerRequest,
-    WorkerResponse, WorkerSessionFailureCode, WorkerTransactionIdentity,
-    FIXTURE_SUPERVISOR_READ_FD_ENV, FIXTURE_SUPERVISOR_TRANSPORT_ENV,
+    ControlTransactionIdentity, PayloadScopeIdentity, PayloadScopeRecoveryReason,
+    SerializedFileIdentity, SessionExecPlan, SessionExecPlanMode, SessionExecPlanValidationError,
+    SessionPlanDigestAlgorithm, TerminalVtCleanupResult, TrustedProfileExecContract,
+    VtCleanupInspectionFailure, VtCleanupInspectionStage, VtCleanupSnapshot, VtModeSnapshot,
+    VtTargetStateSnapshot, WorkerControlRequest, WorkerEnvelope, WorkerErrorCode,
+    WorkerPamSessionRequest, WorkerRequest, WorkerResponse, WorkerSessionFailureCode,
+    WorkerTransactionIdentity, FIXTURE_SUPERVISOR_READ_FD_ENV, FIXTURE_SUPERVISOR_TRANSPORT_ENV,
     FIXTURE_SUPERVISOR_WRITE_FD_ENV, MAX_WORKER_CONTROL_MESSAGE_BYTES, MAX_WORKER_MESSAGE_BYTES,
+    SESSION_EXEC_PLAN_CONTRACT_VERSION, TRUSTED_PROFILE_EXEC_CONTRACT_VERSION,
     WORKER_CONTROL_PROTOCOL_VERSION, WORKER_PROTOCOL_VERSION, WORKER_SUPERVISOR_FD_ENV,
 };
 pub use recovery_admin::*;

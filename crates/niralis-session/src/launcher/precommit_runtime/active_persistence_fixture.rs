@@ -106,11 +106,11 @@ pub(super) fn login_request(seat: &str, attempt_id: u64) -> crate::Unauthenticat
             kind: niralis_protocol::SessionKind::Wayland,
         },
         attempt_id,
-        launch_plan: Some(crate::SessionExecPlan {
-            source_path: b"/fixture/niri.desktop".to_vec(),
-            executable: b"/bin/true".to_vec(),
-            argv: vec![b"true".to_vec()],
-        }),
+        launch_plan: Some(crate::SessionExecPlan::traditional(
+            b"/fixture/niri.desktop".to_vec(),
+            b"/bin/true".to_vec(),
+            vec![b"true".to_vec()],
+        )),
         pam_service: Some("niralis".into()),
         connection: Some(crate::LoginRequestBinding {
             connection_id: format!("conn-{attempt_id}"),

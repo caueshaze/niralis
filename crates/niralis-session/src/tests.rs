@@ -51,11 +51,11 @@ fn worker_request_round_trip_preserves_wayland_x11_and_secret() {
                     seat_generation: 1,
                     stage: "reserved".into(),
                 }),
-                launch_plan: Box::new(SessionExecPlan {
-                    source_path: b"/usr/share/wayland-sessions/niri.desktop".to_vec(),
-                    executable: b"/usr/bin/niri".to_vec(),
-                    argv: vec![b"niri".to_vec(), b"--session".to_vec()],
-                }),
+                launch_plan: Box::new(SessionExecPlan::traditional(
+                    b"/usr/share/wayland-sessions/niri.desktop".to_vec(),
+                    b"/usr/bin/niri".to_vec(),
+                    vec![b"niri".to_vec(), b"--session".to_vec()],
+                )),
             }),
         })
         .expect("request should serialize");

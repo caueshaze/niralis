@@ -1,10 +1,14 @@
+mod authority;
 mod catalog;
+mod catalog_directory;
+mod catalog_types;
 mod desktop_entry;
 mod discovery;
 mod identity;
 mod launch;
 mod prepared;
 mod profile;
+mod profile_catalog;
 mod profile_file;
 mod trust;
 
@@ -18,9 +22,14 @@ use niralis_protocol::SessionInfo;
 
 use crate::DiscoveryError;
 
-pub use catalog::{
-    ExecutableIdentity, FileIdentity, PreparedSessionLaunch, SessionCatalog,
-    SessionCatalogGeneration, SessionId, ValidatedSessionEntry, ValidatedSessionSelection,
+pub use authority::{
+    ActiveLaunchPermit, LaunchMode, LaunchModeSelector, PreparedLaunchPayload,
+    ResolvedSessionLaunch, SessionCatalogAuthorityId,
+};
+pub use catalog::{SessionCatalog, ValidatedSessionSelection};
+pub use catalog_types::{
+    ExecutableIdentity, FileIdentity, PreparedSessionLaunch, SessionCatalogGeneration, SessionId,
+    ValidatedSessionEntry,
 };
 pub use profile::{TrustedProfileSelection, TrustedSessionProfile};
 
@@ -41,6 +50,48 @@ pub trait SessionDirectory: Send + Sync {
 
     fn prepare_launch(&self, _id: &str) -> Result<Option<PreparedSessionLaunch>, DiscoveryError> {
         Ok(None)
+    }
+
+    fn resolve_session_launch(
+        &self,
+        id: &str,
+        mode: &LaunchModeSelector,
+    ) -> Result<Option<ResolvedSessionLaunch>, DiscoveryError> {
+        if !matches!(mode, LaunchModeSelector::Traditional) {
+            return Err(DiscoveryError::InvalidLaunchSpec);
+        }
+        let Some(launch_spec) = self.resolve_launch_spec(id)? else {
+            return Ok(None);
+        };
+        let prepared_launch = self.prepare_launch(id)?;
+        if prepared_launch.as_ref().is_some_and(|plan| {
+            plan.launch_mode() != LaunchMode::Traditional || plan.profile().is_some()
+        }) {
+            return Err(DiscoveryError::InvalidLaunchSpec);
+        }
+        let authority_id = prepared_launch.as_ref().map(|plan| plan.authority_id());
+        let catalog_generation = prepared_launch
+            .as_ref()
+            .map(|plan| plan.catalog_generation());
+        Ok(Some(ResolvedSessionLaunch {
+            mode: LaunchMode::Traditional,
+            authority_id,
+            catalog_generation,
+            payload: PreparedLaunchPayload::Traditional {
+                launch_spec,
+                prepared_launch,
+            },
+        }))
+    }
+
+    fn acquire_active_launch_permit(
+        &self,
+        prepared: &PreparedSessionLaunch,
+    ) -> Result<ActiveLaunchPermit<'_>, DiscoveryError> {
+        if prepared.launch_mode() == LaunchMode::TrustedProfile || prepared.profile().is_some() {
+            return Err(DiscoveryError::StaleSessionSelection);
+        }
+        Ok(ActiveLaunchPermit::unmanaged())
     }
 }
 
@@ -69,6 +120,21 @@ where
 
     fn prepare_launch(&self, id: &str) -> Result<Option<PreparedSessionLaunch>, DiscoveryError> {
         (**self).prepare_launch(id)
+    }
+
+    fn resolve_session_launch(
+        &self,
+        id: &str,
+        mode: &LaunchModeSelector,
+    ) -> Result<Option<ResolvedSessionLaunch>, DiscoveryError> {
+        (**self).resolve_session_launch(id, mode)
+    }
+
+    fn acquire_active_launch_permit(
+        &self,
+        prepared: &PreparedSessionLaunch,
+    ) -> Result<ActiveLaunchPermit<'_>, DiscoveryError> {
+        (**self).acquire_active_launch_permit(prepared)
     }
 }
 

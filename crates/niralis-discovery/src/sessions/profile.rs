@@ -1,16 +1,18 @@
 //! Explicit profile preparation only. No daemon endpoint enables profile launches.
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::identity::file_identity;
-use super::{
-    FileIdentity, PreparedSessionLaunch, SessionCatalog, SessionCatalogGeneration, SessionId,
-    SessionSourceTrustPolicy, ValidatedSessionSelection,
+use super::authority::SessionCatalogAuthorityId;
+use super::catalog::ValidatedSessionSelection;
+use super::catalog_types::{
+    FileIdentity, SessionCatalogGeneration, SessionId, ValidatedSessionEntry,
 };
-use crate::DiscoveryError;
+use super::identity::file_identity;
+use crate::{DiscoveryError, SessionDiscoveryConfig, SessionSourceTrustPolicy};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,16 +25,17 @@ struct ProfileDocument {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustedSessionProfile {
-    id: String,
-    version: u32,
-    digest: [u8; 32],
-    identity: FileIdentity,
-    path: PathBuf,
-    executable_digest: [u8; 32],
-    executable_identity: FileIdentity,
-    executable: PathBuf,
-    argv: Vec<OsString>,
+    pub(super) id: String,
+    pub(super) version: u32,
+    pub(super) digest: [u8; 32],
+    pub(super) identity: FileIdentity,
+    pub(super) path: PathBuf,
+    pub(super) executable_digest: [u8; 32],
+    pub(super) executable_identity: FileIdentity,
+    pub(super) executable: PathBuf,
+    pub(super) argv: Vec<OsString>,
 }
+
 impl TrustedSessionProfile {
     pub fn id(&self) -> &str {
         &self.id
@@ -43,30 +46,77 @@ impl TrustedSessionProfile {
     pub fn digest(&self) -> &[u8; 32] {
         &self.digest
     }
+    pub fn identity(&self) -> &FileIdentity {
+        &self.identity
+    }
     pub fn path(&self) -> &Path {
         &self.path
+    }
+    pub fn executable_digest(&self) -> &[u8; 32] {
+        &self.executable_digest
+    }
+    pub fn executable_identity(&self) -> &FileIdentity {
+        &self.executable_identity
+    }
+    pub fn executable(&self) -> &Path {
+        &self.executable
+    }
+    pub fn argv(&self) -> &[OsString] {
+        &self.argv
     }
 }
 
 #[derive(Debug)]
 pub struct TrustedProfileSelection {
-    selection: ValidatedSessionSelection,
-    profile: TrustedSessionProfile,
-    policy: SessionSourceTrustPolicy,
-    generation: SessionCatalogGeneration,
+    pub(super) selection: ValidatedSessionSelection,
+    pub(super) profile: TrustedSessionProfile,
+    pub(super) policy: SessionSourceTrustPolicy,
+    pub(super) authority_id: SessionCatalogAuthorityId,
+    pub(super) generation: SessionCatalogGeneration,
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub(super) fixture_root: Option<PathBuf>,
+}
+
+impl TrustedProfileSelection {
+    pub fn authority_id(&self) -> SessionCatalogAuthorityId {
+        self.authority_id
+    }
+    pub fn generation(&self) -> SessionCatalogGeneration {
+        self.generation
+    }
+    pub fn session_id(&self) -> SessionId {
+        self.selection.session_id()
+    }
+    pub fn profile(&self) -> &TrustedSessionProfile {
+        &self.profile
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct RegisteredTrustedProfile {
+    pub session_id: SessionId,
+    pub desktop_source_path: PathBuf,
+    pub desktop_session_name: String,
+    pub profile: TrustedSessionProfile,
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fixture_root: Option<PathBuf>,
+}
+
+pub(super) fn is_valid_profile_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id != "."
+        && id != ".."
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
 fn digest(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
-fn read_profile(
-    path: &Path,
-    policy: SessionSourceTrustPolicy,
-) -> Result<TrustedSessionProfile, DiscoveryError> {
-    read_profile_using(path, policy, super::profile_file::capture)
-}
 
-fn read_profile_using(
+pub(super) fn read_profile_using(
     path: &Path,
     policy: SessionSourceTrustPolicy,
     capture: impl Fn(&Path, usize, bool) -> Result<(Vec<u8>, std::fs::Metadata), DiscoveryError>,
@@ -80,12 +130,7 @@ fn read_profile_using(
     let doc: ProfileDocument =
         serde_json::from_slice(&raw).map_err(|_| DiscoveryError::InvalidLaunchSpec)?;
     if doc.version != 1
-        || doc.id.is_empty()
-        || doc.id.len() > 128
-        || !doc
-            .id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        || !is_valid_profile_id(&doc.id)
         || !doc.executable.is_absolute()
         || doc.argv.is_empty()
         || doc.argv.len() > 64
@@ -99,6 +144,9 @@ fn read_profile_using(
         return Err(DiscoveryError::InvalidLaunchSpec);
     }
     let (exe, exe_meta) = capture(&doc.executable, 256 * 1024 * 1024, true)?;
+    if exe.is_empty() {
+        return Err(DiscoveryError::InvalidLaunchSpec);
+    }
     Ok(TrustedSessionProfile {
         id: doc.id,
         version: doc.version,
@@ -111,94 +159,57 @@ fn read_profile_using(
         argv: doc.argv.into_iter().map(OsString::from).collect(),
     })
 }
-impl SessionCatalog {
-    /// Explicitly select a profile. This does not make it available to the daemon.
-    pub fn select_trusted_profile(
-        &self,
-        session: SessionId,
-        path: &Path,
-    ) -> Result<TrustedProfileSelection, DiscoveryError> {
-        self.select_profile_using(session, path, self.config.source_trust, read_profile)
+
+pub(super) fn read_registered(
+    reg: &RegisteredTrustedProfile,
+    config_policy: SessionSourceTrustPolicy,
+) -> Result<TrustedSessionProfile, DiscoveryError> {
+    #[cfg(any(test, feature = "test-fixtures"))]
+    if let Some(root) = reg.fixture_root.as_deref() {
+        return read_profile_using(
+            reg.profile.path(),
+            SessionSourceTrustPolicy::RootOwned,
+            |p, m, e| super::profile_file::capture_fixture(root, p, m, e),
+        );
     }
-    fn select_profile_using(
-        &self,
-        session: SessionId,
-        path: &Path,
-        policy: SessionSourceTrustPolicy,
-        read: impl Fn(&Path, SessionSourceTrustPolicy) -> Result<TrustedSessionProfile, DiscoveryError>,
-    ) -> Result<TrustedProfileSelection, DiscoveryError> {
-        let selection = self.select(session)?;
-        let profile = read(path, policy)?;
-        Ok(TrustedProfileSelection {
-            selection,
-            profile,
-            policy,
-            generation: self.generation,
-        })
-    }
-    /// Revalidate the selection against this catalog and both trusted files.
-    pub fn prepare_trusted_profile(
-        &self,
-        selection: &TrustedProfileSelection,
-    ) -> Result<PreparedSessionLaunch, DiscoveryError> {
-        self.prepare_profile_using(selection, read_profile)
-    }
-    fn prepare_profile_using(
-        &self,
-        selection: &TrustedProfileSelection,
-        read: impl Fn(&Path, SessionSourceTrustPolicy) -> Result<TrustedSessionProfile, DiscoveryError>,
-    ) -> Result<PreparedSessionLaunch, DiscoveryError> {
-        if self.generation != selection.generation {
-            return Err(DiscoveryError::StaleSessionSelection);
-        }
-        let mut prepared = selection.selection.prepare_launch()?;
-        let current = read(&selection.profile.path, selection.policy)
-            .map_err(|_| DiscoveryError::SessionSelectionChanged)?;
-        if current != selection.profile {
-            return Err(DiscoveryError::SessionSelectionChanged);
-        }
-        prepared.executable = current.executable.clone();
-        prepared.argv = current.argv.clone();
-        prepared.executable_identity = super::ExecutableIdentity {
-            device: current.executable_identity.device,
-            inode: current.executable_identity.inode,
-            size: current.executable_identity.size,
-            modified_ns: current.executable_identity.modified_ns,
-            digest: current.executable_digest,
-        };
-        prepared.profile = Some(current);
-        Ok(prepared)
-    }
+    read_profile_using(
+        reg.profile.path(),
+        config_policy,
+        super::profile_file::capture,
+    )
 }
 
-#[cfg(test)]
-impl SessionCatalog {
-    pub(super) fn select_profile_with_fixture(
-        &self,
-        session: SessionId,
-        path: &Path,
-        root: &Path,
-    ) -> Result<TrustedProfileSelection, DiscoveryError> {
-        self.select_profile_using(
-            session,
-            path,
-            SessionSourceTrustPolicy::RootOwned,
-            |path, policy| {
-                read_profile_using(path, policy, |p, max, executable| {
-                    super::profile_file::capture_fixture(root, p, max, executable)
-                })
-            },
-        )
+pub(super) fn reload_registered_profiles(
+    previous: &[RegisteredTrustedProfile],
+    entries: &[ValidatedSessionEntry],
+    config: &SessionDiscoveryConfig,
+) -> Result<Vec<RegisteredTrustedProfile>, DiscoveryError> {
+    let mut reloaded = Vec::new();
+    let mut seen_ids = HashSet::new();
+    for reg in previous {
+        let Some(entry) = entries.iter().find(|entry| {
+            entry.source_path == reg.desktop_source_path
+                && entry.launch_spec().session.id == reg.desktop_session_name
+        }) else {
+            continue;
+        };
+        match read_registered(reg, config.source_trust) {
+            Ok(profile) => {
+                if !seen_ids.insert(profile.id.clone()) {
+                    return Err(DiscoveryError::DuplicateSessionIdentity);
+                }
+                reloaded.push(RegisteredTrustedProfile {
+                    session_id: entry.session_id,
+                    desktop_source_path: entry.source_path.clone(),
+                    desktop_session_name: entry.launch_spec().session.id.clone(),
+                    profile,
+                    #[cfg(any(test, feature = "test-fixtures"))]
+                    fixture_root: reg.fixture_root.clone(),
+                });
+            }
+            Err(DiscoveryError::InvalidLaunchSpec | DiscoveryError::SessionSelectionChanged) => {}
+            Err(error) => return Err(error),
+        }
     }
-    pub(super) fn prepare_profile_with_fixture(
-        &self,
-        selection: &TrustedProfileSelection,
-        root: &Path,
-    ) -> Result<PreparedSessionLaunch, DiscoveryError> {
-        self.prepare_profile_using(selection, |path, policy| {
-            read_profile_using(path, policy, |p, max, executable| {
-                super::profile_file::capture_fixture(root, p, max, executable)
-            })
-        })
-    }
+    Ok(reloaded)
 }

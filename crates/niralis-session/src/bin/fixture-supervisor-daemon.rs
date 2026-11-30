@@ -142,9 +142,9 @@ fn session_request() -> SessionRequest {
     }
 }
 fn launch_plan() -> SessionExecPlan {
-    SessionExecPlan {
-        source_path: b"/fixture/niri.desktop".to_vec(),
-        executable: b"/bin/true".to_vec(),
-        argv: vec![b"true".to_vec()],
-    }
+    SessionExecPlan::traditional(
+        b"/fixture/niri.desktop".to_vec(),
+        b"/bin/true".to_vec(),
+        vec![b"true".to_vec()],
+    )
 }

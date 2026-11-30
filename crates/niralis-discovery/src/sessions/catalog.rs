@@ -1,176 +1,141 @@
 use std::collections::hash_map::DefaultHasher;
-use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use niralis_protocol::SessionInfo;
 
+use super::authority::{ActiveCatalogAuthority, SessionCatalogAuthorityId};
+use super::catalog_types::{SessionCatalogGeneration, SessionId, ValidatedSessionEntry};
 use super::desktop_entry::CanonicalSessionEntry;
 use super::discovery::collect_entries;
 use super::identity::{content_digest, executable_identity, file_identity};
 use super::launch;
 use crate::{DiscoveryError, SessionDiscoveryConfig};
 
-static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
-
-/// Opaque handle issued by one catalog snapshot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SessionId(u128);
-
-impl SessionId {
-    pub fn as_u128(self) -> u128 {
-        self.0
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SessionCatalogGeneration(u64);
-
-impl SessionCatalogGeneration {
-    pub fn as_u64(self) -> u64 {
-        self.0
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct FileIdentity {
-    pub device: u64,
-    pub inode: u64,
-    pub size: u64,
-    pub modified_ns: Option<u128>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ExecutableIdentity {
-    pub device: u64,
-    pub inode: u64,
-    pub size: u64,
-    pub modified_ns: Option<u128>,
-    pub digest: [u8; 32],
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct PreparedSessionLaunch {
-    pub(super) profile: Option<super::profile::TrustedSessionProfile>,
-    pub(super) session_id: SessionId,
-    pub(super) catalog_generation: SessionCatalogGeneration,
-    pub(super) desktop_entry_identity: FileIdentity,
-    pub(super) desktop_entry_digest: [u8; 32],
-    pub(super) desktop_entry: PathBuf,
-    pub(super) executable_identity: ExecutableIdentity,
-    pub(super) executable: PathBuf,
-    pub(super) argv: Vec<OsString>,
-    pub(super) environment: Vec<(OsString, OsString)>,
-    pub(super) working_directory: PathBuf,
-}
-
-impl PreparedSessionLaunch {
-    pub fn profile(&self) -> Option<&super::profile::TrustedSessionProfile> {
-        self.profile.as_ref()
-    }
-    pub fn session_id(&self) -> SessionId {
-        self.session_id
-    }
-    pub fn catalog_generation(&self) -> SessionCatalogGeneration {
-        self.catalog_generation
-    }
-    pub fn desktop_entry_identity(&self) -> &FileIdentity {
-        &self.desktop_entry_identity
-    }
-    pub fn desktop_entry_digest(&self) -> &[u8; 32] {
-        &self.desktop_entry_digest
-    }
-    pub fn desktop_entry(&self) -> &std::path::Path {
-        &self.desktop_entry
-    }
-    pub fn executable_identity(&self) -> &ExecutableIdentity {
-        &self.executable_identity
-    }
-    pub fn executable(&self) -> &std::path::Path {
-        &self.executable
-    }
-    pub fn argv(&self) -> &[OsString] {
-        &self.argv
-    }
-    pub fn environment(&self) -> &[(OsString, OsString)] {
-        &self.environment
-    }
-    pub fn working_directory(&self) -> &std::path::Path {
-        &self.working_directory
-    }
-
-    pub fn consume(self) -> (Vec<OsString>, Vec<(OsString, OsString)>, PathBuf) {
-        (self.argv, self.environment, self.working_directory)
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct ValidatedSessionEntry {
-    pub session_id: SessionId,
-    pub session: SessionInfo,
-    pub source_path: PathBuf,
-    pub identity: FileIdentity,
-    pub desktop_entry_digest: [u8; 32],
-    pub(super) executable_identity: ExecutableIdentity,
-    pub(super) catalog_path: PathBuf,
-    launch_spec: super::ResolvedSessionLaunchSpec,
-}
-
-impl ValidatedSessionEntry {
-    pub fn launch_spec(&self) -> &super::ResolvedSessionLaunchSpec {
-        &self.launch_spec
-    }
-}
-
 #[derive(Debug)]
 pub struct ValidatedSessionSelection {
     pub(super) entry: ValidatedSessionEntry,
+    pub(super) authority_id: SessionCatalogAuthorityId,
     pub(super) generation: SessionCatalogGeneration,
+    pub(super) active_authority: ActiveCatalogAuthority,
     pub(super) config: SessionDiscoveryConfig,
 }
 
 #[derive(Debug, Clone)]
 pub struct SessionCatalog {
+    pub(super) authority_id: SessionCatalogAuthorityId,
     pub(super) generation: SessionCatalogGeneration,
+    pub(super) active_authority: ActiveCatalogAuthority,
     pub(super) config: SessionDiscoveryConfig,
     pub(super) entries: Vec<ValidatedSessionEntry>,
+    pub(super) profiles: Vec<super::profile::RegisteredTrustedProfile>,
 }
 
 impl SessionCatalog {
     pub fn load(config: &SessionDiscoveryConfig) -> Result<Self, DiscoveryError> {
-        let generation = SessionCatalogGeneration(NEXT_GENERATION.fetch_add(1, Ordering::Relaxed));
-        let entries = collect_entries(config)?
-            .into_iter()
-            .filter_map(|entry| match validate_entry(entry, generation, config) {
-                Ok(entry) => Some(Ok(entry)),
-                Err(DiscoveryError::InvalidLaunchSpec) => None,
-                Err(error) => Some(Err(error)),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let authority_id = SessionCatalogAuthorityId::generate()?;
+        let generation = SessionCatalogGeneration(1);
+        let active_authority = ActiveCatalogAuthority::new(authority_id, generation);
+        let entries = load_entries(authority_id, generation, config)?;
         Ok(Self {
+            authority_id,
             generation,
+            active_authority,
             config: config.clone(),
             entries,
+            profiles: Vec::new(),
         })
     }
 
     pub fn reload(&self, config: &SessionDiscoveryConfig) -> Result<Self, DiscoveryError> {
-        Self::load(config)
+        self.ensure_active()?;
+        let next_generation = self.generation.next()?;
+        let entries = load_entries(self.authority_id, next_generation, config)?;
+        let profiles =
+            super::profile::reload_registered_profiles(&self.profiles, &entries, config)?;
+        self.active_authority
+            .commit_reload(self.authority_id, self.generation, next_generation)?;
+        Ok(Self {
+            authority_id: self.authority_id,
+            generation: next_generation,
+            active_authority: self.active_authority.clone(),
+            config: config.clone(),
+            entries,
+            profiles,
+        })
     }
+
+    pub fn replace_authority(
+        &self,
+        config: &SessionDiscoveryConfig,
+    ) -> Result<Self, DiscoveryError> {
+        self.ensure_active()?;
+        let new_authority_id = SessionCatalogAuthorityId::generate()?;
+        let next_generation = SessionCatalogGeneration(1);
+        let entries = load_entries(new_authority_id, next_generation, config)?;
+        let profiles =
+            super::profile::reload_registered_profiles(&self.profiles, &entries, config)?;
+        self.active_authority.commit_replace(
+            self.authority_id,
+            self.generation,
+            new_authority_id,
+            next_generation,
+        )?;
+        Ok(Self {
+            authority_id: new_authority_id,
+            generation: next_generation,
+            active_authority: self.active_authority.clone(),
+            config: config.clone(),
+            entries,
+            profiles,
+        })
+    }
+
+    pub fn revoke_authority(&self) {
+        self.active_authority.revoke();
+    }
+
+    pub fn authority_id(&self) -> SessionCatalogAuthorityId {
+        self.authority_id
+    }
+
     pub fn generation(&self) -> SessionCatalogGeneration {
         self.generation
     }
+
     pub fn entries(&self) -> &[ValidatedSessionEntry] {
         &self.entries
     }
+
     pub fn public_sessions(&self) -> Vec<SessionInfo> {
         self.entries.iter().map(|e| e.session.clone()).collect()
     }
+
+    pub(super) fn ensure_active(&self) -> Result<(), DiscoveryError> {
+        self.active_authority
+            .ensure_active(self.authority_id, self.generation)
+    }
+}
+
+fn load_entries(
+    authority_id: SessionCatalogAuthorityId,
+    generation: SessionCatalogGeneration,
+    config: &SessionDiscoveryConfig,
+) -> Result<Vec<ValidatedSessionEntry>, DiscoveryError> {
+    collect_entries(config)?
+        .into_iter()
+        .filter_map(
+            |entry| match validate_entry(entry, authority_id, generation, config) {
+                Ok(entry) => Some(Ok(entry)),
+                Err(DiscoveryError::InvalidLaunchSpec) => None,
+                Err(error) => Some(Err(error)),
+            },
+        )
+        .collect()
 }
 
 fn validate_entry(
     entry: CanonicalSessionEntry,
+    authority_id: SessionCatalogAuthorityId,
     generation: SessionCatalogGeneration,
     config: &SessionDiscoveryConfig,
 ) -> Result<ValidatedSessionEntry, DiscoveryError> {
@@ -190,6 +155,7 @@ fn validate_entry(
     let mut first = DefaultHasher::new();
     entry.source_path.hash(&mut first);
     identity.hash(&mut first);
+    authority_id.as_u128().hash(&mut first);
     generation.0.hash(&mut first);
     let mut second = DefaultHasher::new();
     entry.session.id.hash(&mut second);
