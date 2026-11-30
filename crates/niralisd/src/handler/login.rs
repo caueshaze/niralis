@@ -45,6 +45,13 @@ where
             return session_unavailable();
         }
     };
+    // Profile launches remain unavailable until identity can be bound through exec.
+    if prepared_launch
+        .as_ref()
+        .is_some_and(|plan| plan.profile().is_some())
+    {
+        return session_unavailable();
+    }
     if let (Some(binding), Some(prepared_launch)) = (connection.as_ref(), prepared_launch.as_ref())
     {
         if !super::transactions::bind_launch(&handler.transactions, binding, prepared_launch) {

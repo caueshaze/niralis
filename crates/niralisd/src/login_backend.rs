@@ -32,9 +32,14 @@ pub struct LoginAttempt {
 }
 
 impl LoginAttempt {
-    pub(crate) fn exec_plan(&self) -> niralis_session::SessionExecPlan {
+    pub(crate) fn exec_plan(
+        &self,
+    ) -> std::result::Result<niralis_session::SessionExecPlan, LoginBackendError> {
         if let Some(prepared) = self.prepared_launch.as_ref() {
-            return niralis_session::SessionExecPlan {
+            if prepared.profile().is_some() {
+                return Err(LoginBackendError::InfrastructureFailed);
+            }
+            return Ok(niralis_session::SessionExecPlan {
                 source_path: prepared.desktop_entry().as_os_str().as_bytes().to_vec(),
                 executable: prepared.executable().as_os_str().as_bytes().to_vec(),
                 argv: prepared
@@ -42,9 +47,9 @@ impl LoginAttempt {
                     .iter()
                     .map(|arg| arg.as_bytes().to_vec())
                     .collect(),
-            };
+            });
         }
-        niralis_session::SessionExecPlan {
+        Ok(niralis_session::SessionExecPlan {
             source_path: self.launch_spec.source_path.as_os_str().as_bytes().to_vec(),
             executable: self.launch_spec.executable.as_os_str().as_bytes().to_vec(),
             argv: self
@@ -53,7 +58,7 @@ impl LoginAttempt {
                 .iter()
                 .map(|arg| arg.as_bytes().to_vec())
                 .collect(),
-        }
+        })
     }
 }
 

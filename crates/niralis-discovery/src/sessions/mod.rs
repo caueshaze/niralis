@@ -5,6 +5,7 @@ mod identity;
 mod launch;
 mod prepared;
 mod profile;
+mod profile_file;
 mod trust;
 
 #[cfg(test)]

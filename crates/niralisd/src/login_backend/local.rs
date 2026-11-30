@@ -70,7 +70,7 @@ where
     S: SessionLauncher,
 {
     fn login(&self, attempt: LoginAttempt) -> Result<StartedSession, LoginBackendError> {
-        let launch_plan = attempt.exec_plan();
+        let launch_plan = attempt.exec_plan()?;
         let request = UnauthenticatedLoginRequest {
             username: attempt.username,
             session: attempt.session,

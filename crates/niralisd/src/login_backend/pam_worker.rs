@@ -42,7 +42,7 @@ impl PamWorkerLoginBackend {
 
 impl LoginBackend for PamWorkerLoginBackend {
     fn login(&self, attempt: LoginAttempt) -> Result<StartedSession, LoginBackendError> {
-        let launch_plan = attempt.exec_plan();
+        let launch_plan = attempt.exec_plan()?;
         self.launcher
             .begin_login_with_conversation(
                 UnauthenticatedLoginRequest {
