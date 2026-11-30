@@ -1,3 +1,6 @@
+#[cfg(all(feature = "test-fixtures", not(debug_assertions)))]
+compile_error!("niralis-discovery feature `test-fixtures` is prohibited in release builds");
+
 pub mod error;
 pub mod sessions;
 pub mod users;

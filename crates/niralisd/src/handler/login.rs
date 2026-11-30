@@ -1,5 +1,3 @@
-use std::time::Instant;
-
 use niralis_discovery::{
     LaunchMode, LaunchModeSelector, PreparedLaunchPayload, SessionDirectory, UserDirectory,
 };
@@ -7,6 +5,7 @@ use niralis_protocol::NiralisResponse;
 use tracing::{debug, info};
 use zeroize::Zeroizing;
 
+use super::rate_limit::{is_rate_limited, record_login_failure, reset_rate_limit};
 use super::{DaemonHandler, LaunchBindingContext};
 use crate::login_backend::{next_login_attempt_id, LoginAttempt, LoginBackend, LoginBackendError};
 
@@ -50,7 +49,7 @@ where
 {
     let password = Zeroizing::new(password);
 
-    if is_rate_limited(handler, &username) {
+    if is_rate_limited(&handler.rate_limiter, &username) {
         info!(username = %username, "login rejected by rate limit");
         return login_failed();
     }
@@ -118,7 +117,6 @@ where
         seat_generation: connection
             .as_ref()
             .and_then(|binding| handler.login_backend.seat_generation(&binding.seat)),
-        lifecycle_id: None,
         public_session_id: session_info.id.clone(),
     };
     if launch_mode == LaunchMode::TrustedProfile
@@ -142,16 +140,27 @@ where
             if let Some(hook) = handler.take_pre_consume_hook() {
                 hook();
             }
-            match super::transactions::consume_launch(
+            let consumed = match super::transactions::consume_launch(
                 &handler.transactions,
                 &handler.session_directory,
                 binding,
                 &binding_context,
                 prepared,
             ) {
-                Ok(consumed) => Some(consumed),
+                Ok(consumed) => consumed,
                 Err(_) => return session_unavailable(),
+            };
+            #[cfg(test)]
+            if let Some(hook) = handler.take_post_consume_hook() {
+                hook();
             }
+            if consumed
+                .authorize_backend_handoff(prepared, attempt_id, Some(binding), &binding_context)
+                .is_err()
+            {
+                return session_unavailable();
+            }
+            Some(consumed)
         } else {
             None
         };
@@ -176,21 +185,22 @@ where
         prepared_launch,
         consumed_binding,
         attempt_id,
+        seat_generation: binding_context.seat_generation,
         connection,
         conversation,
     }) {
         Ok(_started) => {
-            reset_rate_limit(handler, &username);
+            reset_rate_limit(&handler.rate_limiter, &username);
             NiralisResponse::LoginOk {
                 session: session_info,
             }
         }
         Err(LoginBackendError::AuthenticationFailed) => {
-            record_login_failure(handler, &username);
+            record_login_failure(&handler.rate_limiter, &username);
             login_failed()
         }
         Err(LoginBackendError::AuthenticatedSessionFailed) => {
-            reset_rate_limit(handler, &username);
+            reset_rate_limit(&handler.rate_limiter, &username);
             NiralisResponse::Error {
                 message: "failed to start session".to_owned(),
             }
@@ -219,29 +229,5 @@ pub(super) fn login_failed() -> NiralisResponse {
 pub(super) fn session_unavailable() -> NiralisResponse {
     NiralisResponse::SessionUnavailable {
         message: "session unavailable".to_owned(),
-    }
-}
-
-fn is_rate_limited<L, U, D>(handler: &DaemonHandler<L, U, D>, username: &str) -> bool {
-    match handler.rate_limiter.lock() {
-        Ok(mut limiter) => limiter.is_limited(username, Instant::now()),
-        Err(_) => {
-            debug!("login rate limiter mutex is poisoned");
-            true
-        }
-    }
-}
-
-fn record_login_failure<L, U, D>(handler: &DaemonHandler<L, U, D>, username: &str) {
-    match handler.rate_limiter.lock() {
-        Ok(mut limiter) => limiter.record_failure(username, Instant::now()),
-        Err(_) => debug!("login rate limiter mutex is poisoned"),
-    }
-}
-
-fn reset_rate_limit<L, U, D>(handler: &DaemonHandler<L, U, D>, username: &str) {
-    match handler.rate_limiter.lock() {
-        Ok(mut limiter) => limiter.reset(username),
-        Err(_) => debug!("login rate limiter mutex is poisoned"),
     }
 }

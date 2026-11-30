@@ -1,5 +1,6 @@
 pub const SESSION_EXEC_PLAN_CONTRACT_VERSION: u32 = 1;
 pub const TRUSTED_PROFILE_EXEC_CONTRACT_VERSION: u32 = 1;
+pub const WORKER_TRANSACTION_STAGE_RESERVED: &str = "reserved";
 
 const MAX_PLAN_PATH_BYTES: usize = 4096;
 const MAX_PROFILE_DOCUMENT_BYTES: u64 = 65_536;
@@ -35,9 +36,12 @@ pub struct SerializedFileIdentity {
 
 /// Serialized trusted-profile execution contract.
 ///
-/// These fields represent verified selection metadata and transaction bindings
-/// across process boundaries; serialized bytes do NOT grant an OS capability
-/// or prove target immutability at exec time.
+/// `digest_algorithm` (`SessionPlanDigestAlgorithm::Sha256`) applies to
+/// `profile_digest` and `executable_digest`; `desktop_entry_digest` retains
+/// the legacy catalog `DefaultHasher` fingerprint and must not be labeled as
+/// SHA-256. These fields represent verified selection metadata and transaction
+/// bindings across process boundaries; serialized bytes do NOT grant an OS
+/// capability or prove target immutability at exec time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrustedProfileExecContract {
@@ -57,6 +61,9 @@ pub struct TrustedProfileExecContract {
     pub executable_identity: SerializedFileIdentity,
     pub executable_digest: [u8; 32],
     pub argv: Vec<Vec<u8>>,
+    pub request_binding: crate::LoginRequestBinding,
+    pub request_attempt_id: u64,
+    pub pre_admission_seat_generation: u64,
     pub transaction: Option<WorkerTransactionIdentity>,
 }
 
@@ -114,5 +121,44 @@ impl SessionExecPlan {
 
     pub fn is_trusted_profile(&self) -> bool {
         self.mode == SessionExecPlanMode::TrustedProfile || self.trusted_profile.is_some()
+    }
+
+    pub fn from_bounded_json_slice(bytes: &[u8]) -> Result<Self, SessionExecPlanValidationError> {
+        if bytes.is_empty() || bytes.len() > crate::MAX_WORKER_MESSAGE_BYTES {
+            return Err(SessionExecPlanValidationError::InvalidShape);
+        }
+        let plan: Self = serde_json::from_slice(bytes)
+            .map_err(|_| SessionExecPlanValidationError::InvalidShape)?;
+        plan.validate_contract()?;
+        Ok(plan)
+    }
+
+    pub fn validate_for_expected_mode(
+        &self,
+        expected_mode: SessionExecPlanMode,
+    ) -> Result<(), SessionExecPlanValidationError> {
+        if self.mode != expected_mode {
+            return Err(SessionExecPlanValidationError::ModeMismatch);
+        }
+        self.validate_contract()
+    }
+
+    pub fn validate_request_binding(
+        &self,
+        attempt_id: u64,
+        connection: Option<&crate::LoginRequestBinding>,
+    ) -> Result<(), SessionExecPlanValidationError> {
+        self.validate_contract()?;
+        if attempt_id == 0 {
+            return Err(SessionExecPlanValidationError::InvalidTransactionBinding);
+        }
+        if let Some(profile) = self.trusted_profile.as_deref() {
+            if connection != Some(&profile.request_binding)
+                || attempt_id != profile.request_attempt_id
+            {
+                return Err(SessionExecPlanValidationError::InvalidTransactionBinding);
+            }
+        }
+        Ok(())
     }
 }

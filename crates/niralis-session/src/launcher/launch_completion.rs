@@ -56,8 +56,9 @@ impl WorkerSessionLauncher {
                     lifecycle_id: worker_id.clone(),
                     seat: requested_seat.clone(),
                     seat_generation: transaction_generation,
-                    stage: "reserved".to_owned(),
+                    stage: crate::WORKER_TRANSACTION_STAGE_RESERVED.to_owned(),
                 };
+                bind_and_validate_pam_launch_plan(request)?;
             }
         }
         let connection_binding = match &request {
@@ -354,4 +355,21 @@ impl WorkerSessionLauncher {
         map_response(response, status, expected)
             .map(|session| (session, RuntimeSessionId::new("completed".to_owned())))
     }
+}
+
+fn bind_and_validate_pam_launch_plan(
+    request: &mut crate::WorkerPamSessionRequest,
+) -> Result<(), SessionError> {
+    request
+        .launch_plan
+        .bind_worker_transaction(&request.transaction, request.connection.as_ref())
+        .map_err(|_| SessionError::WorkerProtocolFailed)?;
+    request
+        .launch_plan
+        .validate_for_worker_transaction(&request.transaction, request.connection.as_ref())
+        .map_err(|_| SessionError::WorkerProtocolFailed)?;
+    request
+        .launch_plan
+        .validate()
+        .map_err(|_| SessionError::WorkerProtocolFailed)
 }

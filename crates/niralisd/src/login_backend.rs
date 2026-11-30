@@ -30,6 +30,7 @@ pub struct LoginAttempt {
     pub prepared_launch: Option<PreparedSessionLaunch>,
     pub(crate) consumed_binding: Option<ConsumedLaunchBinding>,
     pub attempt_id: u64,
+    pub seat_generation: Option<u64>,
     pub connection: Option<LoginRequestBinding>,
     pub conversation: Option<Arc<dyn niralis_session::PamConversationTransport>>,
 }

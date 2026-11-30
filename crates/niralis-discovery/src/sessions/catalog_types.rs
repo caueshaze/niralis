@@ -53,6 +53,7 @@ pub struct ExecutableIdentity {
 pub struct PreparedSessionLaunch {
     pub(super) profile: Option<super::profile::TrustedSessionProfile>,
     pub(super) launch_mode: LaunchMode,
+    pub(super) active_authority: super::authority::ActiveCatalogAuthority,
     pub(super) authority_id: SessionCatalogAuthorityId,
     pub(super) session_id: SessionId,
     pub(super) catalog_generation: SessionCatalogGeneration,
@@ -75,6 +76,12 @@ impl PreparedSessionLaunch {
     }
     pub fn authority_id(&self) -> SessionCatalogAuthorityId {
         self.authority_id
+    }
+    pub fn lock_active_authority(
+        &self,
+    ) -> Result<super::authority::ActiveLaunchPermit<'_>, DiscoveryError> {
+        self.active_authority
+            .lock_active(self.authority_id, self.catalog_generation)
     }
     pub fn session_id(&self) -> SessionId {
         self.session_id

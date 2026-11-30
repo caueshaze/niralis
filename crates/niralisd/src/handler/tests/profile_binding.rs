@@ -1,6 +1,3 @@
-use std::collections::HashMap;
-use std::sync::Mutex;
-
 use niralis_discovery::LaunchMode;
 
 use super::profile_support::{binding, context, setup_profile_fixture};
@@ -8,9 +5,9 @@ use crate::handler::launch_binding::{LaunchBinding, LaunchBindingError};
 use crate::handler::transactions::{self, TransactionTable};
 
 #[test]
-fn bind_and_consume_reject_unbound_duplicate_committed_and_stale_authorities() {
+fn bind_consume_and_delivery_enforce_single_use_duplicate_and_resuscitation_rules() {
     let fx = setup_profile_fixture();
-    let table: TransactionTable = Mutex::new(HashMap::new());
+    let table = TransactionTable::new();
     let req = binding(1);
     let ctx = context(&fx.public_id);
 
@@ -18,7 +15,11 @@ fn bind_and_consume_reject_unbound_duplicate_committed_and_stale_authorities() {
         transactions::bind_launch(&table, &req, &ctx, &fx.prepared).unwrap_err(),
         LaunchBindingError::TransactionNotActive
     );
-    transactions::begin(&table, &req);
+    transactions::begin(&table, &req).unwrap();
+    assert_eq!(
+        transactions::begin(&table, &req).unwrap_err(),
+        LaunchBindingError::DuplicateBinding
+    );
     assert_eq!(
         transactions::consume_launch(&table, &fx.catalog, &req, &ctx, &fx.prepared).unwrap_err(),
         LaunchBindingError::UnboundTransaction
@@ -35,14 +36,54 @@ fn bind_and_consume_reject_unbound_duplicate_committed_and_stale_authorities() {
         transactions::consume_launch(&table, &fx.catalog, &req, &ctx, &fx.prepared).unwrap_err(),
         LaunchBindingError::DuplicateConsumption
     );
-    transactions::finish(&table, &req, true);
+    // Commit before backend handoff is forbidden and cleans up pre-commit state.
+    assert!(!transactions::finish(&table, &req, true));
+
+    let req_flow = binding(3);
+    transactions::begin(&table, &req_flow).unwrap();
+    transactions::bind_launch(&table, &req_flow, &ctx, &fx.prepared).unwrap();
+    let consumed_flow =
+        transactions::consume_launch(&table, &fx.catalog, &req_flow, &ctx, &fx.prepared).unwrap();
+    consumed_flow
+        .authorize_backend_handoff(&fx.prepared, ctx.attempt_id, Some(&req_flow), &ctx)
+        .unwrap();
     assert_eq!(
-        transactions::bind_launch(&table, &req, &ctx, &fx.prepared).unwrap_err(),
-        LaunchBindingError::TransactionNotActive
+        consumed_flow
+            .authorize_backend_handoff(&fx.prepared, ctx.attempt_id, Some(&req_flow), &ctx)
+            .unwrap_err(),
+        LaunchBindingError::DuplicateConsumption
     );
+    consumed_flow
+        .consume_for_exec_plan(&fx.prepared, ctx.attempt_id, Some(&req_flow), &ctx)
+        .unwrap();
+    assert_eq!(
+        consumed_flow
+            .consume_for_exec_plan(&fx.prepared, ctx.attempt_id, Some(&req_flow), &ctx)
+            .unwrap_err(),
+        LaunchBindingError::DuplicateConsumption
+    );
+    assert!(transactions::finish(&table, &req_flow, true));
+    assert_eq!(
+        transactions::begin(&table, &req_flow).unwrap_err(),
+        LaunchBindingError::DuplicateBinding
+    );
+    assert!(!transactions::finish(&table, &req_flow, true));
+
+    let req_cancelled = binding(4);
+    transactions::begin(&table, &req_cancelled).unwrap();
+    transactions::bind_launch(&table, &req_cancelled, &ctx, &fx.prepared).unwrap();
+    let _c = transactions::consume_launch(&table, &fx.catalog, &req_cancelled, &ctx, &fx.prepared)
+        .unwrap();
+    transactions::finish(&table, &req_cancelled, false);
+    assert!(!transactions::finish(&table, &req_cancelled, true));
+    assert!(table
+        .lock()
+        .unwrap()
+        .get(&transactions::key(&req_cancelled))
+        .is_none());
 
     let req2 = binding(2);
-    transactions::begin(&table, &req2);
+    transactions::begin(&table, &req2).unwrap();
     transactions::bind_launch(&table, &req2, &ctx, &fx.prepared).unwrap();
     let replaced = fx.catalog.replace_authority(&fx.config).unwrap();
     assert_eq!(replaced.generation(), fx.catalog.generation());
@@ -51,17 +92,18 @@ fn bind_and_consume_reject_unbound_duplicate_committed_and_stale_authorities() {
         transactions::consume_launch(&table, &replaced, &req2, &ctx, &fx.prepared).unwrap_err(),
         LaunchBindingError::StaleAuthority
     );
+    transactions::finish(&table, &req2, false);
 }
 
 #[test]
 fn tamper_matrix_rejects_every_field_divergence_in_launch_binding() {
     let fx = setup_profile_fixture();
-    let table: TransactionTable = Mutex::new(HashMap::new());
+    let table = TransactionTable::new();
     let req = binding(1);
     let ctx = context(&fx.public_id);
 
     type TamperCase = (&'static str, LaunchBindingError, fn(&mut LaunchBinding));
-    let cases: [TamperCase; 17] = [
+    let cases: [TamperCase; 16] = [
         (
             "contract_version",
             LaunchBindingError::InvalidContract,
@@ -139,13 +181,10 @@ fn tamper_matrix_rejects_every_field_divergence_in_launch_binding() {
         ("attempt_id", LaunchBindingError::IdentityMismatch, |b| {
             b.attempt_id += 1
         }),
-        ("lifecycle_id", LaunchBindingError::IdentityMismatch, |b| {
-            b.lifecycle_id = Some("other".into())
-        }),
     ];
 
     for (name, expected_err, mutate) in cases {
-        transactions::begin(&table, &req);
+        transactions::begin(&table, &req).unwrap();
         transactions::bind_launch(&table, &req, &ctx, &fx.prepared).unwrap();
         {
             let mut guard = table.lock().unwrap();
@@ -163,46 +202,45 @@ fn tamper_matrix_rejects_every_field_divergence_in_launch_binding() {
             expected_err,
             "case {name}"
         );
+        transactions::finish(&table, &req, false);
     }
+
+    let mut none_seat_gen = ctx.clone();
+    none_seat_gen.seat_generation = None;
+    transactions::begin(&table, &req).unwrap();
+    assert_eq!(
+        transactions::bind_launch(&table, &req, &none_seat_gen, &fx.prepared).unwrap_err(),
+        LaunchBindingError::InvalidContract
+    );
+    transactions::finish(&table, &req, false);
 
     let mut wrong_seat_gen = ctx.clone();
     wrong_seat_gen.seat_generation = Some(99);
-    transactions::begin(&table, &req);
+    transactions::begin(&table, &req).unwrap();
     transactions::bind_launch(&table, &req, &ctx, &fx.prepared).unwrap();
     assert_eq!(
         transactions::consume_launch(&table, &fx.catalog, &req, &wrong_seat_gen, &fx.prepared)
             .unwrap_err(),
         LaunchBindingError::IdentityMismatch
     );
+    transactions::finish(&table, &req, false);
 
-    for bad_req in [
-        {
-            let mut r = req.clone();
-            r.connection_id = "conn-2".into();
-            r
-        },
-        {
-            let mut r = req.clone();
-            r.connection_epoch += 1;
-            r
-        },
-        {
-            let mut r = req.clone();
-            r.request_id += 1;
-            r
-        },
-        {
-            let mut r = req.clone();
-            r.seat = "seat1".into();
-            r
-        },
-    ] {
-        transactions::begin(&table, &req);
+    let key_mutations: [fn(&mut niralis_session::LoginRequestBinding); 4] = [
+        |r| r.connection_id = "conn-2".into(),
+        |r| r.connection_epoch += 1,
+        |r| r.request_id += 1,
+        |r| r.seat = "seat1".into(),
+    ];
+    for mutate_key in key_mutations {
+        let mut bad_req = req.clone();
+        mutate_key(&mut bad_req);
+        transactions::begin(&table, &req).unwrap();
         transactions::bind_launch(&table, &req, &ctx, &fx.prepared).unwrap();
         assert_eq!(
             transactions::consume_launch(&table, &fx.catalog, &bad_req, &ctx, &fx.prepared)
                 .unwrap_err(),
             LaunchBindingError::TransactionNotActive
         );
+        transactions::finish(&table, &req, false);
     }
 }

@@ -83,6 +83,7 @@ impl ValidatedSessionSelection {
         Ok(PreparedSessionLaunch {
             profile: None,
             launch_mode: LaunchMode::Traditional,
+            active_authority: self.active_authority.clone(),
             authority_id: self.authority_id,
             session_id: self.entry.session_id,
             catalog_generation: self.generation,

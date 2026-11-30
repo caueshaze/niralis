@@ -1,6 +1,8 @@
 mod error;
 #[cfg(test)]
 mod exec_plan_contract_tests;
+#[cfg(test)]
+mod exec_plan_worker_contract_tests;
 mod launcher;
 mod mock;
 mod pam_conversation;
@@ -55,6 +57,7 @@ pub use protocol::{
     FIXTURE_SUPERVISOR_WRITE_FD_ENV, MAX_WORKER_CONTROL_MESSAGE_BYTES, MAX_WORKER_MESSAGE_BYTES,
     SESSION_EXEC_PLAN_CONTRACT_VERSION, TRUSTED_PROFILE_EXEC_CONTRACT_VERSION,
     WORKER_CONTROL_PROTOCOL_VERSION, WORKER_PROTOCOL_VERSION, WORKER_SUPERVISOR_FD_ENV,
+    WORKER_TRANSACTION_STAGE_RESERVED,
 };
 pub use recovery_admin::*;
 pub use scope_release::{

@@ -1,8 +1,6 @@
-use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use niralis_auth::MockAuthenticator;
@@ -42,7 +40,7 @@ fn handler_local_and_pam_worker_backends_reject_trusted_profile_without_calling_
     );
     let authority = test_authority();
     let binding = binding_from(&authority);
-    super::super::transactions::begin(&handler.transactions, &binding);
+    super::super::transactions::begin(&handler.transactions, &binding).unwrap();
     let resp = handle_login_with_mode_and_binding(
         &handler,
         "test".into(),
@@ -73,6 +71,7 @@ fn handler_local_and_pam_worker_backends_reject_trusted_profile_without_calling_
         prepared_launch: Some(fx.prepared.clone()),
         consumed_binding: None,
         attempt_id: 77,
+        seat_generation: Some(1),
         connection: Some(binding.clone()),
         conversation: None,
     };
@@ -110,6 +109,7 @@ fn handler_local_and_pam_worker_backends_reject_trusted_profile_without_calling_
         prepared_launch: Some(fx.prepared),
         consumed_binding: None,
         attempt_id: 78,
+        seat_generation: Some(1),
         connection: Some(binding),
         conversation: None,
     };
@@ -133,7 +133,7 @@ fn absent_profile_and_unbound_profile_never_fallback_and_traditional_login_still
     let authority = test_authority();
     let binding = binding_from(&authority);
 
-    super::super::transactions::begin(&handler.transactions, &binding);
+    super::super::transactions::begin(&handler.transactions, &binding).unwrap();
     assert_eq!(
         handle_login_with_mode_and_binding(
             &handler,
@@ -174,10 +174,10 @@ fn absent_profile_and_unbound_profile_never_fallback_and_traditional_login_still
 #[test]
 fn contract_exec_plan_preserves_profile_data_and_never_falls_back_to_launch_spec() {
     let fx = setup_profile_fixture();
-    let table: TransactionTable = Mutex::new(HashMap::new());
+    let table = TransactionTable::new();
     let req = binding(1);
     let ctx = context(&fx.public_id);
-    transactions::begin(&table, &req);
+    transactions::begin(&table, &req).unwrap();
     transactions::bind_launch(&table, &req, &ctx, &fx.prepared).unwrap();
     let consumed =
         transactions::consume_launch(&table, &fx.catalog, &req, &ctx, &fx.prepared).unwrap();
@@ -191,6 +191,7 @@ fn contract_exec_plan_preserves_profile_data_and_never_falls_back_to_launch_spec
         prepared_launch: Some(fx.prepared.clone()),
         consumed_binding: Some(consumed),
         attempt_id: ctx.attempt_id,
+        seat_generation: ctx.seat_generation,
         connection: Some(req.clone()),
         conversation: None,
     };
@@ -201,7 +202,13 @@ fn contract_exec_plan_preserves_profile_data_and_never_falls_back_to_launch_spec
     assert_eq!(profile.authority_id, fx.catalog.authority_id().as_u128());
     assert_eq!(profile.catalog_generation, fx.catalog.generation().as_u64());
     assert_eq!(profile.profile_id, "niri-direct");
+    assert_eq!(profile.pre_admission_seat_generation, 3);
     assert_eq!(profile.argv[1], b"arg with spaces");
+    // Second extraction from the same single-use token is rejected.
+    assert_eq!(
+        attempt.contract_exec_plan().unwrap_err(),
+        LoginBackendError::InfrastructureFailed
+    );
     assert_eq!(
         attempt.exec_plan().unwrap_err(),
         LoginBackendError::InfrastructureFailed
@@ -221,6 +228,7 @@ fn contract_exec_plan_preserves_profile_data_and_never_falls_back_to_launch_spec
         prepared_launch: None,
         consumed_binding: None,
         attempt_id: 1,
+        seat_generation: Some(1),
         connection: Some(req),
         conversation: None,
     };

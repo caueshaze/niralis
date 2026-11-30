@@ -90,8 +90,9 @@ impl SessionCatalog {
         })
     }
 
-    pub fn revoke_authority(&self) {
-        self.active_authority.revoke();
+    pub fn revoke_authority(&self) -> Result<(), DiscoveryError> {
+        self.active_authority
+            .revoke(self.authority_id, self.generation)
     }
 
     pub fn authority_id(&self) -> SessionCatalogAuthorityId {

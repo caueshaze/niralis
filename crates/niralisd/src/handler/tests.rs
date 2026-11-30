@@ -8,3 +8,4 @@ mod profile_backend_barriers;
 mod profile_barriers;
 mod profile_binding;
 mod profile_support;
+mod profile_transfer_barriers;

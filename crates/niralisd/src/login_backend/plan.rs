@@ -2,7 +2,7 @@ use std::os::unix::ffi::OsStrExt;
 
 use niralis_discovery::{FileIdentity, LaunchMode, PreparedSessionLaunch};
 use niralis_session::{
-    SerializedFileIdentity, SessionExecPlan, SessionPlanDigestAlgorithm,
+    SerializedFileIdentity, SessionExecPlan, SessionExecPlanMode, SessionPlanDigestAlgorithm,
     TrustedProfileExecContract, TRUSTED_PROFILE_EXEC_CONTRACT_VERSION,
 };
 
@@ -52,7 +52,7 @@ impl LoginAttempt {
                     .collect(),
             )
         };
-        plan.validate_contract()
+        plan.validate_for_expected_mode(SessionExecPlanMode::Traditional)
             .map_err(|_| LoginBackendError::InfrastructureFailed)?;
         Ok(plan)
     }
@@ -80,10 +80,28 @@ impl LoginAttempt {
         if prepared.launch_mode() != LaunchMode::TrustedProfile {
             return Err(LoginBackendError::InfrastructureFailed);
         }
+        let connection = self
+            .connection
+            .as_ref()
+            .ok_or(LoginBackendError::InfrastructureFailed)?;
+        let seat_generation = self
+            .seat_generation
+            .ok_or(LoginBackendError::InfrastructureFailed)?;
         let profile = prepared
             .profile()
             .ok_or(LoginBackendError::InfrastructureFailed)?;
-        self.verify_consumed_binding(prepared)?;
+        let consumed = self
+            .consumed_binding
+            .as_ref()
+            .ok_or(LoginBackendError::InfrastructureFailed)?;
+        let context = LaunchBindingContext {
+            attempt_id: self.attempt_id,
+            seat_generation: Some(seat_generation),
+            public_session_id: self.session.id.clone(),
+        };
+        consumed
+            .consume_for_exec_plan(prepared, self.attempt_id, Some(connection), &context)
+            .map_err(|_| LoginBackendError::InfrastructureFailed)?;
         let contract = TrustedProfileExecContract {
             contract_version: TRUSTED_PROFILE_EXEC_CONTRACT_VERSION,
             authority_id: prepared.authority_id().as_u128(),
@@ -105,13 +123,16 @@ impl LoginAttempt {
                 .iter()
                 .map(|arg| arg.as_bytes().to_vec())
                 .collect(),
+            request_binding: connection.clone(),
+            request_attempt_id: self.attempt_id,
+            pre_admission_seat_generation: seat_generation,
             transaction: None,
         };
         let plan = SessionExecPlan::trusted_profile(
             prepared.desktop_entry().as_os_str().as_bytes().to_vec(),
             contract,
         );
-        plan.validate_contract()
+        plan.validate_for_expected_mode(SessionExecPlanMode::TrustedProfile)
             .map_err(|_| LoginBackendError::InfrastructureFailed)?;
         Ok(plan)
     }
@@ -121,23 +142,24 @@ impl LoginAttempt {
         prepared: &PreparedSessionLaunch,
     ) -> std::result::Result<(), LoginBackendError> {
         let Some(consumed) = self.consumed_binding.as_ref() else {
+            if self.connection.is_some() {
+                return Err(LoginBackendError::InfrastructureFailed);
+            }
             return Ok(());
         };
         let context = LaunchBindingContext {
             attempt_id: self.attempt_id,
-            seat_generation: consumed.binding().seat_generation,
-            lifecycle_id: consumed.binding().lifecycle_id.clone(),
+            seat_generation: self.seat_generation,
             public_session_id: self.session.id.clone(),
         };
-        if !consumed.matches_attempt(
-            prepared,
-            self.attempt_id,
-            self.connection.as_ref(),
-            &context,
-        ) {
-            return Err(LoginBackendError::InfrastructureFailed);
-        }
-        Ok(())
+        consumed
+            .consume_for_exec_plan(
+                prepared,
+                self.attempt_id,
+                self.connection.as_ref(),
+                &context,
+            )
+            .map_err(|_| LoginBackendError::InfrastructureFailed)
     }
 }
 

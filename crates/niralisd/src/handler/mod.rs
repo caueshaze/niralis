@@ -2,6 +2,7 @@ mod contracts;
 mod launch_binding;
 mod login;
 mod rate_limit;
+mod transaction_delivery;
 mod transactions;
 pub use contracts::{RecoveryAdminHandler, RequestHandler};
 pub(crate) use launch_binding::{ConsumedLaunchBinding, LaunchBindingContext};
@@ -28,6 +29,8 @@ pub struct DaemonHandler<L, U, D> {
     transactions: transactions::TransactionTable,
     #[cfg(test)]
     pre_consume_hook: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    post_consume_hook: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl<L, U, D> DaemonHandler<L, U, D>
@@ -48,25 +51,12 @@ where
             user_directory,
             session_directory,
             rate_limiter: std::sync::Mutex::new(rate_limiter),
-            transactions: transactions::TransactionTable::new(std::collections::HashMap::new()),
+            transactions: transactions::TransactionTable::new(),
             #[cfg(test)]
             pre_consume_hook: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            post_consume_hook: std::sync::Mutex::new(None),
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn set_pre_consume_hook(&self, hook: impl FnOnce() + Send + 'static) {
-        if let Ok(mut slot) = self.pre_consume_hook.lock() {
-            *slot = Some(Box::new(hook));
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn take_pre_consume_hook(&self) -> Option<Box<dyn FnOnce() + Send>> {
-        self.pre_consume_hook
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take())
     }
 }
 
@@ -149,7 +139,11 @@ where
                     request_id,
                     seat: authority.seat().as_str().to_owned(),
                 };
-                transactions::begin(&self.transactions, &binding);
+                if transactions::begin(&self.transactions, &binding).is_err() {
+                    return NiralisResponse::Error {
+                        message: "duplicate login request".to_owned(),
+                    };
+                }
                 let result = login::handle_login_with_binding(
                     self,
                     username,
@@ -158,11 +152,13 @@ where
                     Some(binding.clone()),
                     None,
                 );
-                transactions::finish(
-                    &self.transactions,
-                    &binding,
-                    matches!(result, NiralisResponse::LoginOk { .. }),
-                );
+                let wants_commit = matches!(result, NiralisResponse::LoginOk { .. });
+                let committed = transactions::finish(&self.transactions, &binding, wants_commit);
+                if wants_commit && !committed {
+                    return NiralisResponse::Error {
+                        message: "login cancelled".to_owned(),
+                    };
+                }
                 result
             }
             other => self.handle(other),
@@ -201,6 +197,8 @@ where
 {
     #[cfg(test)]
     fn handle_test_authenticated(&self, request: NiralisRequest) -> NiralisResponse {
+        static TEST_REQUEST_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let request_id = TEST_REQUEST_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let authority = crate::connection::GreeterConnectionAuthority::issue(
             niralis_protocol::GreeterConnectionId::new_for_wire("test-connection".to_owned()),
             1,
@@ -212,7 +210,7 @@ where
                 pid: None,
             },
         );
-        self.handle_authenticated(&authority, 1, request)
+        self.handle_authenticated(&authority, request_id, request)
     }
 }
 

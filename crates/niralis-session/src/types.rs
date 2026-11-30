@@ -76,10 +76,13 @@ impl UnauthenticatedLoginRequest {
         {
             return Err(SessionError::WorkerProtocolFailed);
         }
-        self.launch_plan
+        let plan = self
+            .launch_plan
             .as_ref()
-            .ok_or(SessionError::WorkerProtocolFailed)?
-            .validate()
+            .ok_or(SessionError::WorkerProtocolFailed)?;
+        plan.validate_request_binding(self.attempt_id, self.connection.as_ref())
+            .map_err(|_| SessionError::WorkerProtocolFailed)?;
+        plan.validate()
             .map_err(|_| SessionError::WorkerProtocolFailed)
     }
 }

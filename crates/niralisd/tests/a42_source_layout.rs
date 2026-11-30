@@ -218,3 +218,26 @@ fn pam_wire_has_connection_epoch_conversation_and_prompt_identity() {
     }
     assert!(text.contains("PamPromptResponse"));
 }
+
+#[test]
+fn production_build_excludes_discovery_test_fixtures() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let workspace = manifest_dir.parent().and_then(|p| p.parent()).unwrap();
+    let root_toml = std::fs::read_to_string(workspace.join("Cargo.toml")).unwrap();
+    let niralisd_toml = source("crates/niralisd/Cargo.toml");
+    let discovery_lib = source("crates/niralis-discovery/src/lib.rs");
+    assert!(root_toml.contains("resolver = \"2\""));
+    let pre_dev = niralisd_toml.split("[dev-dependencies]").next().unwrap();
+    let deps_section = pre_dev.split("[dependencies]").nth(1).unwrap();
+    assert!(!deps_section.contains("test-fixtures"));
+    assert!(!pre_dev.contains("niralis-discovery/test-fixtures"));
+    assert!(discovery_lib.contains("compile_error!"));
+    let out = std::process::Command::new("cargo")
+        .args(["tree", "--workspace", "-e", "normal,build,features"])
+        .current_dir(workspace)
+        .output()
+        .expect("cargo tree runs");
+    assert!(out.status.success());
+    let tree = String::from_utf8_lossy(&out.stdout);
+    assert!(!tree.contains("niralis-discovery feature \"test-fixtures\""));
+}

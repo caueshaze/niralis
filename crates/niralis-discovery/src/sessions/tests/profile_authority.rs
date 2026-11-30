@@ -80,7 +80,7 @@ fn stale_selection_is_rejected_on_both_new_and_old_catalog_after_reload_or_revok
         fresh2.prepare_trusted_profile(&sel2),
         Err(DiscoveryError::SessionSelectionChanged)
     ));
-    fresh2.revoke_authority();
+    fresh2.revoke_authority().unwrap();
     assert!(matches!(
         fresh2.select_trusted_profile(s2, "test"),
         Err(DiscoveryError::StaleSessionSelection)
@@ -139,5 +139,59 @@ fn concurrent_reload_invalidates_in_flight_profile_preparation_at_barrier() {
         let next = reloader.join().unwrap();
         let next_session = next.entries()[0].session_id;
         assert!(next.select_trusted_profile(next_session, "test").is_ok());
+    });
+}
+
+#[test]
+fn stale_catalog_snapshot_cannot_revoke_newer_reloaded_or_replaced_authority() {
+    let (_temp, config, old, _profile, _exe) = setup_catalog_with_profile();
+    let fresh = old.reload(&config).unwrap();
+    assert!(matches!(
+        old.revoke_authority(),
+        Err(DiscoveryError::StaleSessionSelection)
+    ));
+    let fresh_session = fresh.entries()[0].session_id;
+    let selected = fresh.select_trusted_profile(fresh_session, "test").unwrap();
+    assert!(fresh.prepare_trusted_profile(&selected).is_ok());
+
+    let replaced = fresh.replace_authority(&config).unwrap();
+    assert!(matches!(
+        fresh.revoke_authority(),
+        Err(DiscoveryError::StaleSessionSelection)
+    ));
+    assert!(matches!(
+        old.revoke_authority(),
+        Err(DiscoveryError::StaleSessionSelection)
+    ));
+    let rep_session = replaced.entries()[0].session_id;
+    let rep_selected = replaced
+        .select_trusted_profile(rep_session, "test")
+        .unwrap();
+    let prepared = replaced.prepare_trusted_profile(&rep_selected).unwrap();
+    assert!(prepared.lock_active_authority().is_ok());
+
+    // Barrier race: stale clone attempts revoke concurrently after reload wins.
+    let stale_for_race = replaced.clone();
+    let (reloaded_tx, reloaded_rx) = mpsc::sync_channel(0);
+    std::thread::scope(|scope| {
+        let revoker = scope.spawn(move || {
+            reloaded_rx.recv().unwrap();
+            stale_for_race.revoke_authority()
+        });
+        let latest = replaced.reload(&config).unwrap();
+        reloaded_tx.send(()).unwrap();
+        assert!(matches!(
+            revoker.join().unwrap(),
+            Err(DiscoveryError::StaleSessionSelection)
+        ));
+        let latest_session = latest.entries()[0].session_id;
+        assert!(latest
+            .select_trusted_profile(latest_session, "test")
+            .is_ok());
+        assert!(latest.revoke_authority().is_ok());
+        assert!(matches!(
+            latest.revoke_authority(),
+            Err(DiscoveryError::StaleSessionSelection)
+        ));
     });
 }

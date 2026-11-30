@@ -71,7 +71,10 @@ impl SessionDirectory for SessionCatalog {
         let permit = self
             .active_authority
             .lock_active(self.authority_id, self.generation)?;
-        if prepared.authority_id() != self.authority_id
+        if !self
+            .active_authority
+            .same_authority(&prepared.active_authority)
+            || prepared.authority_id() != self.authority_id
             || prepared.catalog_generation() != self.generation
         {
             return Err(DiscoveryError::StaleSessionSelection);

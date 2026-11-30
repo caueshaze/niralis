@@ -1,12 +1,11 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use niralis_discovery::{PreparedSessionLaunch, SessionDirectory, UserDirectory};
 use niralis_protocol::NiralisResponse;
 
-use super::launch_binding::{
-    ConsumedLaunchBinding, LaunchBinding, LaunchBindingContext, LaunchBindingError,
-};
+use super::launch_binding::{LaunchBinding, LaunchBindingContext, LaunchBindingError};
+pub(super) use super::transaction_delivery::consume_launch;
 use super::DaemonHandler;
 use crate::connection::GreeterConnectionAuthority;
 use crate::login_backend::LoginBackend;
@@ -23,7 +22,15 @@ pub(super) struct TransactionKey {
 pub(super) enum LaunchBindingSlot {
     Unbound,
     Bound(Box<LaunchBinding>),
-    Consumed(Box<LaunchBinding>),
+    Consumed {
+        binding: Box<LaunchBinding>,
+        consumption_nonce: u64,
+    },
+    Delivered {
+        binding: Box<LaunchBinding>,
+        consumption_nonce: u64,
+        plan_extracted: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,17 +39,39 @@ pub(super) enum TransactionState {
     Committed,
 }
 
-pub(super) type TransactionTable = Mutex<HashMap<TransactionKey, TransactionState>>;
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TransactionTable(Arc<Mutex<HashMap<TransactionKey, TransactionState>>>);
 
-pub(super) fn begin(table: &TransactionTable, binding: &niralis_session::LoginRequestBinding) {
-    if let Ok(mut transactions) = table.lock() {
-        transactions.insert(
-            key(binding),
-            TransactionState::PreCommit {
-                launch: LaunchBindingSlot::Unbound,
-            },
-        );
+impl TransactionTable {
+    pub(super) fn new() -> Self {
+        Self(Arc::new(Mutex::new(HashMap::new())))
     }
+
+    pub(super) fn lock(
+        &self,
+    ) -> std::sync::LockResult<MutexGuard<'_, HashMap<TransactionKey, TransactionState>>> {
+        self.0.lock()
+    }
+}
+
+pub(super) fn begin(
+    table: &TransactionTable,
+    binding: &niralis_session::LoginRequestBinding,
+) -> Result<(), LaunchBindingError> {
+    let Ok(mut transactions) = table.lock() else {
+        return Err(LaunchBindingError::TransactionNotActive);
+    };
+    let tx_key = key(binding);
+    if transactions.contains_key(&tx_key) {
+        return Err(LaunchBindingError::DuplicateBinding);
+    }
+    transactions.insert(
+        tx_key,
+        TransactionState::PreCommit {
+            launch: LaunchBindingSlot::Unbound,
+        },
+    );
+    Ok(())
 }
 
 pub(super) fn bind_launch(
@@ -66,62 +95,31 @@ pub(super) fn bind_launch(
     Ok(launch_binding)
 }
 
-pub(super) fn consume_launch<D: SessionDirectory>(
-    table: &TransactionTable,
-    session_directory: &D,
-    binding: &niralis_session::LoginRequestBinding,
-    context: &LaunchBindingContext,
-    launch: &PreparedSessionLaunch,
-) -> Result<ConsumedLaunchBinding, LaunchBindingError> {
-    let _permit = session_directory
-        .acquire_active_launch_permit(launch)
-        .map_err(|_| LaunchBindingError::StaleAuthority)?;
-    let expected = LaunchBinding::from_prepared(binding, context, launch)?;
-    let Ok(mut transactions) = table.lock() else {
-        return Err(LaunchBindingError::TransactionNotActive);
-    };
-    let tx_key = key(binding);
-    let stored = match transactions.get(&tx_key) {
-        Some(TransactionState::PreCommit {
-            launch: LaunchBindingSlot::Bound(stored),
-        }) => (**stored).clone(),
-        Some(TransactionState::PreCommit {
-            launch: LaunchBindingSlot::Unbound,
-        }) => return Err(LaunchBindingError::UnboundTransaction),
-        Some(TransactionState::PreCommit {
-            launch: LaunchBindingSlot::Consumed(_),
-        }) => return Err(LaunchBindingError::DuplicateConsumption),
-        Some(TransactionState::Committed) | None => {
-            return Err(LaunchBindingError::TransactionNotActive);
-        }
-    };
-    if stored.validate_contract().is_err() {
-        transactions.remove(&tx_key);
-        return Err(LaunchBindingError::InvalidContract);
-    }
-    if stored != expected {
-        transactions.remove(&tx_key);
-        return Err(LaunchBindingError::IdentityMismatch);
-    }
-    let Some(TransactionState::PreCommit { launch: slot }) = transactions.get_mut(&tx_key) else {
-        return Err(LaunchBindingError::TransactionNotActive);
-    };
-    *slot = LaunchBindingSlot::Consumed(Box::new(stored.clone()));
-    Ok(ConsumedLaunchBinding::from_binding(stored))
-}
-
 pub(super) fn finish(
     table: &TransactionTable,
     binding: &niralis_session::LoginRequestBinding,
     committed: bool,
-) {
-    if let Ok(mut transactions) = table.lock() {
-        let key = key(binding);
-        if committed {
+) -> bool {
+    let Ok(mut transactions) = table.lock() else {
+        return false;
+    };
+    let key = key(binding);
+    if !committed {
+        transactions.remove(&key);
+        return false;
+    }
+    match transactions.get(&key) {
+        Some(TransactionState::PreCommit {
+            launch: LaunchBindingSlot::Unbound | LaunchBindingSlot::Delivered { .. },
+        }) => {
             transactions.insert(key, TransactionState::Committed);
-        } else {
-            transactions.remove(&key);
+            true
         }
+        Some(TransactionState::PreCommit { .. }) => {
+            transactions.remove(&key);
+            false
+        }
+        Some(TransactionState::Committed) | None => false,
     }
 }
 
@@ -134,7 +132,7 @@ pub(super) fn disconnect<L, U, D>(
     U: UserDirectory,
     D: SessionDirectory,
 {
-    if let Ok(mut transactions) = table.lock() {
+    let cancelled = if let Ok(mut transactions) = table.lock() {
         let cancelled = transactions
             .iter()
             .filter(|(key, state)| {
@@ -150,15 +148,18 @@ pub(super) fn disconnect<L, U, D>(
                 seat: key.seat.clone(),
             })
             .collect::<Vec<_>>();
-        for binding in cancelled {
-            let _ = handler.login_backend.cancel_login(&binding);
-        }
         transactions.retain(|key, state| {
             !(key.connection_id == authority.connection_id().as_str()
                 && key.epoch == authority.connection_epoch()
                 && key.seat == authority.seat().as_str()
                 && matches!(*state, TransactionState::PreCommit { .. }))
         });
+        cancelled
+    } else {
+        Vec::new()
+    };
+    for binding in cancelled {
+        let _ = handler.login_backend.cancel_login(&binding);
     }
 }
 

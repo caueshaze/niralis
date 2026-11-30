@@ -1,14 +1,19 @@
 use std::os::unix::fs::PermissionsExt;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
 use niralis_discovery::{
     DesktopSessionDirectory, LaunchModeSelector, PreparedLaunchPayload, PreparedSessionLaunch,
     SessionCatalog, SessionDirectory, SessionDiscoveryConfig, SessionSourceTrustPolicy,
 };
 use niralis_protocol::{GreeterConnectionId, SeatId};
-use niralis_session::LoginRequestBinding;
+use niralis_session::{LoginRequestBinding, StartedSession};
 
 use crate::connection::{GreeterConnectionAuthority, ValidatedPeerIdentity};
+use crate::handler::transactions::TransactionTable;
 use crate::handler::LaunchBindingContext;
+use crate::login_backend::{LoginAttempt, LoginBackend, LoginBackendError};
 
 pub(super) struct ProfileFixture {
     pub(super) _temp: tempfile::TempDir,
@@ -92,7 +97,6 @@ pub(super) fn context(public_session_id: &str) -> LaunchBindingContext {
     LaunchBindingContext {
         attempt_id: 42,
         seat_generation: Some(3),
-        lifecycle_id: Some("lifecycle-42".into()),
         public_session_id: public_session_id.to_owned(),
     }
 }
@@ -117,5 +121,43 @@ pub(super) fn binding_from(auth: &GreeterConnectionAuthority) -> LoginRequestBin
         connection_epoch: auth.connection_epoch(),
         request_id: 1,
         seat: auth.seat().as_str().to_owned(),
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct ProbeLoginBackend {
+    pub(super) calls: Arc<AtomicUsize>,
+    pub(super) cancel_calls: Arc<AtomicUsize>,
+    pub(super) table: Option<TransactionTable>,
+    pub(super) result: Result<StartedSession, LoginBackendError>,
+}
+
+impl ProbeLoginBackend {
+    pub(super) fn new(
+        table: Option<TransactionTable>,
+        result: Result<StartedSession, LoginBackendError>,
+    ) -> Self {
+        Self {
+            calls: Arc::new(AtomicUsize::new(0)),
+            cancel_calls: Arc::new(AtomicUsize::new(0)),
+            table,
+            result,
+        }
+    }
+}
+
+impl LoginBackend for ProbeLoginBackend {
+    fn login(&self, _attempt: LoginAttempt) -> Result<StartedSession, LoginBackendError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.result.clone()
+    }
+
+    fn cancel_login(&self, _binding: &LoginRequestBinding) -> bool {
+        if let Some(table) = self.table.as_ref() {
+            // Proves `cancel_login` is invoked without holding the TransactionTable lock.
+            drop(table.lock().expect("TransactionTable lock must be free"));
+        }
+        self.cancel_calls.fetch_add(1, Ordering::SeqCst);
+        true
     }
 }

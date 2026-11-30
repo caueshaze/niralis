@@ -31,6 +31,15 @@ fn sample_tx() -> WorkerTransactionIdentity {
     }
 }
 
+fn sample_request_binding() -> crate::LoginRequestBinding {
+    crate::LoginRequestBinding {
+        connection_id: "conn-1".into(),
+        connection_epoch: 1,
+        request_id: 1,
+        seat: "seat0".into(),
+    }
+}
+
 fn sample_trusted_contract() -> TrustedProfileExecContract {
     TrustedProfileExecContract {
         contract_version: TRUSTED_PROFILE_EXEC_CONTRACT_VERSION,
@@ -49,6 +58,9 @@ fn sample_trusted_contract() -> TrustedProfileExecContract {
         executable_identity: sample_file_identity(30, 4096),
         executable_digest: [0x33; 32],
         argv: vec![b"/usr/bin/niri".to_vec(), b"--arg with spaces".to_vec()],
+        request_binding: sample_request_binding(),
+        request_attempt_id: 77,
+        pre_admission_seat_generation: 2,
         transaction: None,
     }
 }
@@ -96,12 +108,13 @@ fn trusted_profile_contract_round_trips_validates_bounds_and_binds_transaction()
     assert_eq!(decoded, plan);
     assert!(decoded.validate_for_transaction(&tx).is_ok());
 
-    let tx_mutations: [fn(&mut WorkerTransactionIdentity); 5] = [
+    let tx_mutations: [fn(&mut WorkerTransactionIdentity); 6] = [
         |t| t.transaction_id = "other".into(),
         |t| t.admission_attempt_id += 1,
         |t| t.lifecycle_id = "other-lifecycle".into(),
         |t| t.seat = "seat1".into(),
         |t| t.seat_generation += 1,
+        |t| t.stage = "preparing".into(),
     ];
     for mutate in tx_mutations {
         let mut altered = tx.clone();
@@ -183,10 +196,10 @@ fn operational_validation_blocks_trusted_profile_across_launchers() {
             name: "Niri".into(),
             kind: SessionKind::Wayland,
         },
-        attempt_id: 1,
+        attempt_id: 77,
         launch_plan: Some(plan),
         pam_service: Some("niralis".into()),
-        connection: None,
+        connection: Some(sample_request_binding()),
     };
     assert!(request.validate().is_err());
     assert!(MockSessionLauncher

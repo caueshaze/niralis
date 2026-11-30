@@ -65,3 +65,30 @@ impl LoginRateLimiter {
         self.failures.remove(username);
     }
 }
+
+pub(super) fn is_rate_limited(
+    limiter: &std::sync::Mutex<LoginRateLimiter>,
+    username: &str,
+) -> bool {
+    match limiter.lock() {
+        Ok(mut limiter) => limiter.is_limited(username, Instant::now()),
+        Err(_) => {
+            tracing::debug!("login rate limiter mutex is poisoned");
+            true
+        }
+    }
+}
+
+pub(super) fn record_login_failure(limiter: &std::sync::Mutex<LoginRateLimiter>, username: &str) {
+    match limiter.lock() {
+        Ok(mut limiter) => limiter.record_failure(username, Instant::now()),
+        Err(_) => tracing::debug!("login rate limiter mutex is poisoned"),
+    }
+}
+
+pub(super) fn reset_rate_limit(limiter: &std::sync::Mutex<LoginRateLimiter>, username: &str) {
+    match limiter.lock() {
+        Ok(mut limiter) => limiter.reset(username),
+        Err(_) => tracing::debug!("login rate limiter mutex is poisoned"),
+    }
+}

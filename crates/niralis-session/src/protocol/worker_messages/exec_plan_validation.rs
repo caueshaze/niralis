@@ -3,15 +3,37 @@ impl SessionExecPlan {
         &mut self,
         transaction: WorkerTransactionIdentity,
     ) -> Result<(), SessionExecPlanValidationError> {
-        if !valid_worker_transaction_identity(&transaction) {
+        self.bind_transaction_inner(&transaction, None, false)
+    }
+
+    pub fn bind_worker_transaction(
+        &mut self,
+        transaction: &WorkerTransactionIdentity,
+        connection: Option<&crate::LoginRequestBinding>,
+    ) -> Result<(), SessionExecPlanValidationError> {
+        self.bind_transaction_inner(transaction, connection, true)
+    }
+
+    fn bind_transaction_inner(
+        &mut self,
+        transaction: &WorkerTransactionIdentity,
+        connection: Option<&crate::LoginRequestBinding>,
+        require_connection: bool,
+    ) -> Result<(), SessionExecPlanValidationError> {
+        if !valid_worker_transaction_identity(transaction) {
             return Err(SessionExecPlanValidationError::InvalidTransactionBinding);
         }
         self.validate_contract()?;
         if let Some(profile) = self.trusted_profile.as_deref_mut() {
-            if profile.transaction.is_some() {
+            if profile.transaction.is_some()
+                || transaction.seat != profile.request_binding.seat
+                || Some(transaction.seat_generation)
+                    != profile.pre_admission_seat_generation.checked_add(1)
+                || (require_connection && connection != Some(&profile.request_binding))
+            {
                 return Err(SessionExecPlanValidationError::InvalidTransactionBinding);
             }
-            profile.transaction = Some(transaction);
+            profile.transaction = Some(transaction.clone());
         }
         Ok(())
     }
@@ -46,11 +68,37 @@ impl SessionExecPlan {
         &self,
         expected: &WorkerTransactionIdentity,
     ) -> Result<(), SessionExecPlanValidationError> {
+        self.validate_for_transaction_inner(expected, None, false)
+    }
+
+    pub fn validate_for_worker_transaction(
+        &self,
+        expected: &WorkerTransactionIdentity,
+        connection: Option<&crate::LoginRequestBinding>,
+    ) -> Result<(), SessionExecPlanValidationError> {
+        self.validate_for_transaction_inner(expected, connection, true)
+    }
+
+    fn validate_for_transaction_inner(
+        &self,
+        expected: &WorkerTransactionIdentity,
+        connection: Option<&crate::LoginRequestBinding>,
+        require_connection: bool,
+    ) -> Result<(), SessionExecPlanValidationError> {
         self.validate_contract()?;
         if !valid_worker_transaction_identity(expected) {
             return Err(SessionExecPlanValidationError::InvalidTransactionBinding);
         }
         if let Some(profile) = self.trusted_profile.as_deref() {
+            if require_connection && connection != Some(&profile.request_binding) {
+                return Err(SessionExecPlanValidationError::InvalidTransactionBinding);
+            }
+            if expected.seat != profile.request_binding.seat
+                || Some(expected.seat_generation)
+                    != profile.pre_admission_seat_generation.checked_add(1)
+            {
+                return Err(SessionExecPlanValidationError::InvalidTransactionBinding);
+            }
             let Some(bound) = profile.transaction.as_ref() else {
                 return Err(SessionExecPlanValidationError::InvalidTransactionBinding);
             };
@@ -59,6 +107,8 @@ impl SessionExecPlan {
                 || bound.lifecycle_id != expected.lifecycle_id
                 || bound.seat != expected.seat
                 || bound.seat_generation != expected.seat_generation
+                || bound.stage != WORKER_TRANSACTION_STAGE_RESERVED
+                || expected.stage != WORKER_TRANSACTION_STAGE_RESERVED
             {
                 return Err(SessionExecPlanValidationError::InvalidTransactionBinding);
             }
@@ -107,8 +157,14 @@ fn validate_trusted_profile_contract(
     {
         return Err(SessionExecPlanValidationError::InvalidIdentity);
     }
+    if !valid_request_binding(&profile.request_binding) || profile.request_attempt_id == 0 {
+        return Err(SessionExecPlanValidationError::InvalidTransactionBinding);
+    }
     if let Some(tx) = profile.transaction.as_ref() {
-        if !valid_worker_transaction_identity(tx) {
+        if !valid_worker_transaction_identity(tx)
+            || tx.seat != profile.request_binding.seat
+            || Some(tx.seat_generation) != profile.pre_admission_seat_generation.checked_add(1)
+        {
             return Err(SessionExecPlanValidationError::InvalidTransactionBinding);
         }
     }
@@ -148,6 +204,17 @@ fn valid_file_identity(id: &SerializedFileIdentity, max_size: u64) -> bool {
     id.inode > 0 && id.size > 0 && id.size <= max_size
 }
 
+fn valid_request_binding(binding: &crate::LoginRequestBinding) -> bool {
+    !binding.connection_id.is_empty()
+        && binding.connection_id.len() <= 256
+        && !binding.connection_id.as_bytes().contains(&0)
+        && binding.connection_epoch > 0
+        && binding.request_id > 0
+        && !binding.seat.is_empty()
+        && binding.seat.len() <= MAX_PROFILE_ID_BYTES
+        && !binding.seat.as_bytes().contains(&0)
+}
+
 fn valid_worker_transaction_identity(tx: &WorkerTransactionIdentity) -> bool {
     !tx.transaction_id.is_empty()
         && tx.transaction_id.len() <= MAX_PROFILE_ID_BYTES
@@ -159,7 +226,5 @@ fn valid_worker_transaction_identity(tx: &WorkerTransactionIdentity) -> bool {
         && tx.seat.len() <= MAX_PROFILE_ID_BYTES
         && !tx.seat.as_bytes().contains(&0)
         && tx.seat_generation > 0
-        && !tx.stage.is_empty()
-        && tx.stage.len() <= MAX_PROFILE_ID_BYTES
-        && !tx.stage.as_bytes().contains(&0)
+        && tx.stage == WORKER_TRANSACTION_STAGE_RESERVED
 }

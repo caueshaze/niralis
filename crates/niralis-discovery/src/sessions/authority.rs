@@ -128,6 +128,14 @@ pub(super) struct ActiveCatalogAuthorityState {
 #[derive(Debug, Clone)]
 pub(super) struct ActiveCatalogAuthority(Arc<Mutex<ActiveCatalogAuthorityState>>);
 
+impl PartialEq for ActiveCatalogAuthority {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_authority(other)
+    }
+}
+
+impl Eq for ActiveCatalogAuthority {}
+
 impl ActiveCatalogAuthority {
     pub(super) fn new(
         authority_id: SessionCatalogAuthorityId,
@@ -140,22 +148,34 @@ impl ActiveCatalogAuthority {
         })))
     }
 
+    pub(super) fn same_authority(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    fn lock_checked(
+        &self,
+        expected_authority: SessionCatalogAuthorityId,
+        expected_generation: SessionCatalogGeneration,
+    ) -> Result<MutexGuard<'_, ActiveCatalogAuthorityState>, DiscoveryError> {
+        let guard = self
+            .0
+            .lock()
+            .map_err(|_| DiscoveryError::StaleSessionSelection)?;
+        if guard.revoked
+            || guard.authority_id != expected_authority
+            || guard.active_generation != expected_generation
+        {
+            return Err(DiscoveryError::StaleSessionSelection);
+        }
+        Ok(guard)
+    }
+
     pub(super) fn ensure_active(
         &self,
         authority_id: SessionCatalogAuthorityId,
         generation: SessionCatalogGeneration,
     ) -> Result<(), DiscoveryError> {
-        let state = self
-            .0
-            .lock()
-            .map_err(|_| DiscoveryError::StaleSessionSelection)?;
-        if state.revoked
-            || state.authority_id != authority_id
-            || state.active_generation != generation
-        {
-            return Err(DiscoveryError::StaleSessionSelection);
-        }
-        Ok(())
+        self.lock_checked(authority_id, generation).map(|_| ())
     }
 
     pub(super) fn lock_active(
@@ -163,17 +183,8 @@ impl ActiveCatalogAuthority {
         authority_id: SessionCatalogAuthorityId,
         generation: SessionCatalogGeneration,
     ) -> Result<ActiveLaunchPermit<'_>, DiscoveryError> {
-        let guard = self
-            .0
-            .lock()
-            .map_err(|_| DiscoveryError::StaleSessionSelection)?;
-        if guard.revoked
-            || guard.authority_id != authority_id
-            || guard.active_generation != generation
-        {
-            return Err(DiscoveryError::StaleSessionSelection);
-        }
-        Ok(ActiveLaunchPermit::from_guard(guard))
+        self.lock_checked(authority_id, generation)
+            .map(ActiveLaunchPermit::from_guard)
     }
 
     pub(super) fn commit_reload(
@@ -182,16 +193,7 @@ impl ActiveCatalogAuthority {
         expected_generation: SessionCatalogGeneration,
         next_generation: SessionCatalogGeneration,
     ) -> Result<(), DiscoveryError> {
-        let mut state = self
-            .0
-            .lock()
-            .map_err(|_| DiscoveryError::StaleSessionSelection)?;
-        if state.revoked
-            || state.authority_id != expected_authority
-            || state.active_generation != expected_generation
-        {
-            return Err(DiscoveryError::StaleSessionSelection);
-        }
+        let mut state = self.lock_checked(expected_authority, expected_generation)?;
         state.active_generation = next_generation;
         Ok(())
     }
@@ -203,15 +205,8 @@ impl ActiveCatalogAuthority {
         new_authority: SessionCatalogAuthorityId,
         next_generation: SessionCatalogGeneration,
     ) -> Result<(), DiscoveryError> {
-        let mut state = self
-            .0
-            .lock()
-            .map_err(|_| DiscoveryError::StaleSessionSelection)?;
-        if state.revoked
-            || state.authority_id != expected_authority
-            || state.active_generation != expected_generation
-            || new_authority == expected_authority
-        {
+        let mut state = self.lock_checked(expected_authority, expected_generation)?;
+        if new_authority == expected_authority {
             return Err(DiscoveryError::StaleSessionSelection);
         }
         state.authority_id = new_authority;
@@ -219,9 +214,13 @@ impl ActiveCatalogAuthority {
         Ok(())
     }
 
-    pub(super) fn revoke(&self) {
-        if let Ok(mut state) = self.0.lock() {
-            state.revoked = true;
-        }
+    pub(super) fn revoke(
+        &self,
+        expected_authority: SessionCatalogAuthorityId,
+        expected_generation: SessionCatalogGeneration,
+    ) -> Result<(), DiscoveryError> {
+        let mut state = self.lock_checked(expected_authority, expected_generation)?;
+        state.revoked = true;
+        Ok(())
     }
 }

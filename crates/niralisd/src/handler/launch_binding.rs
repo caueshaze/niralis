@@ -1,5 +1,9 @@
+use std::sync::atomic::AtomicBool;
+
 use niralis_discovery::{ExecutableIdentity, FileIdentity, LaunchMode, PreparedSessionLaunch};
 use niralis_session::{LoginRequestBinding, SessionPlanDigestAlgorithm};
+
+use super::transactions::TransactionTable;
 
 pub(crate) const LAUNCH_BINDING_CONTRACT_VERSION: u32 = 1;
 
@@ -7,7 +11,6 @@ pub(crate) const LAUNCH_BINDING_CONTRACT_VERSION: u32 = 1;
 pub(crate) struct LaunchBindingContext {
     pub(crate) attempt_id: u64,
     pub(crate) seat_generation: Option<u64>,
-    pub(crate) lifecycle_id: Option<String>,
     pub(crate) public_session_id: String,
 }
 
@@ -33,7 +36,6 @@ pub(crate) struct LaunchBinding {
     pub(crate) seat: String,
     pub(crate) attempt_id: u64,
     pub(crate) seat_generation: Option<u64>,
-    pub(crate) lifecycle_id: Option<String>,
     pub(crate) mode: LaunchMode,
     pub(crate) authority_id: u128,
     pub(crate) catalog_generation: u64,
@@ -48,8 +50,14 @@ pub(crate) struct LaunchBinding {
     pub(crate) profile: Option<TrustedProfileBinding>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ConsumedLaunchBinding(LaunchBinding);
+#[derive(Debug)]
+pub(crate) struct ConsumedLaunchBinding {
+    pub(super) binding: LaunchBinding,
+    pub(super) consumption_nonce: u64,
+    pub(super) transactions: TransactionTable,
+    pub(super) handed_off: AtomicBool,
+    pub(super) plan_extracted: AtomicBool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LaunchBindingError {
@@ -63,37 +71,18 @@ pub(crate) enum LaunchBindingError {
 }
 
 impl ConsumedLaunchBinding {
-    pub(super) fn from_binding(binding: LaunchBinding) -> Self {
-        Self(binding)
-    }
-
-    pub(crate) fn mode(&self) -> LaunchMode {
-        self.0.mode
-    }
-
-    pub(crate) fn binding(&self) -> &LaunchBinding {
-        &self.0
-    }
-
-    pub(crate) fn matches_attempt(
-        &self,
-        launch: &PreparedSessionLaunch,
-        attempt_id: u64,
-        connection: Option<&LoginRequestBinding>,
-        context: &LaunchBindingContext,
-    ) -> bool {
-        let Some(connection) = connection else {
-            return false;
-        };
-        if self.0.validate_contract().is_err() {
-            return false;
+    pub(super) fn from_binding(
+        binding: LaunchBinding,
+        consumption_nonce: u64,
+        transactions: TransactionTable,
+    ) -> Self {
+        Self {
+            binding,
+            consumption_nonce,
+            transactions,
+            handed_off: AtomicBool::new(false),
+            plan_extracted: AtomicBool::new(false),
         }
-        if context.attempt_id != attempt_id {
-            return false;
-        }
-        LaunchBinding::from_prepared(connection, context, launch)
-            .map(|expected| expected == self.0)
-            .unwrap_or(false)
     }
 }
 
@@ -134,7 +123,6 @@ impl LaunchBinding {
             seat: binding.seat.clone(),
             attempt_id: context.attempt_id,
             seat_generation: context.seat_generation,
-            lifecycle_id: context.lifecycle_id.clone(),
             mode: launch.launch_mode(),
             authority_id: launch.authority_id().as_u128(),
             catalog_generation: launch.catalog_generation().as_u64(),
@@ -174,7 +162,8 @@ impl LaunchBinding {
             (LaunchMode::Traditional, None) => Ok(()),
             (LaunchMode::TrustedProfile, Some(profile)) => {
                 let SessionPlanDigestAlgorithm::Sha256 = profile.digest_algorithm;
-                if profile.profile_version != 1
+                if self.seat_generation.is_none()
+                    || profile.profile_version != 1
                     || profile.profile_id.is_empty()
                     || profile.profile_path.is_empty()
                     || profile.executable != self.executable
