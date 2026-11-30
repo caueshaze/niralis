@@ -52,6 +52,7 @@ pub struct ExecutableIdentity {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct PreparedSessionLaunch {
+    pub(super) profile: Option<super::profile::TrustedSessionProfile>,
     pub(super) session_id: SessionId,
     pub(super) catalog_generation: SessionCatalogGeneration,
     pub(super) desktop_entry_identity: FileIdentity,
@@ -65,6 +66,9 @@ pub struct PreparedSessionLaunch {
 }
 
 impl PreparedSessionLaunch {
+    pub fn profile(&self) -> Option<&super::profile::TrustedSessionProfile> {
+        self.profile.as_ref()
+    }
     pub fn session_id(&self) -> SessionId {
         self.session_id
     }

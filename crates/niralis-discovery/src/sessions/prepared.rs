@@ -68,6 +68,7 @@ impl ValidatedSessionSelection {
             return Err(DiscoveryError::SessionSelectionChanged);
         }
         Ok(PreparedSessionLaunch {
+            profile: None,
             session_id: self.entry.session_id,
             catalog_generation: self.generation,
             desktop_entry_identity: identity,

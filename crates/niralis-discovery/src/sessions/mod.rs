@@ -4,6 +4,7 @@ mod discovery;
 mod identity;
 mod launch;
 mod prepared;
+mod profile;
 mod trust;
 
 #[cfg(test)]
@@ -20,6 +21,7 @@ pub use catalog::{
     ExecutableIdentity, FileIdentity, PreparedSessionLaunch, SessionCatalog,
     SessionCatalogGeneration, SessionId, ValidatedSessionEntry, ValidatedSessionSelection,
 };
+pub use profile::{TrustedProfileSelection, TrustedSessionProfile};
 
 pub trait SessionDirectory: Send + Sync {
     fn list_sessions(&self) -> Result<Vec<SessionInfo>, DiscoveryError>;
