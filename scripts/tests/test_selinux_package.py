@@ -58,6 +58,8 @@ class PackageCheckTests(unittest.TestCase):
         self.assertIn('expect_reject idmapped-mount-in-confined-domain', runner)
         self.assertIn('positive=$(capture "$baseline_dir/profile.json")', runner)
         self.assertIn("probe_context=system_u:system_r:niralis_t:s0", runner)
+        self.assertIn('NIRALIS_I1A_DIAGNOSTICS=1 timeout 15s', runner)
+        self.assertIn('niralis_i1a_mount_diagnostic=decision=reject reason=MNT_IDMAP', runner)
 
 
 if __name__ == "__main__":

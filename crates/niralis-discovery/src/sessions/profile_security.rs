@@ -22,6 +22,15 @@ const MNT_BASIC: u64 = 0x2;
 const MNT_IDMAP: u64 = 0x0010_0000;
 const BY_FD: libc::c_uint = 1;
 
+fn diagnostic(event: &str, result: libc::c_long, buffer: &[u64; 512]) {
+    if std::env::var_os("NIRALIS_I1A_DIAGNOSTICS").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        eprintln!(
+            "niralis_i1a_mount_diagnostic={event} result={result} mask={:#x} mount_id={} attributes={:#x}",
+            buffer[1], buffer[5], buffer[8]
+        );
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Mount {
     pub id: u64,
@@ -82,6 +91,7 @@ pub(super) fn mount_id(file: &File) -> Result<Mount, DiscoveryError> {
             BY_FD,
         )
     };
+    diagnostic("statmount_by_fd", result, &buffer);
     if result != 0 {
         // STATMOUNT_BY_FD was added after statmount itself.  Older kernels
         // can use the unique mount ID returned by statx instead.
@@ -110,6 +120,7 @@ pub(super) fn mount_id(file: &File) -> Result<Mount, DiscoveryError> {
                 0u32,
             )
         };
+        diagnostic("statmount_by_id", result, &buffer);
         if result == 0 && buffer[5] != stat.stx_mnt_id {
             return Err(failure());
         }
@@ -121,7 +132,11 @@ pub(super) fn mount_id(file: &File) -> Result<Mount, DiscoveryError> {
 }
 
 fn parse_mount(buffer: &[u64; 512]) -> Result<Mount, DiscoveryError> {
-    if (buffer[0] as u32) < 72 || buffer[1] & MNT_BASIC == 0 || buffer[8] & MNT_IDMAP != 0 {
+    if buffer[8] & MNT_IDMAP != 0 {
+        diagnostic("decision=reject reason=MNT_IDMAP", 0, buffer);
+        return Err(failure());
+    }
+    if (buffer[0] as u32) < 72 || buffer[1] & MNT_BASIC == 0 {
         return Err(failure());
     }
     let id = buffer[5];

@@ -15,7 +15,7 @@ if [[ ${3:-} != --private-mount-namespace ]]; then
     exec unshare --mount --propagation private -- "$0" "$probe" "$2" --private-mount-namespace
 fi
 runner=(runcon system_u:system_r:niralis_t:s0 "$probe")
-capture() { timeout 15s "${runner[@]}" "$desktop_dir" "$1"; }
+capture() { NIRALIS_I1A_DIAGNOSTICS=1 timeout 15s "${runner[@]}" "$desktop_dir" "$1"; }
 expect_reject() {
     local label=$1 candidate=$2 output status
     printf 'case_begin=%s time=%s requested_context=system_u:system_r:niralis_t:s0 mount=%s path=%s\n' \
@@ -30,6 +30,9 @@ expect_reject() {
     }
     [[ $status != 0 && $status != 124 && $status != 137 && $output == *SessionSelectionChanged* ]] || {
         echo "$label was accepted, timed out, or failed for another reason" >&2; return 1;
+    }
+    [[ $output == *'niralis_i1a_mount_diagnostic=decision=reject reason=MNT_IDMAP'* ]] || {
+        echo "$label was not rejected by the capture's MNT_IDMAP check" >&2; return 1;
     }
 }
 root=/etc/niralis/profiles
