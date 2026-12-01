@@ -61,4 +61,121 @@ mod tests {
         s.complete_operation(7, false).unwrap();
         assert_eq!(s.phase(), AttemptCancelPhase::RecoveryCompleted);
     }
+
+    #[test]
+    fn spawn_and_pam_hooks_fire_outside_lock_on_cancel() {
+        let s = state();
+        let hook_probe = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let s_hook = s.clone();
+        let worker_log = Arc::clone(&hook_probe);
+        let pam_log = Arc::clone(&hook_probe);
+
+        s.begin_operation(1).unwrap();
+        s.complete_operation(1, true).unwrap();
+        s.begin_spawn(2).unwrap();
+        let phase = s
+            .complete_spawn(
+                2,
+                true,
+                Some(Arc::new(move || {
+                    // Assert AttemptCancelState internal mutex is not held while hook executes.
+                    let _ = s_hook.phase();
+                    worker_log.lock().unwrap().push("worker");
+                })),
+            )
+            .unwrap();
+        assert_eq!(phase, AttemptCancelPhase::PayloadPreparationInFlight);
+        s.set_pam_abort_hook(Some(Arc::new(move || {
+            pam_log.lock().unwrap().push("pam");
+        })))
+        .unwrap();
+
+        assert_eq!(s.request_cancel(), CancellationRequest::Accepted);
+        assert_eq!(*hook_probe.lock().unwrap(), vec!["worker", "pam"]);
+        assert_eq!(
+            s.set_pam_abort_hook(None),
+            Err(AttemptCancelError::Terminal)
+        );
+        s.confirm_recovery(RecoveryOutcome::Completed).unwrap();
+        assert_eq!(s.phase(), AttemptCancelPhase::RecoveryCompleted);
+    }
+
+    #[test]
+    fn active_effect_blocks_silent_recovery_completed_when_followup_op_has_no_effect() {
+        let s = state();
+        s.begin_operation(10).unwrap();
+        s.complete_operation(10, true).unwrap();
+        s.begin_spawn(11).unwrap();
+        assert_eq!(s.request_cancel(), CancellationRequest::Accepted);
+        let phase = s.complete_spawn(11, false, None).unwrap();
+        assert_eq!(phase, AttemptCancelPhase::RecoveryInFlight);
+        s.confirm_recovery(RecoveryOutcome::Completed).unwrap();
+        assert_eq!(s.phase(), AttemptCancelPhase::RecoveryCompleted);
+    }
+
+    #[test]
+    fn cancel_during_spawn_invokes_worker_abort_on_complete_spawn() {
+        let s = state();
+        s.begin_operation(1).unwrap();
+        s.complete_operation(1, true).unwrap();
+        s.begin_spawn(2).unwrap();
+        assert_eq!(s.request_cancel(), CancellationRequest::Accepted);
+        let aborted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&aborted);
+        let phase = s
+            .complete_spawn(
+                2,
+                true,
+                Some(Arc::new(move || {
+                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                })),
+            )
+            .unwrap();
+        assert_eq!(phase, AttemptCancelPhase::RecoveryInFlight);
+        assert!(aborted.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn commit_authorized_blocks_cancel_and_indeterminate_is_absorbing() {
+        let s = state();
+        s.begin_operation(1).unwrap();
+        s.complete_operation(1, true).unwrap();
+        s.begin_spawn(2).unwrap();
+        s.complete_spawn(2, true, None).unwrap();
+        s.begin_commit().unwrap();
+        assert_eq!(s.request_cancel(), CancellationRequest::RejectedCommitted);
+        s.complete_commit().unwrap();
+        assert_eq!(s.phase(), AttemptCancelPhase::Committed);
+
+        let indet = state();
+        indet.begin_operation(99).unwrap();
+        indet.fail_operation_indeterminate(99).unwrap();
+        assert_eq!(indet.phase(), AttemptCancelPhase::RecoveryIndeterminate);
+        assert_eq!(indet.begin_commit(), Err(AttemptCancelError::Terminal));
+        assert_eq!(indet.request_cancel(), CancellationRequest::RejectedTerminal);
+    }
+
+    #[test]
+    fn active_attempt_registry_rejects_duplicate_and_cleans_up_on_drop() {
+        let reg = Arc::new(ActiveAttemptRegistry::default());
+        let binding = crate::LoginRequestBinding {
+            connection_id: "conn-1".into(),
+            connection_epoch: 1,
+            request_id: 5,
+            seat: "seat0".into(),
+        };
+        let (_s1, h1) = AttemptCancelState::new(AttemptCancelIdentity::new(5, 10).unwrap());
+        let (_s2, h2) = AttemptCancelState::new(AttemptCancelIdentity::new(5, 11).unwrap());
+        let guard = reg.register(&binding, h1).unwrap();
+        assert_eq!(
+            reg.register(&binding, h2.clone()).err(),
+            Some(SessionError::WorkerProtocolFailed)
+        );
+        assert_eq!(reg.cancel(&binding), CancellationRequest::Accepted);
+        assert_eq!(reg.cancel(&binding), CancellationRequest::AlreadyRequested);
+        drop(guard);
+        assert_eq!(reg.cancel(&binding), CancellationRequest::RejectedTerminal);
+        let guard2 = reg.register(&binding, h2).unwrap();
+        drop(guard2);
+    }
 }

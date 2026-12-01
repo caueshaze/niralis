@@ -40,6 +40,9 @@ include!("launcher/recovery_admin_api.rs");
 #[cfg(feature = "supervisor-test-fixtures")]
 include!("launcher/public_api_fixtures.rs");
 include!("launcher/pam_prompt.rs");
+include!("launcher/launch_cancel.rs");
 include!("launcher/launch_protocol.rs");
 include!("launcher/launch_completion.rs");
 include!("launcher/interface_tests_helpers.rs");
+#[cfg(test)]
+include!("launcher/launcher_cancellation_tests.rs");

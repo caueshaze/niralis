@@ -29,8 +29,8 @@ mod worker_attempt;
 mod worker_io;
 
 pub use attempt_cancel::{
-    AttemptCancelError, AttemptCancelHandle, AttemptCancelIdentity, AttemptCancelPhase,
-    AttemptCancelState, CancellationRequest, RecoveryOutcome,
+    next_cancel_operation_id, AttemptCancelError, AttemptCancelHandle, AttemptCancelIdentity,
+    AttemptCancelPhase, AttemptCancelState, CancellationRequest, RecoveryOutcome,
 };
 pub use error::SessionError;
 #[cfg(feature = "supervisor-test-fixtures")]
@@ -84,4 +84,8 @@ pub trait PamConversationTransport: Send + Sync {
         &self,
         prompt: niralis_protocol::PamPromptEnvelope,
     ) -> Result<niralis_protocol::PamPromptResponseEnvelope, SessionError>;
+
+    /// Best-effort non-blocking signal to interrupt an in-flight `round_trip`
+    /// when a login attempt cancellation is accepted.
+    fn cancel(&self) {}
 }

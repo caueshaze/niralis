@@ -11,7 +11,6 @@ struct SeatReservationGuard {
 }
 
 impl SeatReservationGuard {
-    #[allow(dead_code)] // Reserved for P2 cancellation wiring.
     fn cancel_sync(&mut self) -> crate::RecoveryOutcome {
         match self.lease.take() {
             Some(lease) => self.supervisor.cancel_admission_sync(
@@ -42,7 +41,7 @@ impl Drop for PendingSupervisorGuard {
             let Ok(lease) = transaction.pending_lease() else {
                 return;
             };
-            let _ = self.supervisor.abort_pending(
+            let _ = self.supervisor.abort_pending_outcome(
                 lease,
                 self.expected_clean,
                 self.worker_exit_status,
@@ -64,17 +63,20 @@ impl PendingSupervisorGuard {
         self.worker_exit_status = Some(status);
     }
 
-    fn complete(mut self) -> Result<(), SessionError> {
+    fn complete_with_outcome(mut self) -> (crate::RecoveryOutcome, Result<(), SessionError>) {
         if let Some(mut transaction) = self.transaction.take() {
             transaction.consume_failed_conversation();
-            let lease = transaction.pending_lease()?;
-            self.supervisor.abort_pending(
+            let lease = match transaction.pending_lease() {
+                Ok(lease) => lease,
+                Err(error) => return (crate::RecoveryOutcome::Failed, Err(error)),
+            };
+            return self.supervisor.abort_pending_outcome(
                 lease,
                 self.expected_clean,
                 self.worker_exit_status,
-            )?;
+            );
         }
-        Ok(())
+        (crate::RecoveryOutcome::Completed, Ok(()))
     }
 
     fn take_transaction(&mut self) -> login_transaction::PendingLaunchTransaction {

@@ -115,6 +115,20 @@ pub trait SessionLauncher: Send + Sync {
         secret: crate::LoginSecret,
         factory: &dyn LoginBackendFactory,
     ) -> Result<LoginStartOutcome, LoginStartError>;
+
+    /// Fail-closed default: implementations must explicitly integrate the
+    /// cancellation handle rather than ignoring it and forwarding to `begin_login`.
+    fn begin_login_with_cancel(
+        &self,
+        _request: UnauthenticatedLoginRequest,
+        _secret: crate::LoginSecret,
+        _factory: &dyn LoginBackendFactory,
+        cancel: crate::AttemptCancelState,
+    ) -> Result<LoginStartOutcome, LoginStartError> {
+        let _ = cancel.request_cancel();
+        let _ = cancel.confirm_recovery(crate::RecoveryOutcome::Failed);
+        Err(SessionError::WorkerProtocolFailed)
+    }
 }
 
 impl<T> SessionLauncher for Box<T>
@@ -128,5 +142,15 @@ where
         factory: &dyn LoginBackendFactory,
     ) -> Result<LoginStartOutcome, LoginStartError> {
         (**self).begin_login(request, secret, factory)
+    }
+
+    fn begin_login_with_cancel(
+        &self,
+        request: UnauthenticatedLoginRequest,
+        secret: crate::LoginSecret,
+        factory: &dyn LoginBackendFactory,
+        cancel: crate::AttemptCancelState,
+    ) -> Result<LoginStartOutcome, LoginStartError> {
+        (**self).begin_login_with_cancel(request, secret, factory, cancel)
     }
 }

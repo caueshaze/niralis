@@ -20,6 +20,9 @@ impl WorkerSessionLauncher {
             worker_environment,
             supervisor: Arc::new(WorkerSupervisor::new()),
             release_verifier: Arc::new(crate::SystemdPayloadScopeReleaseVerifier),
+            active_attempts: Arc::new(crate::attempt_cancel::ActiveAttemptRegistry::default()),
+            #[cfg(test)]
+            test_cancel_hooks: Arc::new(LauncherCancelTestHooks::default()),
             #[cfg(any(
                 test,
                 feature = "integration-test-control",
@@ -68,6 +71,9 @@ impl WorkerSessionLauncher {
                 ledger,
             )?),
             release_verifier: Arc::new(crate::SystemdPayloadScopeReleaseVerifier),
+            active_attempts: Arc::new(crate::attempt_cancel::ActiveAttemptRegistry::default()),
+            #[cfg(test)]
+            test_cancel_hooks: Arc::new(LauncherCancelTestHooks::default()),
             #[cfg(any(
                 test,
                 feature = "integration-test-control",
@@ -100,13 +106,36 @@ impl WorkerSessionLauncher {
         ledger: PersistentRecoveryLedger,
         precommit_store: Arc<Mutex<PreCommitRuntimeStore>>,
     ) -> Result<Self, SessionError> {
+        Self::new_persistent_with_precommit_provider_for_test(
+            worker_path,
+            session_child_path,
+            session_probe_path,
+            timeout,
+            worker_environment,
+            Arc::new(SupervisorFixtureRecoveryProvider::successful()),
+            ledger,
+            precommit_store,
+        )
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::launcher) fn new_persistent_with_precommit_provider_for_test(
+        worker_path: PathBuf,
+        session_child_path: PathBuf,
+        session_probe_path: PathBuf,
+        timeout: Duration,
+        worker_environment: Vec<(String, String)>,
+        provider: Arc<SupervisorFixtureRecoveryProvider>,
+        ledger: PersistentRecoveryLedger,
+        precommit_store: Arc<Mutex<PreCommitRuntimeStore>>,
+    ) -> Result<Self, SessionError> {
         if !worker_path.is_absolute()
             || !session_child_path.is_absolute()
             || !session_probe_path.is_absolute()
         {
             return Err(SessionError::InvalidWorkerPath);
         }
-        let provider = Arc::new(SupervisorFixtureRecoveryProvider::successful());
         Ok(Self {
             worker_path,
             session_child_path,
@@ -121,6 +150,8 @@ impl WorkerSessionLauncher {
                 ),
             ),
             release_verifier: Arc::new(crate::SystemdPayloadScopeReleaseVerifier),
+            active_attempts: Arc::new(crate::attempt_cancel::ActiveAttemptRegistry::default()),
+            test_cancel_hooks: Arc::new(LauncherCancelTestHooks::default()),
             fixture_supervisor_transport: false,
             fixture_inherited_supervisor_control: false,
             #[cfg(any(feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
@@ -314,6 +345,17 @@ impl WorkerSessionLauncher {
             .send(WorkerSupervisorMessage::Shutdown);
     }
 
+    pub fn cancel_attempt(&self, binding: &crate::LoginRequestBinding) -> crate::CancellationRequest {
+        self.active_attempts.cancel(binding)
+    }
+
+    pub fn cancel_login(&self, binding: &crate::LoginRequestBinding) -> bool {
+        matches!(
+            self.cancel_attempt(binding),
+            crate::CancellationRequest::Accepted | crate::CancellationRequest::AlreadyRequested
+        )
+    }
+
     pub fn start_pam_session(
         &self,
         request: SessionRequest,
@@ -334,6 +376,27 @@ impl WorkerSessionLauncher {
         self.start_pam_session_with_conversation(request, launch_plan, pam_service, password, connection, None)
     }
 
+    pub fn start_pam_session_with_cancel(
+        &self,
+        request: SessionRequest,
+        launch_plan: crate::SessionExecPlan,
+        pam_service: String,
+        password: WorkerSecret,
+        connection: Option<crate::LoginRequestBinding>,
+        cancel: crate::AttemptCancelState,
+    ) -> Result<StartedSession, SessionError> {
+        self.start_pam_session_with_conversation_and_cancel(
+            request,
+            launch_plan,
+            pam_service,
+            password,
+            connection,
+            None,
+            0,
+            Some(cancel),
+        )
+    }
+
     pub(crate) fn start_pam_session_with_conversation(
         &self,
         request: SessionRequest,
@@ -343,7 +406,31 @@ impl WorkerSessionLauncher {
         connection: Option<crate::LoginRequestBinding>,
         conversation: Option<std::sync::Arc<dyn crate::PamConversationTransport>>,
     ) -> Result<StartedSession, SessionError> {
-        self.start_worker_with_conversation(
+        self.start_pam_session_with_conversation_and_cancel(
+            request,
+            launch_plan,
+            pam_service,
+            password,
+            connection,
+            conversation,
+            0,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_pam_session_with_conversation_and_cancel(
+        &self,
+        request: SessionRequest,
+        launch_plan: crate::SessionExecPlan,
+        pam_service: String,
+        password: WorkerSecret,
+        connection: Option<crate::LoginRequestBinding>,
+        conversation: Option<std::sync::Arc<dyn crate::PamConversationTransport>>,
+        attempt_id_hint: u64,
+        cancel: Option<crate::AttemptCancelState>,
+    ) -> Result<StartedSession, SessionError> {
+        self.start_worker_with_conversation_and_cancel(
             WorkerRequest::PamSession(crate::WorkerPamSessionRequest {
                 request: request.clone(),
                 connection,
@@ -367,8 +454,48 @@ impl WorkerSessionLauncher {
             expected_started_session(&request),
             true,
             conversation,
+            attempt_id_hint,
+            cancel,
         )
         .map(|(session, _)| session)
+    }
+
+    pub fn begin_login_with_conversation_and_cancel(
+        &self,
+        request: crate::UnauthenticatedLoginRequest,
+        secret: crate::LoginSecret,
+        _factory: &dyn crate::LoginBackendFactory,
+        conversation: Option<std::sync::Arc<dyn crate::PamConversationTransport>>,
+        cancel: crate::AttemptCancelState,
+    ) -> Result<crate::LoginStartOutcome, crate::SessionError> {
+        if request.attempt_id != cancel.identity().attempt_id
+            || request.connection.as_ref().map(|b| b.request_id) != Some(cancel.identity().request_id)
+        {
+            let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Failed);
+            return Err(crate::SessionError::WorkerProtocolFailed);
+        }
+        if let Err(err) = request.validate() {
+            let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Failed);
+            return Err(err);
+        }
+        let connection = request.connection.clone();
+        let attempt_id = request.attempt_id;
+        let plan = request
+            .launch_plan
+            .ok_or(crate::SessionError::WorkerProtocolFailed)?;
+        self.start_pam_session_with_conversation_and_cancel(
+            crate::SessionRequest {
+                username: request.username,
+                session: request.session,
+            },
+            plan,
+            request.pam_service.unwrap_or_else(|| "niralis".to_owned()),
+            secret.into(),
+            connection,
+            conversation,
+            attempt_id,
+            Some(cancel),
+        )
     }
 
     #[cfg(any(test, feature = "integration-test-control"))]

@@ -2,6 +2,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 static NEXT_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_OPERATION_ID: AtomicU64 = AtomicU64::new(1);
+
+pub fn next_cancel_operation_id() -> u64 {
+    let id = NEXT_OPERATION_ID.fetch_add(1, Ordering::Relaxed);
+    if id == 0 {
+        NEXT_OPERATION_ID.fetch_add(1, Ordering::Relaxed)
+    } else {
+        id
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AttemptCancelIdentity {
@@ -25,6 +35,7 @@ impl AttemptCancelIdentity {
             attempt_id,
         })
     }
+
     pub fn instance_id(self) -> u64 {
         self.instance_id
     }
@@ -64,16 +75,41 @@ pub enum CancellationRequest {
     RejectedTerminal,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryOutcome {
+    Completed,
+    Failed,
+    Indeterminate,
+}
+
+pub type AbortHook = Arc<dyn Fn() + Send + Sync>;
+
 struct Inner {
     phase: AttemptCancelPhase,
     operation: Option<u64>,
+    effect_active: bool,
+    worker_abort: Option<AbortHook>,
+    pam_abort: Option<AbortHook>,
 }
+
+impl std::fmt::Debug for Inner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Inner")
+            .field("phase", &self.phase)
+            .field("operation", &self.operation)
+            .field("effect_active", &self.effect_active)
+            .field("has_worker_abort", &self.worker_abort.is_some())
+            .field("has_pam_abort", &self.pam_abort.is_some())
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AttemptCancelState {
     identity: AttemptCancelIdentity,
     inner: Arc<Mutex<Inner>>,
 }
+
 #[derive(Debug, Clone)]
 pub struct AttemptCancelHandle(AttemptCancelState);
 
@@ -84,129 +120,48 @@ impl AttemptCancelState {
             inner: Arc::new(Mutex::new(Inner {
                 phase: AttemptCancelPhase::PreAdmission,
                 operation: None,
+                effect_active: false,
+                worker_abort: None,
+                pam_abort: None,
             })),
         };
         (state.clone(), AttemptCancelHandle(state))
     }
+
     pub fn identity(&self) -> AttemptCancelIdentity {
         self.identity
     }
+
+    pub fn handle(&self) -> AttemptCancelHandle {
+        AttemptCancelHandle(self.clone())
+    }
+
     pub fn phase(&self) -> AttemptCancelPhase {
         self.inner
             .lock()
             .map(|x| x.phase)
             .unwrap_or(AttemptCancelPhase::RecoveryIndeterminate)
     }
-    pub fn authorize_commit(&self) -> Result<(), AttemptCancelError> {
-        let mut x = self
-            .inner
-            .lock()
-            .map_err(|_| AttemptCancelError::Terminal)?;
-        if terminal(x.phase) || cancellation_in_progress(x.phase) {
-            return Err(AttemptCancelError::Terminal);
-        }
-        if x.phase != AttemptCancelPhase::PreAdmission {
-            return Err(AttemptCancelError::InvalidTransition);
-        }
-        x.phase = AttemptCancelPhase::Committed;
-        Ok(())
-    }
-    pub fn begin_operation(&self, operation: u64) -> Result<(), AttemptCancelError> {
-        let mut x = self
-            .inner
-            .lock()
-            .map_err(|_| AttemptCancelError::Terminal)?;
-        if terminal(x.phase) {
-            return Err(AttemptCancelError::Terminal);
-        }
-        if x.phase != AttemptCancelPhase::PreAdmission {
-            return Err(AttemptCancelError::InvalidTransition);
-        }
-        x.operation = Some(operation);
-        x.phase = AttemptCancelPhase::ReserveInFlight;
-        Ok(())
-    }
-    pub fn complete_operation(
-        &self,
-        operation: u64,
-        effect_created: bool,
-    ) -> Result<(), AttemptCancelError> {
-        let mut x = self
-            .inner
-            .lock()
-            .map_err(|_| AttemptCancelError::Terminal)?;
-        if x.operation != Some(operation) {
-            return Err(AttemptCancelError::IdentityMismatch);
-        }
-        x.operation = None;
-        x.phase = if x.phase == AttemptCancelPhase::CancelAccepted {
-            if effect_created {
-                AttemptCancelPhase::RecoveryInFlight
-            } else {
-                AttemptCancelPhase::RecoveryCompleted
-            }
-        } else if effect_created {
-            AttemptCancelPhase::AdmittingReserved
-        } else {
-            AttemptCancelPhase::PreAdmission
-        };
-        Ok(())
-    }
-    pub fn request_cancel(&self) -> CancellationRequest {
-        let Ok(mut x) = self.inner.lock() else {
-            return CancellationRequest::RejectedTerminal;
-        };
-        match x.phase {
-            AttemptCancelPhase::Committed => CancellationRequest::RejectedCommitted,
-            p if terminal(p) => CancellationRequest::RejectedTerminal,
-            AttemptCancelPhase::CancelRequested
-            | AttemptCancelPhase::CancelAccepted
-            | AttemptCancelPhase::RecoveryInFlight => CancellationRequest::AlreadyRequested,
-            _ => {
-                x.phase = AttemptCancelPhase::CancelAccepted;
-                CancellationRequest::Accepted
-            }
-        }
-    }
-    pub fn confirm_recovery(&self, outcome: RecoveryOutcome) -> Result<(), AttemptCancelError> {
-        let mut x = self
-            .inner
-            .lock()
-            .map_err(|_| AttemptCancelError::Terminal)?;
-        if x.operation.is_some() {
-            return Err(AttemptCancelError::InvalidTransition);
-        }
-        if !matches!(
-            x.phase,
-            AttemptCancelPhase::CancelAccepted | AttemptCancelPhase::RecoveryInFlight
-        ) {
-            return Err(AttemptCancelError::InvalidTransition);
-        }
-        x.phase = match outcome {
-            RecoveryOutcome::Completed => AttemptCancelPhase::RecoveryCompleted,
-            RecoveryOutcome::Failed => AttemptCancelPhase::RecoveryFailed,
-            RecoveryOutcome::Indeterminate => AttemptCancelPhase::RecoveryIndeterminate,
-        };
-        Ok(())
+
+    pub fn is_cancellation_requested(&self) -> bool {
+        is_cancel_active(self.phase())
     }
 }
+
 impl AttemptCancelHandle {
     pub fn identity(&self) -> AttemptCancelIdentity {
         self.0.identity
     }
+
     pub fn request_cancel(&self) -> CancellationRequest {
         self.0.request_cancel()
     }
+
     pub fn phase(&self) -> AttemptCancelPhase {
         self.0.phase()
     }
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RecoveryOutcome {
-    Completed,
-    Failed,
-    Indeterminate,
-}
+
 fn terminal(x: AttemptCancelPhase) -> bool {
     matches!(
         x,
@@ -216,18 +171,27 @@ fn terminal(x: AttemptCancelPhase) -> bool {
             | AttemptCancelPhase::Committed
     )
 }
-fn cancellation_in_progress(x: AttemptCancelPhase) -> bool {
+
+fn is_cancel_active(x: AttemptCancelPhase) -> bool {
     matches!(
         x,
         AttemptCancelPhase::CancelRequested
             | AttemptCancelPhase::CancelAccepted
-            | AttemptCancelPhase::ReserveInFlight
-            | AttemptCancelPhase::AdmittingReserved
-            | AttemptCancelPhase::SpawnInFlight
-            | AttemptCancelPhase::PayloadPreparationInFlight
             | AttemptCancelPhase::RecoveryInFlight
     )
 }
+
+fn outcome_to_phase(outcome: RecoveryOutcome) -> AttemptCancelPhase {
+    match outcome {
+        RecoveryOutcome::Completed => AttemptCancelPhase::RecoveryCompleted,
+        RecoveryOutcome::Failed => AttemptCancelPhase::RecoveryFailed,
+        RecoveryOutcome::Indeterminate => AttemptCancelPhase::RecoveryIndeterminate,
+    }
+}
+
+include!("attempt_cancel_ops.rs");
+include!("attempt_cancel_lifecycle.rs");
+include!("attempt_cancel_registry.rs");
 
 #[cfg(test)]
 include!("attempt_cancel_tests.rs");

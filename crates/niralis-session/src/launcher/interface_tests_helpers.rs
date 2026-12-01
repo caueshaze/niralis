@@ -7,6 +7,16 @@ impl SessionLauncher for WorkerSessionLauncher {
     ) -> Result<crate::LoginStartOutcome, crate::SessionError> {
         self.begin_login_with_conversation(request, secret, _factory, None)
     }
+
+    fn begin_login_with_cancel(
+        &self,
+        request: crate::UnauthenticatedLoginRequest,
+        secret: crate::LoginSecret,
+        factory: &dyn crate::LoginBackendFactory,
+        cancel: crate::AttemptCancelState,
+    ) -> Result<crate::LoginStartOutcome, crate::SessionError> {
+        self.begin_login_with_conversation_and_cancel(request, secret, factory, None, cancel)
+    }
 }
 
 impl WorkerSessionLauncher {
@@ -19,10 +29,11 @@ impl WorkerSessionLauncher {
     ) -> Result<crate::LoginStartOutcome, crate::SessionError> {
         request.validate()?;
         let connection = request.connection.clone();
+        let attempt_id = request.attempt_id;
         let plan = request
             .launch_plan
             .ok_or(crate::SessionError::WorkerProtocolFailed)?;
-        self.start_pam_session_with_conversation(
+        self.start_pam_session_with_conversation_and_cancel(
             crate::SessionRequest {
                 username: request.username,
                 session: request.session,
@@ -32,6 +43,8 @@ impl WorkerSessionLauncher {
             secret.into(),
             connection,
             conversation,
+            attempt_id,
+            None,
         )
     }
 }

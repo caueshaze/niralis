@@ -1,3 +1,13 @@
+fn consume_pending_conversation(
+    pending_guard: &mut Option<PendingSupervisorGuard>,
+) -> Result<(), SessionError> {
+    pending_guard
+        .as_mut()
+        .expect("PAM launch owns pending login transaction")
+        .consume_authenticated_conversation()?;
+    Ok(())
+}
+
 impl WorkerSessionLauncher {
     fn start_worker(
         &self,
@@ -5,37 +15,99 @@ impl WorkerSessionLauncher {
         expected: StartedSession,
         install_control: bool,
     ) -> Result<(StartedSession, RuntimeSessionId), SessionError> {
-        self.start_worker_with_conversation(request, expected, install_control, None)
+        self.start_worker_with_conversation_and_cancel(
+            request,
+            expected,
+            install_control,
+            None,
+            0,
+            None,
+        )
     }
 
-    fn start_worker_with_conversation(
+    fn start_worker_with_conversation_and_cancel(
         &self,
         mut request: WorkerRequest,
         expected: StartedSession,
         install_control: bool,
         conversation: Option<std::sync::Arc<dyn crate::PamConversationTransport>>,
+        attempt_id_hint: u64,
+        external_cancel: Option<crate::AttemptCancelState>,
     ) -> Result<(StartedSession, RuntimeSessionId), SessionError> {
-        let (control_dir, control_path, worker_id) = create_control_endpoint()?;
+        let (cancel, _attempt_registration_guard) = validate_and_prepare_attempt_cancel(
+            &self.active_attempts,
+            &request,
+            attempt_id_hint,
+            external_cancel,
+        )?;
         let requires_pending_lifecycle = matches!(&request, WorkerRequest::PamSession(_));
         let requested_seat = match &request {
-            WorkerRequest::PamSession(request) => request
+            WorkerRequest::PamSession(request) => match request
                 .connection
                 .as_ref()
                 .map(|binding| binding.seat.clone())
                 .filter(|seat| !seat.is_empty())
-                .ok_or(SessionError::SessionSeatUnavailable)?,
+            {
+                Some(seat) => seat,
+                None => {
+                    let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Failed);
+                    return Err(SessionError::SessionSeatUnavailable);
+                }
+            },
             WorkerRequest::PrepareSession { .. } => String::new(),
+        };
+        let (control_dir, control_path, worker_id) = match create_control_endpoint() {
+            Ok(endpoint) => endpoint,
+            Err(err) => {
+                let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Failed);
+                return Err(err);
+            }
         };
         let registered_control_path = control_path.clone();
         if install_control {
             install_control_request(&mut request, control_path.clone(), worker_id.clone());
         }
         let mut seat_reservation = if requires_pending_lifecycle {
-            let lease = self.supervisor.reserve_seat(&requested_seat, &worker_id)?;
-            Some((SeatReservationGuard {
+            let reserve_op = crate::next_cancel_operation_id();
+            if cancel.begin_operation(reserve_op).is_err() {
+                let _ = cancel.ensure_pre_admission();
+                return Err(SessionError::LoginCancelled);
+            }
+            let lease = match self.supervisor.reserve_seat_outcome(&requested_seat, &worker_id) {
+                SupervisorCallOutcome::Completed(lease) => lease,
+                SupervisorCallOutcome::Failed(err) => {
+                    let _ = cancel.complete_operation(reserve_op, false);
+                    return Err(
+                        if cancel.phase() == crate::AttemptCancelPhase::RecoveryCompleted {
+                            SessionError::LoginCancelled
+                        } else {
+                            let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Failed);
+                            err
+                        },
+                    );
+                }
+                SupervisorCallOutcome::Indeterminate => {
+                    let _ = cancel.fail_operation_indeterminate(reserve_op);
+                    return Err(SessionError::WorkerRecoveryIncomplete);
+                }
+            };
+            let mut guard = Some((SeatReservationGuard {
                 supervisor: self.supervisor.clone(),
                 lease: Some(lease),
-            },))
+            },));
+            #[cfg(test)]
+            fire_cancel_hook(&self.test_cancel_hooks.reserve_in_flight);
+            if cancel.complete_operation(reserve_op, true).is_err() {
+                let outcome = rollback_reserved_seat(&mut guard, &cancel, true);
+                return Err(map_cancel_recovery_error(outcome));
+            }
+            if cancel.is_cancellation_requested() {
+                let outcome = rollback_reserved_seat(&mut guard, &cancel, true);
+                return Err(map_cancel_recovery_error(outcome));
+            }
+            #[cfg(test)]
+            fire_cancel_hook(&self.test_cancel_hooks.post_reserve);
+            guard
         } else {
             None
         };
@@ -58,14 +130,34 @@ impl WorkerSessionLauncher {
                     seat_generation: transaction_generation,
                     stage: crate::WORKER_TRANSACTION_STAGE_RESERVED.to_owned(),
                 };
-                bind_and_validate_pam_launch_plan(request)?;
+                if let Err(err) = bind_and_validate_pam_launch_plan(request) {
+                    let cancelled = cancel.is_cancellation_requested();
+                    let outcome = rollback_reserved_seat(&mut seat_reservation, &cancel, cancelled);
+                    return Err(if cancelled {
+                        map_cancel_recovery_error(outcome)
+                    } else if matches!(outcome, crate::RecoveryOutcome::Indeterminate) {
+                        SessionError::WorkerRecoveryIncomplete
+                    } else {
+                        err
+                    });
+                }
             }
         }
         let connection_binding = match &request {
             WorkerRequest::PamSession(request) => request.connection.clone(),
             WorkerRequest::PrepareSession { .. } => None,
         };
-        let mut attempt = WorkerAttempt::spawn(
+        let spawn_op = crate::next_cancel_operation_id();
+        if requires_pending_lifecycle {
+            if cancel.begin_spawn(spawn_op).is_err() {
+                let outcome = rollback_reserved_seat(&mut seat_reservation, &cancel, true);
+                return Err(map_cancel_recovery_error(outcome));
+            }
+        } else if cancel.begin_operation(spawn_op).is_err() {
+            let _ = cancel.ensure_pre_admission();
+            return Err(SessionError::LoginCancelled);
+        }
+        let mut attempt = match WorkerAttempt::spawn(
             &self.worker_path,
             &self.worker_environment,
             request,
@@ -81,7 +173,61 @@ impl WorkerSessionLauncher {
                 feature = "supervisor-test-fixtures"
             )))]
             false,
-        )?;
+        ) {
+            Ok(attempt) => attempt,
+            Err(spawn_err) => {
+                if requires_pending_lifecycle {
+                    let _ = cancel.complete_spawn(spawn_op, false, None);
+                    let cancelled = cancel.is_cancellation_requested();
+                    let outcome = rollback_reserved_seat(&mut seat_reservation, &cancel, cancelled);
+                    return Err(if cancelled {
+                        map_cancel_recovery_error(outcome)
+                    } else if matches!(outcome, crate::RecoveryOutcome::Indeterminate) {
+                        SessionError::WorkerRecoveryIncomplete
+                    } else {
+                        spawn_err
+                    });
+                }
+                let _ = cancel.complete_operation(spawn_op, false);
+                return Err(
+                    if cancel.phase() == crate::AttemptCancelPhase::RecoveryCompleted {
+                        SessionError::LoginCancelled
+                    } else {
+                        let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Failed);
+                        spawn_err
+                    },
+                );
+            }
+        };
+        let abort_hook = attempt.abort_hook();
+        let spawn_result = if requires_pending_lifecycle {
+            cancel.complete_spawn(spawn_op, true, Some(abort_hook))
+        } else {
+            cancel.complete_operation(spawn_op, false).map(|()| {
+                if cancel.is_cancellation_requested() {
+                    let _ = cancel.begin_recovery();
+                    crate::AttemptCancelPhase::RecoveryInFlight
+                } else {
+                    crate::AttemptCancelPhase::PreAdmission
+                }
+            })
+        };
+        match spawn_result {
+            Ok(crate::AttemptCancelPhase::RecoveryInFlight)
+            | Ok(crate::AttemptCancelPhase::RecoveryCompleted)
+            | Err(_) => {
+                if requires_pending_lifecycle {
+                    return Err(abort_spawned_reserved_attempt(
+                        &mut attempt,
+                        &mut seat_reservation,
+                        &cancel,
+                        true,
+                    ));
+                }
+                return Err(abort_non_started_attempt(&mut attempt, &mut None, &cancel));
+            }
+            Ok(_) => {}
+        }
         let worker_pid = attempt.child_id();
         let mut transaction = if requires_pending_lifecycle {
             let lease = seat_reservation
@@ -114,30 +260,36 @@ impl WorkerSessionLauncher {
                 Ok(backend) => backend,
                 Err(error) => {
                     let (error, mut transaction) = *error;
-                    let lease = transaction
-                        .take_lease()
-                        .map_err(|_| SessionError::WorkerProtocolFailed)?;
-                    seat_reservation
-                        .as_mut()
-                        .expect("PAM launch seat reservation")
-                        .0
-                        .lease = Some(lease);
-                    return Err(error);
+                    if let Ok(lease) = transaction.take_lease() {
+                        seat_reservation.as_mut().expect("PAM launch seat reservation").0.lease =
+                            Some(lease);
+                    }
+                    let cancelled = cancel.is_cancellation_requested();
+                    let cancel_err = abort_spawned_reserved_attempt(
+                        &mut attempt,
+                        &mut seat_reservation,
+                        &cancel,
+                        cancelled,
+                    );
+                    return Err(if cancelled { cancel_err } else { error });
                 }
             };
             let authenticated = match backend.authentication() {
                 Ok(permit) => permit.authenticated(),
                 Err(error) => {
                     let (error, mut backend) = *error;
-                    let lease = backend
-                        .take_lease()
-                        .map_err(|_| SessionError::WorkerProtocolFailed)?;
-                    seat_reservation
-                        .as_mut()
-                        .expect("PAM launch seat reservation")
-                        .0
-                        .lease = Some(lease);
-                    return Err(error);
+                    if let Ok(lease) = backend.take_lease() {
+                        seat_reservation.as_mut().expect("PAM launch seat reservation").0.lease =
+                            Some(lease);
+                    }
+                    let cancelled = cancel.is_cancellation_requested();
+                    let cancel_err = abort_spawned_reserved_attempt(
+                        &mut attempt,
+                        &mut seat_reservation,
+                        &cancel,
+                        cancelled,
+                    );
+                    return Err(if cancelled { cancel_err } else { error });
                 }
             };
             let prepared = authenticated.prepare();
@@ -147,52 +299,131 @@ impl WorkerSessionLauncher {
                 } else {
                     SessionError::WorkerProtocolFailed
                 };
-                let (_, lease) = prepared
-                    .take_admission_lease()
-                    .map_err(|_| SessionError::WorkerProtocolFailed)?;
-                seat_reservation
-                    .as_mut()
-                    .expect("PAM launch seat reservation")
-                    .0
-                    .lease = Some(lease);
-                return Err(error);
+                if let Ok((_, lease)) = prepared.take_admission_lease() {
+                    seat_reservation.as_mut().expect("PAM launch seat reservation").0.lease =
+                        Some(lease);
+                }
+                let cancelled = cancel.is_cancellation_requested();
+                let cancel_err = abort_spawned_reserved_attempt(
+                    &mut attempt,
+                    &mut seat_reservation,
+                    &cancel,
+                    cancelled,
+                );
+                return Err(if cancelled { cancel_err } else { error });
             }
             Some(prepared)
         } else {
             None
         };
         let mut pending_guard = if requires_pending_lifecycle {
-            let (prepared, lease) = transaction
+            let pending_op = crate::next_cancel_operation_id();
+            if cancel.begin_operation(pending_op).is_err() {
+                if let Some(prepared) = transaction.take() {
+                    if let Ok((_, lease)) = prepared.take_admission_lease() {
+                        seat_reservation.as_mut().expect("PAM launch seat reservation").0.lease =
+                            Some(lease);
+                    }
+                }
+                return Err(abort_spawned_reserved_attempt(
+                    &mut attempt,
+                    &mut seat_reservation,
+                    &cancel,
+                    true,
+                ));
+            }
+            let (prepared, lease) = match transaction
                 .take()
                 .expect("PAM launch transaction")
-                .take_admission_lease()?;
-            let pending_lease = self.supervisor.begin_pending(
+                .take_admission_lease()
+            {
+                Ok(pair) => pair,
+                Err(error) => {
+                    let _ = cancel.complete_operation(pending_op, false);
+                    let cancelled = cancel.is_cancellation_requested();
+                    let cancel_err = abort_spawned_reserved_attempt(
+                        &mut attempt,
+                        &mut seat_reservation,
+                        &cancel,
+                        cancelled,
+                    );
+                    return Err(if cancelled { cancel_err } else { error });
+                }
+            };
+            let pending_lease = match self.supervisor.begin_pending_outcome(
                 lease,
                 worker_pid,
                 std::process::id(),
                 expected.clone(),
                 attempt.shared_child(),
-            )?;
+            ) {
+                SupervisorCallOutcome::Completed(pending_lease) => pending_lease,
+                SupervisorCallOutcome::Failed(error) => {
+                    seat_reservation
+                        .as_mut()
+                        .expect("PAM launch seat reservation")
+                        .0
+                        .consume();
+                    let _ = cancel.complete_operation(pending_op, false);
+                    kill_and_finish_attempt(&mut attempt);
+                    if cancel.is_cancellation_requested() {
+                        let _ = cancel.confirm_recovery(crate::RecoveryOutcome::Completed);
+                        return Err(SessionError::LoginCancelled);
+                    }
+                    let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Failed);
+                    return Err(error);
+                }
+                SupervisorCallOutcome::Indeterminate => {
+                    seat_reservation
+                        .as_mut()
+                        .expect("PAM launch seat reservation")
+                        .0
+                        .consume();
+                    kill_and_finish_attempt(&mut attempt);
+                    let _ = cancel.fail_operation_indeterminate(pending_op);
+                    return Err(SessionError::WorkerRecoveryIncomplete);
+                }
+            };
             seat_reservation
                 .as_mut()
                 .expect("PAM launch seat reservation")
                 .0
                 .consume();
-            Some(PendingSupervisorGuard {
+            let mut guard = Some(PendingSupervisorGuard {
                 supervisor: self.supervisor.clone(),
                 transaction: Some(prepared.pending(pending_lease)),
                 expected_clean: false,
                 worker_exit_status: None,
-            })
+            });
+            if cancel.complete_operation(pending_op, true).is_err()
+                || cancel.is_cancellation_requested()
+            {
+                return Err(abort_non_started_attempt(&mut attempt, &mut guard, &cancel));
+            }
+            guard
         } else {
             None
         };
+        if cancel.is_cancellation_requested() {
+            return Err(abort_non_started_attempt(
+                &mut attempt,
+                &mut pending_guard,
+                &cancel,
+            ));
+        }
         let writer_result = attempt.wait_writer(deadline);
+        if cancel.is_cancellation_requested() {
+            return Err(abort_non_started_attempt(
+                &mut attempt,
+                &mut pending_guard,
+                &cancel,
+            ));
+        }
         let pam_authority = pending_guard
             .as_mut()
             .and_then(|guard| guard.transaction.as_mut())
             .and_then(|transaction| transaction.conversation_mut());
-        let (response_result, phase) = self.wait_launch_response(
+        let (response_result, phase) = match self.wait_launch_response(
             &mut attempt,
             deadline,
             worker_id.clone(),
@@ -202,7 +433,33 @@ impl WorkerSessionLauncher {
             transaction_attempt_id,
             conversation,
             pam_authority,
-        )?;
+            &cancel,
+        ) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let cancelled =
+                    cancel.is_cancellation_requested() || matches!(error, SessionError::LoginCancelled);
+                let pending_was_some = pending_guard.is_some();
+                let (outcome, recovery) = abort_attempt_and_rollback_pending(
+                    &mut attempt,
+                    &mut pending_guard,
+                    &cancel,
+                    cancelled,
+                );
+                if pending_was_some {
+                    return Err(if cancelled {
+                        map_cancel_recovery_error(outcome)
+                    } else if recovery.is_err()
+                        || matches!(outcome, crate::RecoveryOutcome::Indeterminate)
+                    {
+                        SessionError::WorkerRecoveryIncomplete
+                    } else {
+                        error
+                    });
+                }
+                return Err(error);
+            }
+        };
         let started_response = response_result
             .as_ref()
             .ok()
@@ -212,51 +469,110 @@ impl WorkerSessionLauncher {
             })
             .is_some();
         if started_response {
-            writer_result?;
-            let response = response_result?;
-            match response.message {
-                WorkerResponse::Started {
-                    session,
+            let pre_commit_validation: Result<_, SessionError> = (|| {
+                writer_result.as_ref().map_err(|e| e.clone())?;
+                let response = response_result.as_ref().map_err(|e| e.clone())?;
+                match &response.message {
+                    WorkerResponse::Started {
+                        session,
+                        session_pid,
+                        session_pgid,
+                        fixture_version,
+                        worker_id: started_worker_id,
+                        logind_session_id,
+                        transaction,
+                    } if *session == expected
+                        && matches!(fixture_version, 1..=3)
+                        && (started_worker_id == &worker_id || started_worker_id.is_empty())
+                        && session_pgid == session_pid
+                        && valid_transaction(
+                            transaction,
+                            &worker_id,
+                            &requested_seat,
+                            transaction_generation,
+                            transaction_attempt_id,
+                            "started",
+                        ) =>
+                    {
+                        let (payload_scope, registration_nonce) =
+                            if let PendingLaunchPhase::ScopeRegistered {
+                                identity,
+                                registration_nonce,
+                            } = &phase
+                            {
+                                debug!(
+                                    unit = %identity.unit_name,
+                                    nonce_len = registration_nonce.len(),
+                                    "promoting pre-Started payload scope registration"
+                                );
+                                if identity.logind_session_id != *logind_session_id {
+                                    return Err(SessionError::WorkerProtocolFailed);
+                                }
+                                (identity.clone(), registration_nonce.clone())
+                            } else {
+                                return Err(SessionError::WorkerProtocolFailed);
+                            };
+                        if !attempt.is_alive()? {
+                            return Err(SessionError::WorkerExitedAfterStart);
+                        }
+                        Ok((
+                            *session_pid,
+                            *session_pgid,
+                            logind_session_id.clone(),
+                            payload_scope,
+                            registration_nonce,
+                        ))
+                    }
+                    _ => Err(SessionError::WorkerProtocolFailed),
+                }
+            })();
+            match pre_commit_validation {
+                Err(error) => {
+                    let cancelled = cancel.is_cancellation_requested();
+                    let (outcome, _) = abort_attempt_and_rollback_pending(
+                        &mut attempt,
+                        &mut pending_guard,
+                        &cancel,
+                        cancelled,
+                    );
+                    return Err(if cancelled {
+                        map_cancel_recovery_error(outcome)
+                    } else if matches!(outcome, crate::RecoveryOutcome::Indeterminate) {
+                        SessionError::WorkerRecoveryIncomplete
+                    } else {
+                        error
+                    });
+                }
+                Ok((
                     session_pid,
                     session_pgid,
-                    fixture_version,
-                    worker_id: started_worker_id,
                     logind_session_id,
-                    transaction,
-                } if session == expected
-                    && matches!(fixture_version, 1..=3)
-                    && (started_worker_id == worker_id || started_worker_id.is_empty())
-                    && session_pgid == session_pid
-                    && valid_transaction(
-                        &transaction,
-                        &worker_id,
-                        &requested_seat,
-                        transaction_generation,
-                        transaction_attempt_id,
-                        "started",
-                    ) =>
-                {
-                    let (payload_scope, registration_nonce) =
-                        if let PendingLaunchPhase::ScopeRegistered {
-                            identity,
-                            registration_nonce,
-                        } = &phase
-                        {
-                            debug!(unit = %identity.unit_name, nonce_len = registration_nonce.len(), "promoting pre-Started payload scope registration");
-                            if identity.logind_session_id != logind_session_id {
-                                return Err(SessionError::WorkerProtocolFailed);
-                            }
-                            (identity.clone(), registration_nonce.clone())
-                        } else {
-                            return Err(SessionError::WorkerProtocolFailed);
-                        };
-                    if !attempt.is_alive()? {
-                        return Err(SessionError::WorkerExitedAfterStart);
+                    payload_scope,
+                    registration_nonce,
+                )) => {
+                    #[cfg(test)]
+                    fire_cancel_hook(&self.test_cancel_hooks.pre_commit);
+                    if cancel.begin_commit().is_err() {
+                        return Err(abort_non_started_attempt(
+                            &mut attempt,
+                            &mut pending_guard,
+                            &cancel,
+                        ));
                     }
-                    pending_guard
-                        .as_mut()
-                        .expect("PAM launch owns pending login transaction")
-                        .consume_authenticated_conversation()?;
+                    if let Err(error) = consume_pending_conversation(&mut pending_guard) {
+                        let (outcome, _) = abort_attempt_and_rollback_pending(
+                            &mut attempt,
+                            &mut pending_guard,
+                            &cancel,
+                            false,
+                        );
+                        let _ = cancel.fail_commit(outcome);
+                        return Err(if matches!(outcome, crate::RecoveryOutcome::Indeterminate) {
+                            SessionError::WorkerRecoveryIncomplete
+                        } else {
+                            error
+                        });
+                    }
                     attempt.finish();
                     let supervisor_channel = attempt.take_supervisor_channel();
                     #[cfg(any(
@@ -266,11 +582,12 @@ impl WorkerSessionLauncher {
                     ))]
                     let fixture_supervisor_transport = attempt.take_fixture_supervisor_transport();
                     let child = attempt.shared_child();
-                    let runtime_id = self.supervisor.register(
-                        pending_guard
-                            .as_mut()
-                            .expect("PAM launch owns pending login transaction")
-                            .take_transaction(),
+                    let admission_transaction = pending_guard
+                        .as_mut()
+                        .expect("PAM launch owns pending login transaction")
+                        .take_transaction();
+                    match self.supervisor.register_outcome(
+                        admission_transaction,
                         child,
                         supervisor_channel,
                         #[cfg(any(
@@ -294,38 +611,62 @@ impl WorkerSessionLauncher {
                         registration_nonce,
                         registered_control_path,
                         control_dir,
-                    )?;
-                    pending_guard.take();
-                    attempt.retain_by_supervisor();
-                    return Ok((expected, runtime_id));
+                    ) {
+                        SupervisorCallOutcome::Completed(runtime_id) => {
+                            pending_guard.take();
+                            attempt.retain_by_supervisor();
+                            let _ = cancel.complete_commit();
+                            return Ok((expected, runtime_id));
+                        }
+                        SupervisorCallOutcome::Failed(error) => {
+                            pending_guard.take();
+                            kill_and_finish_attempt(&mut attempt);
+                            let _ = cancel.fail_commit(crate::RecoveryOutcome::Failed);
+                            return Err(error);
+                        }
+                        SupervisorCallOutcome::Indeterminate => {
+                            pending_guard.take();
+                            kill_and_finish_attempt(&mut attempt);
+                            let _ = cancel.fail_commit(crate::RecoveryOutcome::Indeterminate);
+                            return Err(SessionError::WorkerRecoveryIncomplete);
+                        }
+                    }
                 }
-                WorkerResponse::Started { .. } => return Err(SessionError::WorkerProtocolFailed),
-                _ => unreachable!(),
             }
         }
-        let status_result = if response_result.is_ok() {
+        let cancelled_before_wait = cancel.is_cancellation_requested();
+        let status_result = if !cancelled_before_wait && response_result.is_ok() {
             attempt.wait_child(deadline)
         } else {
             Ok(None)
         };
-
         let writer_failed = matches!(writer_result, Err(SessionError::WorkerIoFailed));
         let reader_failed = response_result.is_err();
         let status_failed = status_result.is_err();
-        if writer_result.is_err() || reader_failed || status_failed {
+        if cancelled_before_wait || writer_result.is_err() || reader_failed || status_failed {
             attempt.kill_and_reap();
         }
         attempt.finish();
+        if cancelled_before_wait || cancel.is_cancellation_requested() {
+            if pending_guard.is_some() {
+                let (outcome, _) = rollback_pending_guard(&mut pending_guard, &cancel, true);
+                return Err(map_cancel_recovery_error(outcome));
+            }
+            let _ = cancel.begin_recovery();
+            let _ = cancel.confirm_recovery(crate::RecoveryOutcome::Completed);
+            return Err(SessionError::LoginCancelled);
+        }
 
         if response_result.is_err() || status_result.is_err() {
-            if let Some(guard) = pending_guard.take() {
-                let recovery = guard.complete();
+            if pending_guard.is_some() {
+                let (_, recovery) = rollback_pending_guard(&mut pending_guard, &cancel, false);
                 return Err(if recovery.is_ok() {
                     SessionError::WorkerDiedAndWasRecovered
                 } else {
                     SessionError::WorkerRecoveryIncomplete
                 });
             }
+            let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Failed);
             return Err(response_result
                 .err()
                 .or_else(|| status_result.err())
@@ -333,13 +674,15 @@ impl WorkerSessionLauncher {
         }
         if !writer_failed {
             if let Err(error) = writer_result {
-                if let Some(guard) = pending_guard.take() {
-                    return Err(if guard.complete().is_ok() {
+                if pending_guard.is_some() {
+                    let (_, recovery) = rollback_pending_guard(&mut pending_guard, &cancel, false);
+                    return Err(if recovery.is_ok() {
                         error
                     } else {
                         SessionError::WorkerRecoveryIncomplete
                     });
                 }
+                let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Failed);
                 return Err(error);
             }
         }
@@ -349,11 +692,27 @@ impl WorkerSessionLauncher {
         if let Some(guard) = pending_guard.as_mut() {
             guard.mark_expected_clean(status);
         }
-        if let Some(guard) = pending_guard.take() {
-            guard.complete()?;
+        if cancel.is_cancellation_requested() {
+            if pending_guard.is_some() {
+                let (outcome, _) = rollback_pending_guard(&mut pending_guard, &cancel, true);
+                return Err(map_cancel_recovery_error(outcome));
+            }
+            let _ = cancel.confirm_recovery(crate::RecoveryOutcome::Completed);
+            return Err(SessionError::LoginCancelled);
         }
-        map_response(response, status, expected)
-            .map(|session| (session, RuntimeSessionId::new("completed".to_owned())))
+        if pending_guard.is_some() {
+            let (_, abort_res) = rollback_pending_guard(&mut pending_guard, &cancel, false);
+            abort_res?;
+        }
+        let mapped = map_response(response, status, expected);
+        if mapped.is_ok() {
+            if cancel.authorize_commit().is_err() {
+                return Err(SessionError::LoginCancelled);
+            }
+        } else {
+            let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Failed);
+        }
+        mapped.map(|session| (session, RuntimeSessionId::new("completed".to_owned())))
     }
 }
 

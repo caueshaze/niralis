@@ -1,11 +1,11 @@
 
-fn spawn_reader(
-    stdout: ChildStdout,
-) -> (
-    JoinHandle<()>,
-    Receiver<Result<WorkerEnvelope<WorkerResponse>, SessionError>>,
-) {
+type ReaderEventResult = Result<WorkerEnvelope<WorkerResponse>, SessionError>;
+type ReaderEventSender = mpsc::Sender<ReaderEventResult>;
+type ReaderEventReceiver = Receiver<ReaderEventResult>;
+
+fn spawn_reader(stdout: ChildStdout) -> (JoinHandle<()>, ReaderEventReceiver, ReaderEventSender) {
     let (sender, receiver) = mpsc::channel();
+    let cancel_sender = sender.clone();
     let handle = thread::spawn(move || {
         let mut stdout = stdout;
         loop {
@@ -24,7 +24,7 @@ fn spawn_reader(
             }
         }
     });
-    (handle, receiver)
+    (handle, receiver, cancel_sender)
 }
 
 fn wait_thread_result<T>(

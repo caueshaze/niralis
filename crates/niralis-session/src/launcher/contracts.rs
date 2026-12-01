@@ -26,6 +26,9 @@ pub struct WorkerSessionLauncher {
     worker_environment: Vec<(String, String)>,
     supervisor: Arc<WorkerSupervisor>,
     release_verifier: Arc<dyn crate::PayloadScopeReleaseVerifier>,
+    active_attempts: Arc<crate::attempt_cancel::ActiveAttemptRegistry>,
+    #[cfg(test)]
+    test_cancel_hooks: Arc<LauncherCancelTestHooks>,
     #[cfg(any(test, feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
     fixture_supervisor_transport: bool,
     #[cfg(any(test, feature = "integration-test-control", feature = "supervisor-test-fixtures"))]

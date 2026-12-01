@@ -40,6 +40,9 @@ impl WorkerSessionLauncher {
                 ledger,
             )?),
             release_verifier: Arc::new(crate::SystemdPayloadScopeReleaseVerifier),
+            active_attempts: Arc::new(crate::attempt_cancel::ActiveAttemptRegistry::default()),
+            #[cfg(test)]
+            test_cancel_hooks: Arc::new(LauncherCancelTestHooks::default()),
             fixture_inherited_supervisor_control: false,
             fixture_supervisor_transport: false,
             fixture_recovery_provider: None,
@@ -76,6 +79,9 @@ impl WorkerSessionLauncher {
             worker_environment,
             supervisor: Arc::new(WorkerSupervisor::new_with_persistent_ledger_fixture(provider, ledger)),
             release_verifier: Arc::new(crate::SystemdPayloadScopeReleaseVerifier),
+            active_attempts: Arc::new(crate::attempt_cancel::ActiveAttemptRegistry::default()),
+            #[cfg(test)]
+            test_cancel_hooks: Arc::new(LauncherCancelTestHooks::default()),
             fixture_supervisor_transport: false,
             fixture_inherited_supervisor_control: false,
             fixture_recovery_provider: None,

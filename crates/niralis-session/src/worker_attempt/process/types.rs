@@ -24,6 +24,7 @@ pub(crate) struct WorkerAttempt {
     writer_rx: Option<Receiver<Result<(), SessionError>>>,
     reader: Option<JoinHandle<()>>,
     reader_rx: Receiver<Result<WorkerEnvelope<WorkerResponse>, SessionError>>,
+    reader_cancel_tx: mpsc::Sender<Result<WorkerEnvelope<WorkerResponse>, SessionError>>,
 }
 
 #[derive(Debug)]
@@ -64,6 +65,19 @@ impl WorkerAttempt {
 
     pub(crate) fn shared_child(&self) -> Arc<Mutex<Child>> {
         Arc::clone(&self.child)
+    }
+
+    pub(crate) fn abort_hook(&self) -> crate::attempt_cancel::AbortHook {
+        let child = Arc::clone(&self.child);
+        let reader_tx = self.reader_cancel_tx.clone();
+        Arc::new(move || {
+            if let Ok(mut guard) = child.lock() {
+                if matches!(guard.try_wait(), Ok(None)) {
+                    let _ = guard.kill();
+                }
+            }
+            let _ = reader_tx.send(Err(SessionError::LoginCancelled));
+        })
     }
 
     pub(crate) fn retain_by_supervisor(&mut self) {
@@ -126,7 +140,7 @@ impl WorkerAttempt {
         let stdout = child.stdout.take().ok_or(SessionError::WorkerIoFailed)?;
         // Do not send the worker request before precommit authority and the
         // supervisor's pending lease have been durably established.
-        let (reader, reader_rx) = spawn_reader(stdout);
+        let (reader, reader_rx, reader_cancel_tx) = spawn_reader(stdout);
 
         Ok(Self {
             child: Arc::new(Mutex::new(child)),
@@ -138,6 +152,7 @@ impl WorkerAttempt {
             writer_rx: None,
             reader: Some(reader),
             reader_rx,
+            reader_cancel_tx,
         })
     }
 
