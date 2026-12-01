@@ -27,6 +27,14 @@ The managed `default_contexts` row is required for `pam_selinux` to calculate
 the final account context from `system_r:niralis_t:s0`. The installer changes
 only that exact row and refuses a conflicting manual row.
 
+The RootOwned profile reader uses `fstatfs` on pinned file descriptors to
+reject unsupported filesystem types. The policy grants only
+`niralis_t -> fs_t:filesystem getattr`; it does not grant filesystem reads,
+mount operations, or `getattr` on other filesystem types. The lab capture
+script enters the full `system_u:system_r:niralis_t:s0` context and refuses to
+run that case unless SELinux reports Enforcing. Its probe must already carry
+the `niralis_exec_t` entrypoint label, as the installed Niralis binaries do.
+
 ## Reversal
 
 ```sh

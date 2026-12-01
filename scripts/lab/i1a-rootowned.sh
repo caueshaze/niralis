@@ -13,8 +13,11 @@ for command in getfacl setfacl sha256sum timeout mount umount findmnt; do
 done
 runner=("$probe")
 if [[ ${NIRALIS_I1A_RUNCON:-0} == 1 ]]; then
-    command -v runcon >/dev/null || { echo 'runcon unavailable' >&2; exit 2; }
-    runner=(runcon -t niralis_t -- "$probe")
+    for command in runcon getenforce; do
+        command -v "$command" >/dev/null || { echo "$command unavailable" >&2; exit 2; }
+    done
+    [[ $(getenforce) == Enforcing ]] || { echo 'SELinux must be Enforcing' >&2; exit 2; }
+    runner=(runcon system_u:system_r:niralis_t:s0 -- "$probe")
 fi
 [[ -d /etc/niralis/profiles && ! -L /etc/niralis/profiles ]] || { echo 'profile root absent or symlink' >&2; exit 2; }
 test_dir=$(mktemp -d /etc/niralis/profiles/i1a-lab.XXXXXXXX)

@@ -75,6 +75,17 @@ allow niralis_t self:unix_stream_socket connectto;
 ########################################
 # Explicitly required service operations
 
+# RootOwned profile capture calls fstatfs on each already-open profile and
+# executable descriptor to reject filesystems outside its local-filesystem
+# allowlist before checking the mount identity. On the validated openSUSE
+# guest, unlabeled/generic filesystems use fs_t and SELinux denied only this
+# filesystem getattr check. Keep the grant limited to that target type and
+# permission; do not grant filesystem reads, mounts, or access to other types.
+gen_require(`
+    type fs_t;
+')
+allow niralis_t fs_t:filesystem getattr;
+
 auth_use_nsswitch(niralis_t)
 auth_use_pam(niralis_t)
 auth_domtrans_pam_timestamp(niralis_t)

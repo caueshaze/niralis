@@ -37,6 +37,16 @@ class PackageCheckTests(unittest.TestCase):
             self.assertEqual(bad.returncode, 1)
             self.assertIn("/run/niralis-admission(/.*)?", bad.stderr)
 
+    def test_capture_fstatfs_grant_is_narrow_and_lab_context_is_complete(self):
+        policy = (ROOT / "selinux/niralis.te").read_text()
+        self.assertIn("allow niralis_t fs_t:filesystem getattr;", policy)
+        self.assertNotIn("allow niralis_t fs_t:filesystem *;", policy)
+        self.assertNotIn("allow niralis_t filesystem_type:filesystem *;", policy)
+        runner = (ROOT / "scripts/lab/i1a-rootowned.sh").read_text()
+        self.assertIn("[[ $(getenforce) == Enforcing ]]", runner)
+        self.assertIn("runcon system_u:system_r:niralis_t:s0 -- \"$probe\"", runner)
+        self.assertNotIn("runcon -t niralis_t", runner)
+
 
 if __name__ == "__main__":
     unittest.main()
