@@ -31,98 +31,127 @@ where H: RequestHandler {
     let seat_generation = handler.seat_generation(&seat_id)
         .ok_or(NiralisdError::ConnectionAuthorityRejected)?;
     let authority = next_connection_authority(seat, peer, seat_generation)?;
-    let conversation_stream = Arc::new(Mutex::new(stream.try_clone()?));
-    let conversation = Arc::new(SocketPamConversation {
-        stream: conversation_stream,
-        connection_id: authority.connection_id().clone(),
-        connection_epoch: authority.connection_epoch(),
-        seat: authority.seat().clone(),
-    });
-    let _cleanup = ConnectionCleanup { handler, authority: &authority };
+    // Only this thread reads frames. The login task and PAM transport share a
+    // serialized writer, never a cloned reader.
+    stream.set_write_timeout(Some(std::time::Duration::from_secs(2)))?;
+    let writer = Arc::new(Mutex::new(stream.try_clone()?));
+    let conversation = Arc::new(SocketPamConversation::new(Arc::clone(&writer), authority.connection_id().clone(), authority.connection_epoch(), authority.seat().clone()));
     write_json_line(&mut stream, &GreeterHandshakeResponse {
         protocol_version: GREETER_PROTOCOL_VERSION, connection_id: authority.connection_id().clone(),
         connection_epoch: authority.connection_epoch(), seat: authority.seat().clone(),
     })?;
-    let mut sequence = niralis_protocol::MonotonicSequence::default();
-    let mut request_ids = HashSet::new();
-    loop {
-        if !handler.greeter_connection_is_current(&authority) {
-            return Err(NiralisdError::ConnectionAuthorityRejected);
-        }
-        let frame = match read_frame(&mut stream) {
-            Ok(frame) => frame,
-            Err(NiralisdError::FrameTruncated) => break,
-            Err(error) => return Err(error),
-        };
-        let envelope: GreeterRequestEnvelope = serde_json::from_slice(&frame)
-            .map_err(|_| NiralisdError::ProtocolRejected("invalid envelope"))?;
-        envelope.validate_shape().map_err(|_| NiralisdError::ProtocolRejected("invalid envelope"))?;
-        if !authority.matches(&envelope.connection_id, envelope.connection_epoch, &envelope.seat) {
-            return Err(NiralisdError::ConnectionAuthorityRejected);
-        }
-        if sequence.accept(envelope.sequence).is_err() {
-            return Err(NiralisdError::ProtocolRejected("non-monotonic sequence"));
-        }
-        let request_id = envelope.request_id;
-        if !request_ids.insert(request_id.0) {
-            return Err(NiralisdError::ProtocolRejected("duplicate request id"));
-        }
-        let request = match envelope.payload {
-            GreeterRequest::Status => NiralisRequest::Status,
-            GreeterRequest::GetUsers => NiralisRequest::GetUsers,
-            GreeterRequest::GetSessions => NiralisRequest::GetSessions,
-            GreeterRequest::Login { username, session, secret } => NiralisRequest::Login {
-                username, password: secret.consume().to_string(), session: session.as_str().to_owned(),
-            },
-            GreeterRequest::Cancel { request_id: target } => {
-                let result = handler.cancel_authenticated(&authority, request_id.0, target.0);
-                write_response(&mut stream, &GreeterResponseEnvelope {
-                    request_id, connection_epoch: authority.connection_epoch(), result,
-                })?;
+    std::thread::scope(|scope| {
+        let _cleanup = ConnectionCleanup { handler, authority: &authority, conversation: &conversation, stream: &stream.try_clone()? };
+        let task_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut login_task: Option<std::thread::ScopedJoinHandle<'_, ()>> = None;
+        let mut sequence = niralis_protocol::MonotonicSequence::default();
+        let mut request_ids = HashSet::new();
+        loop {
+            if login_task.is_none() && !handler.greeter_connection_is_current(&authority) {
+                return Err(NiralisdError::ConnectionAuthorityRejected);
+            }
+            let frame = match read_frame(&mut stream) {
+                Ok(frame) => frame,
+                Err(NiralisdError::FrameTruncated) => break,
+                Err(error) => return Err(error),
+            };
+            #[derive(serde::Deserialize)]
+            struct FrameKind<'a> { #[serde(borrow)] message_type: std::borrow::Cow<'a, str> }
+            let kind: FrameKind<'_> = serde_json::from_slice(&frame)
+                .map_err(|_| NiralisdError::ProtocolRejected("invalid envelope"))?;
+            if kind.message_type == "pam_prompt_response" {
+                let response = serde_json::from_slice(&frame)
+                    .map_err(|_| NiralisdError::ProtocolRejected("invalid PAM response"))?;
+                conversation.deliver(response)?;
                 continue;
             }
-        };
-        let result = handler.handle_authenticated_with_transport(&authority, request_id.0, request, conversation.clone());
-        write_response(&mut stream, &GreeterResponseEnvelope {
-            request_id, connection_epoch: authority.connection_epoch(), result,
-        })?;
-    }
-    Ok(())
-}
-
-struct SocketPamConversation {
-    stream: Arc<Mutex<UnixStream>>,
-    connection_id: niralis_protocol::GreeterConnectionId,
-    connection_epoch: u64,
-    seat: niralis_protocol::SeatId,
-}
-
-impl niralis_session::PamConversationTransport for SocketPamConversation {
-    fn round_trip(&self, prompt: niralis_protocol::PamPromptEnvelope) -> std::result::Result<niralis_protocol::PamPromptResponseEnvelope, niralis_session::SessionError> {
-        let encoded = serde_json::to_vec(&prompt)
-            .map_err(|_| niralis_session::SessionError::WorkerProtocolFailed)?;
-        let mut stream = self.stream.lock().map_err(|_| niralis_session::SessionError::WorkerIoFailed)?;
-        if encoded.len() > MAX_GREETER_FRAME_BYTES { return Err(niralis_session::SessionError::WorkerProtocolFailed); }
-        stream.write_all(&encoded).map_err(|_| niralis_session::SessionError::WorkerIoFailed)?;
-        stream.write_all(b"\n").map_err(|_| niralis_session::SessionError::WorkerIoFailed)?;
-        stream.flush().map_err(|_| niralis_session::SessionError::WorkerIoFailed)?;
-        let response: niralis_protocol::PamPromptResponseEnvelope = serde_json::from_slice(&read_frame(&mut stream).map_err(|_| niralis_session::SessionError::WorkerIoFailed)?)
-            .map_err(|_| niralis_session::SessionError::WorkerProtocolFailed)?;
-        response.validate_shape().map_err(|_| niralis_session::SessionError::WorkerProtocolFailed)?;
-        if response.connection_id != self.connection_id
-            || response.connection_epoch != self.connection_epoch
-            || response.seat != self.seat
-        {
-            return Err(niralis_session::SessionError::WorkerProtocolFailed);
+            let envelope: GreeterRequestEnvelope = serde_json::from_slice(&frame)
+                .map_err(|_| NiralisdError::ProtocolRejected("invalid envelope"))?;
+            envelope.validate_shape().map_err(|_| NiralisdError::ProtocolRejected("invalid envelope"))?;
+            if !authority.matches(&envelope.connection_id, envelope.connection_epoch, &envelope.seat) {
+                return Err(NiralisdError::ConnectionAuthorityRejected);
+            }
+            if sequence.accept(envelope.sequence).is_err() {
+                return Err(NiralisdError::ProtocolRejected("non-monotonic sequence"));
+            }
+            let request_id = envelope.request_id;
+            if request_ids.len() >= 4096 { return Err(NiralisdError::ProtocolRejected("request limit reached")); }
+            if !request_ids.insert(request_id.0) {
+                return Err(NiralisdError::ProtocolRejected("duplicate request id"));
+            }
+            if login_task.as_ref().is_some_and(|task| task.is_finished() || task_done.load(std::sync::atomic::Ordering::Acquire)) {
+                let _ = login_task.take().unwrap().join();
+            }
+            if !matches!(&envelope.payload, GreeterRequest::Cancel { .. }) && login_task.is_none() && !handler.greeter_connection_is_current(&authority) {
+                return Err(NiralisdError::ConnectionAuthorityRejected);
+            }
+            let request = match envelope.payload {
+                GreeterRequest::Status => NiralisRequest::Status,
+                GreeterRequest::GetUsers => NiralisRequest::GetUsers,
+                GreeterRequest::GetSessions => NiralisRequest::GetSessions,
+                GreeterRequest::Login { username, session, secret } => {
+                    if login_task.is_some() {
+                        write_response(&mut *writer.lock().map_err(|_| NiralisdError::ProtocolRejected("writer poisoned"))?, &GreeterResponseEnvelope { request_id, connection_epoch: authority.connection_epoch(), result: niralis_protocol::NiralisResponse::Error { message: "login in progress".to_owned() } })?;
+                        continue;
+                    }
+                    conversation.reset(request_id.0)?;
+                    // Register before dispatch so an immediately following Cancel/EOF
+                    // cannot outrun ownership of the attempt.
+                    match handler.prepare_login(&authority, request_id.0) {
+                        Ok(cancel) => {
+                            let conversation = Arc::clone(&conversation);
+                            let writer = Arc::clone(&writer);
+                            task_done.store(false, std::sync::atomic::Ordering::Release);
+                            let task_done = Arc::clone(&task_done);
+                            let authority = &authority;
+                            login_task = Some(scope.spawn(move || {
+                                let request = NiralisRequest::Login { username, password: secret.consume().to_string(), session: session.as_str().to_owned() };
+                                let result = handler.handle_prepared_login(authority, request_id.0, request, conversation, cancel);
+                                task_done.store(true, std::sync::atomic::Ordering::Release);
+                                if let Ok(mut writer) = writer.lock() {
+                                    if write_response(&mut writer, &GreeterResponseEnvelope { request_id, connection_epoch: authority.connection_epoch(), result }).is_err() {
+                                        let _ = writer.shutdown(std::net::Shutdown::Both);
+                                    }
+                                }
+                            }));
+                            continue;
+                        }
+                        Err(result) => {
+                            write_response(&mut *writer.lock().map_err(|_| NiralisdError::ProtocolRejected("writer poisoned"))?, &GreeterResponseEnvelope { request_id, connection_epoch: authority.connection_epoch(), result })?;
+                            continue;
+                        }
+                    }
+                },
+                GreeterRequest::Cancel { request_id: target } => {
+                    let result = handler.cancel_authenticated(&authority, request_id.0, target.0);
+                    write_response(&mut *writer.lock().map_err(|_| NiralisdError::ProtocolRejected("writer poisoned"))?, &GreeterResponseEnvelope {
+                        request_id, connection_epoch: authority.connection_epoch(), result,
+                    })?;
+                    continue;
+                }
+            };
+            let result = if login_task.is_some() {
+                niralis_protocol::NiralisResponse::Error { message: "login in progress".to_owned() }
+            } else { handler.handle_authenticated_with_transport(&authority, request_id.0, request, conversation.clone()) };
+            write_response(&mut *writer.lock().map_err(|_| NiralisdError::ProtocolRejected("writer poisoned"))?, &GreeterResponseEnvelope {
+                request_id, connection_epoch: authority.connection_epoch(), result,
+            })?;
         }
-        Ok(response)
-    }
+        Ok(())
+    })
 }
 
-struct ConnectionCleanup<'a, H: RequestHandler> { handler: &'a H, authority: &'a GreeterConnectionAuthority }
+include!("socket_pam.rs");
+
+struct ConnectionCleanup<'a, H: RequestHandler> { handler: &'a H, authority: &'a GreeterConnectionAuthority, conversation: &'a SocketPamConversation, stream: &'a UnixStream }
 
 impl<H: RequestHandler> Drop for ConnectionCleanup<'_, H> {
-    fn drop(&mut self) { self.handler.connection_closed(self.authority); }
+    fn drop(&mut self) {
+        // Cleanup runs before scoped login join, including malformed frames.
+        self.handler.connection_closed(self.authority);
+        niralis_session::PamConversationTransport::cancel(self.conversation);
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
 }
 
 fn read_frame(stream: &mut UnixStream) -> Result<Vec<u8>> {

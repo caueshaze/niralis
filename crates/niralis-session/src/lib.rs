@@ -85,7 +85,8 @@ pub trait PamConversationTransport: Send + Sync {
         prompt: niralis_protocol::PamPromptEnvelope,
     ) -> Result<niralis_protocol::PamPromptResponseEnvelope, SessionError>;
 
-    /// Best-effort non-blocking signal to interrupt an in-flight `round_trip`
-    /// when a login attempt cancellation is accepted.
+    /// Non-blocking signal that must unblock any in-flight `round_trip`.
+    /// Blocking transports must override this; the launcher joins the prompt
+    /// thread after cancellation or timeout before completing recovery.
     fn cancel(&self) {}
 }

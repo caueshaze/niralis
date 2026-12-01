@@ -114,6 +114,25 @@ pub(crate) struct CountingSessionLauncher {
 }
 
 impl SessionLauncher for CountingSessionLauncher {
+    fn begin_login_with_cancel(
+        &self,
+        request: UnauthenticatedLoginRequest,
+        secret: niralis_session::LoginSecret,
+        factory: &dyn LoginBackendFactory,
+        cancel: niralis_session::AttemptCancelState,
+    ) -> Result<StartedSession, SessionError> {
+        cancel
+            .ensure_pre_admission()
+            .map_err(|_| SessionError::LoginCancelled)?;
+        let result = self.begin_login(request, secret, factory);
+        if result.is_ok() {
+            cancel
+                .authorize_commit()
+                .map_err(|_| SessionError::LoginCancelled)?;
+        }
+        result
+    }
+
     fn begin_login(
         &self,
         request: UnauthenticatedLoginRequest,
@@ -166,6 +185,25 @@ impl TrackingSessionLauncher {
 }
 
 impl SessionLauncher for TrackingSessionLauncher {
+    fn begin_login_with_cancel(
+        &self,
+        request: UnauthenticatedLoginRequest,
+        secret: niralis_session::LoginSecret,
+        factory: &dyn LoginBackendFactory,
+        cancel: niralis_session::AttemptCancelState,
+    ) -> Result<StartedSession, SessionError> {
+        cancel
+            .ensure_pre_admission()
+            .map_err(|_| SessionError::LoginCancelled)?;
+        let result = self.begin_login(request, secret, factory);
+        if result.is_ok() {
+            cancel
+                .authorize_commit()
+                .map_err(|_| SessionError::LoginCancelled)?;
+        }
+        result
+    }
+
     fn begin_login(
         &self,
         request: UnauthenticatedLoginRequest,

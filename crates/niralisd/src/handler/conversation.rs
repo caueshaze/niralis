@@ -9,7 +9,8 @@ where
         authority: &crate::connection::GreeterConnectionAuthority,
         request_id: u64,
         request: NiralisRequest,
-        conversation: Arc<dyn niralis_session::PamConversationTransport>,
+        conversation: Option<Arc<dyn niralis_session::PamConversationTransport>>,
+        prepared: Option<niralis_session::AttemptCancelState>,
     ) -> NiralisResponse {
         match request {
             NiralisRequest::Login {
@@ -23,10 +24,12 @@ where
                     request_id,
                     seat: authority.seat().as_str().to_owned(),
                 };
-                if transactions::begin(&self.transactions, &binding).is_err() {
-                    return NiralisResponse::Error {
-                        message: "duplicate login request".to_owned(),
-                    };
+                let cancel = match prepared.map(Ok).unwrap_or_else(|| transactions::begin(&self.transactions, &binding)) {
+                    Ok(cancel) => cancel,
+                    Err(_) => return NiralisResponse::Error { message: "duplicate login request".to_owned() },
+                };
+                if transactions::attempt(&self.transactions, &binding).map(|state| state.identity()) != Some(cancel.identity()) {
+                    return NiralisResponse::Error { message: "login attempt identity mismatch".to_owned() };
                 }
                 let result = login::handle_login_with_binding(
                     self,
@@ -34,18 +37,18 @@ where
                     password,
                     session,
                     Some(binding.clone()),
-                    Some(conversation),
+                    conversation,
                 );
                 let wants_commit = matches!(result, NiralisResponse::LoginOk { .. });
-                let committed = transactions::finish(&self.transactions, &binding, wants_commit);
+                let committed = transactions::finish_attempt(&self.transactions, &binding, &cancel, wants_commit);
                 if wants_commit && !committed {
                     return NiralisResponse::Error {
-                        message: "login cancelled".to_owned(),
+                        message: "login completion unavailable".to_owned(),
                     };
                 }
                 result
             }
-            other => self.handle_authenticated(authority, request_id, other),
+            other => self.handle(other),
         }
     }
 

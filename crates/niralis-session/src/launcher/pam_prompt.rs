@@ -97,10 +97,11 @@ fn round_trip_cancellable_prompt(
     });
     let wait_result = rx.recv_timeout(remaining);
     let clear_ok = cancel.set_pam_abort_hook(None).is_ok();
+    if !matches!(&wait_result, Ok(PromptWaitResult::Transport(_))) { transport.cancel(); }
+    let _ = handle.join();
     match wait_result {
         Ok(PromptWaitResult::Cancelled) => Err(SessionError::LoginCancelled),
         Ok(PromptWaitResult::Transport(res)) => {
-            let _ = handle.join();
             if !clear_ok || cancel.is_cancellation_requested() {
                 Err(SessionError::LoginCancelled)
             } else {

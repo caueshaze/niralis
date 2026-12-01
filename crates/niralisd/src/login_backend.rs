@@ -1,3 +1,4 @@
+mod cancellation;
 mod local;
 mod pam_worker;
 mod plan;
@@ -22,6 +23,7 @@ pub use local::{LocalLoginBackend, LocalLoginBackendFactory};
 pub use pam_worker::PamWorkerLoginBackend;
 
 pub struct LoginAttempt {
+    pub cancel: Option<niralis_session::AttemptCancelState>,
     pub username: String,
     pub password: Zeroizing<String>,
     pub session: SessionInfo,
@@ -48,6 +50,8 @@ pub(crate) fn next_login_attempt_id() -> u64 {
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum LoginBackendError {
+    #[error("login cancellation was accepted")]
+    Cancelled,
     #[error("authentication failed")]
     AuthenticationFailed,
     #[error("authenticated session failed")]
@@ -137,6 +141,7 @@ pub fn build_login_backend(config: &Config) -> Result<Box<dyn LoginBackend>> {
 
 pub(crate) fn map_session_error(error: niralis_session::SessionError) -> LoginBackendError {
     match error {
+        niralis_session::SessionError::LoginCancelled => LoginBackendError::Cancelled,
         niralis_session::SessionError::AuthenticationFailed => {
             LoginBackendError::AuthenticationFailed
         }

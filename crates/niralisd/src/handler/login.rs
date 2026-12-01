@@ -47,6 +47,17 @@ where
     U: UserDirectory,
     D: SessionDirectory,
 {
+    let cancel = connection
+        .as_ref()
+        .and_then(|binding| super::transactions::attempt(&handler.transactions, binding));
+    let mut pre_backend = super::login_cancellation::PreBackendGuard(cancel.clone());
+    if connection.is_some()
+        && cancel
+            .as_ref()
+            .is_none_or(|state| state.ensure_pre_admission().is_err())
+    {
+        return session_unavailable();
+    }
     let password = Zeroizing::new(password);
 
     if is_rate_limited(&handler.rate_limiter, &username) {
@@ -111,7 +122,10 @@ where
         }
     };
 
-    let attempt_id = next_login_attempt_id();
+    let attempt_id = cancel
+        .as_ref()
+        .map(|x| x.identity().attempt_id)
+        .unwrap_or_else(next_login_attempt_id);
     let binding_context = LaunchBindingContext {
         attempt_id,
         seat_generation: connection
@@ -176,7 +190,15 @@ where
         return session_unavailable();
     }
 
+    if cancel
+        .as_ref()
+        .is_some_and(|state| state.ensure_pre_admission().is_err())
+    {
+        return session_unavailable();
+    }
+    pre_backend.0 = None;
     match handler.login_backend.login(LoginAttempt {
+        cancel,
         username: username.clone(),
         password,
         session: session_info.clone(),
@@ -195,6 +217,9 @@ where
                 session: session_info,
             }
         }
+        Err(LoginBackendError::Cancelled) => NiralisResponse::Error {
+            message: "login cancellation accepted".to_owned(),
+        },
         Err(LoginBackendError::AuthenticationFailed) => {
             record_login_failure(&handler.rate_limiter, &username);
             login_failed()
@@ -220,14 +245,4 @@ where
     }
 }
 
-pub(super) fn login_failed() -> NiralisResponse {
-    NiralisResponse::LoginFailed {
-        message: "login failed".to_owned(),
-    }
-}
-
-pub(super) fn session_unavailable() -> NiralisResponse {
-    NiralisResponse::SessionUnavailable {
-        message: "session unavailable".to_owned(),
-    }
-}
+include!("login_responses.rs");

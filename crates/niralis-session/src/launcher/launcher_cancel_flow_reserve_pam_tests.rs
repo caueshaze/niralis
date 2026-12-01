@@ -138,6 +138,7 @@ fn cancel_interrupts_blocked_pam_conversation_kills_worker_and_recovers_seat() {
         entered_tx: mpsc::SyncSender<()>,
         release_rx: Mutex<mpsc::Receiver<()>>,
         cancelled: AtomicBool,
+        release_tx: Mutex<Option<mpsc::SyncSender<()>>>,
     }
     impl PamConversationTransport for BlockingPam {
         fn round_trip(
@@ -150,6 +151,7 @@ fn cancel_interrupts_blocked_pam_conversation_kills_worker_and_recovers_seat() {
         }
         fn cancel(&self) {
             self.cancelled.store(true, Ordering::SeqCst);
+            self.release_tx.lock().unwrap().take();
         }
     }
 
@@ -160,6 +162,7 @@ fn cancel_interrupts_blocked_pam_conversation_kills_worker_and_recovers_seat() {
         entered_tx,
         release_rx: Mutex::new(release_rx),
         cancelled: AtomicBool::new(false),
+        release_tx: Mutex::new(Some(_hold_tx)),
     });
     let transport_ref = Arc::clone(&transport);
     let req = sample_request(3, 30, "seat0");

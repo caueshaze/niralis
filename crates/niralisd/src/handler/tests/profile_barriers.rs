@@ -143,7 +143,9 @@ fn run_cancel_barrier(post_consume: bool, profile_mode: bool, disconnect: bool) 
         true
     ));
     assert_eq!(backend_calls.load(Ordering::SeqCst), 0);
-    assert_eq!(cancel_calls.load(Ordering::SeqCst), 1);
+    // The table now signals the shared attempt even before backend registration;
+    // no backend callback is needed to invalidate the binding.
+    assert_eq!(cancel_calls.load(Ordering::SeqCst), 0);
 }
 
 #[test]

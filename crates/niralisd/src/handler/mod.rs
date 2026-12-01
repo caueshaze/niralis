@@ -1,6 +1,7 @@
 mod contracts;
 mod launch_binding;
 mod login;
+mod login_cancellation;
 mod rate_limit;
 mod transaction_delivery;
 mod transactions;
@@ -127,42 +128,7 @@ where
         request_id: u64,
         request: NiralisRequest,
     ) -> NiralisResponse {
-        match request {
-            NiralisRequest::Login {
-                username,
-                password,
-                session,
-            } => {
-                let binding = niralis_session::LoginRequestBinding {
-                    connection_id: authority.connection_id().as_str().to_owned(),
-                    connection_epoch: authority.connection_epoch(),
-                    request_id,
-                    seat: authority.seat().as_str().to_owned(),
-                };
-                if transactions::begin(&self.transactions, &binding).is_err() {
-                    return NiralisResponse::Error {
-                        message: "duplicate login request".to_owned(),
-                    };
-                }
-                let result = login::handle_login_with_binding(
-                    self,
-                    username,
-                    password,
-                    session,
-                    Some(binding.clone()),
-                    None,
-                );
-                let wants_commit = matches!(result, NiralisResponse::LoginOk { .. });
-                let committed = transactions::finish(&self.transactions, &binding, wants_commit);
-                if wants_commit && !committed {
-                    return NiralisResponse::Error {
-                        message: "login cancelled".to_owned(),
-                    };
-                }
-                result
-            }
-            other => self.handle(other),
-        }
+        self.handle_login_with_conversation(authority, request_id, request, None, None)
     }
 
     fn handle_authenticated_with_transport(
@@ -172,11 +138,52 @@ where
         request: NiralisRequest,
         conversation: Arc<dyn niralis_session::PamConversationTransport>,
     ) -> NiralisResponse {
-        self.handle_login_with_conversation(authority, request_id, request, conversation)
+        self.handle_login_with_conversation(
+            authority,
+            request_id,
+            request,
+            Some(conversation),
+            None,
+        )
+    }
+
+    fn prepare_login(
+        &self,
+        authority: &crate::connection::GreeterConnectionAuthority,
+        request_id: u64,
+    ) -> Result<Option<niralis_session::AttemptCancelState>, NiralisResponse> {
+        let binding = niralis_session::LoginRequestBinding {
+            connection_id: authority.connection_id().as_str().to_owned(),
+            connection_epoch: authority.connection_epoch(),
+            request_id,
+            seat: authority.seat().as_str().to_owned(),
+        };
+        transactions::begin(&self.transactions, &binding)
+            .map(Some)
+            .map_err(|_| NiralisResponse::Error {
+                message: "duplicate login request".to_owned(),
+            })
+    }
+
+    fn handle_prepared_login(
+        &self,
+        authority: &crate::connection::GreeterConnectionAuthority,
+        request_id: u64,
+        request: NiralisRequest,
+        conversation: Arc<dyn niralis_session::PamConversationTransport>,
+        cancel: Option<niralis_session::AttemptCancelState>,
+    ) -> NiralisResponse {
+        self.handle_login_with_conversation(
+            authority,
+            request_id,
+            request,
+            Some(conversation),
+            cancel,
+        )
     }
 
     fn connection_closed(&self, authority: &crate::connection::GreeterConnectionAuthority) {
-        transactions::disconnect(self, &self.transactions, authority);
+        transactions::disconnect(&self.transactions, authority);
     }
 
     fn cancel_authenticated(
@@ -185,7 +192,7 @@ where
         _request_id: u64,
         target_request_id: u64,
     ) -> NiralisResponse {
-        transactions::cancel(self, &self.transactions, authority, target_request_id)
+        transactions::cancel(&self.transactions, authority, target_request_id)
     }
 }
 

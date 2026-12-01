@@ -7,6 +7,7 @@ use super::{map_session_error, LoginAttempt, LoginBackend, LoginBackendError};
 
 pub struct PamWorkerLoginBackend {
     launcher: WorkerSessionLauncher,
+    attempts: super::cancellation::BackendAttempts,
     pam_service: String,
 }
 
@@ -35,6 +36,7 @@ impl PamWorkerLoginBackend {
     pub fn new(launcher: WorkerSessionLauncher, pam_service: String) -> Self {
         Self {
             launcher,
+            attempts: super::cancellation::BackendAttempts::default(),
             pam_service,
         }
     }
@@ -42,22 +44,38 @@ impl PamWorkerLoginBackend {
 
 impl LoginBackend for PamWorkerLoginBackend {
     fn login(&self, attempt: LoginAttempt) -> Result<StartedSession, LoginBackendError> {
+        let mut registration = self.attempts.register(&attempt)?;
         let launch_plan = attempt.exec_plan()?;
-        self.launcher
-            .begin_login_with_conversation(
-                UnauthenticatedLoginRequest {
-                    username: attempt.username,
-                    session: attempt.session,
-                    attempt_id: attempt.attempt_id,
-                    launch_plan: Some(launch_plan),
-                    pam_service: Some(self.pam_service.clone()),
-                    connection: attempt.connection,
-                },
-                niralis_session::LoginSecret::new(attempt.password.to_string()),
+        let request = UnauthenticatedLoginRequest {
+            username: attempt.username,
+            session: attempt.session,
+            attempt_id: attempt.attempt_id,
+            launch_plan: Some(launch_plan),
+            pam_service: Some(self.pam_service.clone()),
+            connection: attempt.connection,
+        };
+        let secret = niralis_session::LoginSecret::new(attempt.password.to_string());
+        registration.handoff();
+        match attempt.cancel {
+            Some(cancel) => self.launcher.begin_login_with_conversation_and_cancel(
+                request,
+                secret,
                 &WorkerBackendFactory,
                 attempt.conversation,
-            )
-            .map_err(map_session_error)
+                cancel,
+            ),
+            None => self.launcher.begin_login_with_conversation(
+                request,
+                secret,
+                &WorkerBackendFactory,
+                attempt.conversation,
+            ),
+        }
+        .map_err(map_session_error)
+    }
+
+    fn cancel_login(&self, binding: &niralis_session::LoginRequestBinding) -> bool {
+        self.attempts.cancel(binding)
     }
 
     fn shutdown_sessions(&self) {

@@ -29,6 +29,23 @@ pub trait RequestHandler: Send + Sync {
     ) -> NiralisResponse {
         self.handle_authenticated(authority, request_id, request)
     }
+    fn prepare_login(
+        &self,
+        _authority: &crate::connection::GreeterConnectionAuthority,
+        _request_id: u64,
+    ) -> Result<Option<niralis_session::AttemptCancelState>, NiralisResponse> {
+        Ok(None)
+    }
+    fn handle_prepared_login(
+        &self,
+        authority: &crate::connection::GreeterConnectionAuthority,
+        request_id: u64,
+        request: NiralisRequest,
+        conversation: Arc<dyn niralis_session::PamConversationTransport>,
+        _cancel: Option<niralis_session::AttemptCancelState>,
+    ) -> NiralisResponse {
+        self.handle_authenticated_with_transport(authority, request_id, request, conversation)
+    }
     fn connection_closed(&self, _authority: &crate::connection::GreeterConnectionAuthority) {}
     fn cancel_authenticated(
         &self,

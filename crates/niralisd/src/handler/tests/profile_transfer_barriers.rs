@@ -34,6 +34,7 @@ fn trusted_profile_requires_consumed_binding_and_independent_seat_generation() {
         transactions::consume_launch(&table, &fx.catalog, &req, &ctx, &fx.prepared).unwrap();
 
     let wrong_gen_attempt = LoginAttempt {
+        cancel: None,
         username: "test".into(),
         password: Zeroizing::new("pw".into()),
         session: fx.catalog.entries()[0].session.clone(),
@@ -71,6 +72,7 @@ fn trusted_profile_requires_consumed_binding_and_independent_seat_generation() {
     .unwrap();
     let pam_backend = PamWorkerLoginBackend::new(worker_launcher, "niralis".into());
     let attempt_pam = LoginAttempt {
+        cancel: None,
         username: "test".into(),
         password: Zeroizing::new("pw".into()),
         session: fx.catalog.entries()[0].session.clone(),
@@ -123,6 +125,7 @@ fn post_consume_stale_catalog_or_cancel_blocks_backend_delivery_and_launcher() {
         let local_backend = LocalLoginBackend::new(auth, launcher);
 
         let attempt = LoginAttempt {
+            cancel: None,
             username: "test".into(),
             password: Zeroizing::new("pw".into()),
             session: fx.catalog.entries()[0].session.clone(),
@@ -198,7 +201,7 @@ fn in_flight_backend_cancellation_prevents_late_transaction_commit_resurrection(
             else {
                 panic!("late Ok after cancellation must not commit");
             };
-            assert_eq!(message, "login cancelled");
+            assert_eq!(message, "login completion unavailable");
             let duplicate = handler.cancel_authenticated(&authority, 2, 1);
             assert!(matches!(duplicate, NiralisResponse::Error { .. }));
             canceller.join().unwrap();

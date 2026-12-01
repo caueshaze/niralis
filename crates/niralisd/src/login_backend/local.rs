@@ -50,6 +50,7 @@ impl UnboundLoginBackend for UnboundLocalBackend {
 
 pub struct LocalLoginBackend<A, S> {
     factory: LocalLoginBackendFactory,
+    attempts: super::cancellation::BackendAttempts,
     session_launcher: S,
     _marker: std::marker::PhantomData<fn() -> A>,
 }
@@ -58,6 +59,7 @@ impl<A: Authenticator + 'static, S> LocalLoginBackend<A, S> {
     pub fn new(authenticator: A, session_launcher: S) -> Self {
         Self {
             factory: LocalLoginBackendFactory::new(authenticator),
+            attempts: super::cancellation::BackendAttempts::default(),
             session_launcher,
             _marker: std::marker::PhantomData,
         }
@@ -70,6 +72,7 @@ where
     S: SessionLauncher,
 {
     fn login(&self, attempt: LoginAttempt) -> Result<StartedSession, LoginBackendError> {
+        let mut registration = self.attempts.register(&attempt)?;
         let launch_plan = attempt.exec_plan()?;
         let request = UnauthenticatedLoginRequest {
             username: attempt.username,
@@ -79,12 +82,22 @@ where
             pam_service: None,
             connection: attempt.connection,
         };
-        self.session_launcher
-            .begin_login(
+        let secret = niralis_session::LoginSecret::new(attempt.password.to_string());
+        registration.handoff();
+        match attempt.cancel {
+            Some(cancel) => self.session_launcher.begin_login_with_cancel(
                 request,
-                niralis_session::LoginSecret::new(attempt.password.to_string()),
+                secret,
                 &self.factory,
-            )
-            .map_err(map_session_error)
+                cancel,
+            ),
+            None => self
+                .session_launcher
+                .begin_login(request, secret, &self.factory),
+        }
+        .map_err(map_session_error)
+    }
+    fn cancel_login(&self, binding: &niralis_session::LoginRequestBinding) -> bool {
+        self.attempts.cancel(binding)
     }
 }

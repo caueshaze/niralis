@@ -63,6 +63,7 @@ fn handler_local_and_pam_worker_backends_reject_trusted_profile_without_calling_
     let launch2_calls = launcher2.calls.clone();
     let local_backend = LocalLoginBackend::new(auth2, launcher2);
     let attempt = LoginAttempt {
+        cancel: None,
         username: "test".into(),
         password: Zeroizing::new("pw".into()),
         session: fx.catalog.entries()[0].session.clone(),
@@ -101,6 +102,7 @@ fn handler_local_and_pam_worker_backends_reject_trusted_profile_without_calling_
     .unwrap();
     let pam_backend = PamWorkerLoginBackend::new(worker_launcher, "niralis".into());
     let attempt_pam = LoginAttempt {
+        cancel: None,
         username: "test".into(),
         password: Zeroizing::new("pw".into()),
         session: fx.catalog.entries()[0].session.clone(),
@@ -183,6 +185,7 @@ fn contract_exec_plan_preserves_profile_data_and_never_falls_back_to_launch_spec
         transactions::consume_launch(&table, &fx.catalog, &req, &ctx, &fx.prepared).unwrap();
 
     let attempt = LoginAttempt {
+        cancel: None,
         username: "test".into(),
         password: Zeroizing::new("pw".into()),
         session: fx.catalog.entries()[0].session.clone(),
@@ -215,6 +218,7 @@ fn contract_exec_plan_preserves_profile_data_and_never_falls_back_to_launch_spec
     );
 
     let missing_prepared = LoginAttempt {
+        cancel: None,
         username: "test".into(),
         password: Zeroizing::new("pw".into()),
         session: fx.catalog.entries()[0].session.clone(),

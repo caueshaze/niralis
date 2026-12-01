@@ -108,6 +108,9 @@ pub(super) fn consume_launch<D: SessionDirectory>(
     let Ok(mut transactions) = table.lock() else {
         return Err(LaunchBindingError::TransactionNotActive);
     };
+    if super::transactions::is_cancelled(&transactions, binding) {
+        return Err(LaunchBindingError::TransactionNotActive);
+    }
     let tx_key = key(binding);
     let stored = match transactions.get(&tx_key) {
         Some(TransactionState::PreCommit {
@@ -161,6 +164,9 @@ fn verify_and_transition_delivery(
     let Ok(mut transactions) = table.lock() else {
         return Err(LaunchBindingError::TransactionNotActive);
     };
+    if super::transactions::is_cancelled(&transactions, binding) {
+        return Err(LaunchBindingError::TransactionNotActive);
+    }
     let tx_key = key(binding);
     let stored = match transactions.get(&tx_key) {
         Some(TransactionState::PreCommit {

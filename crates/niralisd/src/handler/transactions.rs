@@ -1,14 +1,12 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use niralis_discovery::{PreparedSessionLaunch, SessionDirectory, UserDirectory};
+use niralis_discovery::PreparedSessionLaunch;
 use niralis_protocol::NiralisResponse;
 
 use super::launch_binding::{LaunchBinding, LaunchBindingContext, LaunchBindingError};
 pub(super) use super::transaction_delivery::consume_launch;
-use super::DaemonHandler;
 use crate::connection::GreeterConnectionAuthority;
-use crate::login_backend::LoginBackend;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct TransactionKey {
@@ -40,16 +38,31 @@ pub(super) enum TransactionState {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct TransactionTable(Arc<Mutex<HashMap<TransactionKey, TransactionState>>>);
+pub(crate) struct TransactionTable(Arc<Mutex<TransactionEntries>>);
+
+#[derive(Debug, Default)]
+pub(super) struct TransactionEntries {
+    states: HashMap<TransactionKey, TransactionState>,
+    attempts: HashMap<TransactionKey, niralis_session::AttemptCancelState>,
+}
+impl std::ops::Deref for TransactionEntries {
+    type Target = HashMap<TransactionKey, TransactionState>;
+    fn deref(&self) -> &Self::Target {
+        &self.states
+    }
+}
+impl std::ops::DerefMut for TransactionEntries {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.states
+    }
+}
 
 impl TransactionTable {
     pub(super) fn new() -> Self {
-        Self(Arc::new(Mutex::new(HashMap::new())))
+        Self::default()
     }
 
-    pub(super) fn lock(
-        &self,
-    ) -> std::sync::LockResult<MutexGuard<'_, HashMap<TransactionKey, TransactionState>>> {
+    pub(super) fn lock(&self) -> std::sync::LockResult<MutexGuard<'_, TransactionEntries>> {
         self.0.lock()
     }
 }
@@ -57,7 +70,7 @@ impl TransactionTable {
 pub(super) fn begin(
     table: &TransactionTable,
     binding: &niralis_session::LoginRequestBinding,
-) -> Result<(), LaunchBindingError> {
+) -> Result<niralis_session::AttemptCancelState, LaunchBindingError> {
     let Ok(mut transactions) = table.lock() else {
         return Err(LaunchBindingError::TransactionNotActive);
     };
@@ -65,13 +78,20 @@ pub(super) fn begin(
     if transactions.contains_key(&tx_key) {
         return Err(LaunchBindingError::DuplicateBinding);
     }
+    let identity = niralis_session::AttemptCancelIdentity::new(
+        binding.request_id,
+        crate::login_backend::next_login_attempt_id(),
+    )
+    .map_err(|_| LaunchBindingError::TransactionNotActive)?;
+    let (cancel, _) = niralis_session::AttemptCancelState::new(identity);
+    transactions.attempts.insert(tx_key.clone(), cancel.clone());
     transactions.insert(
         tx_key,
         TransactionState::PreCommit {
             launch: LaunchBindingSlot::Unbound,
         },
     );
-    Ok(())
+    Ok(cancel)
 }
 
 pub(super) fn bind_launch(
@@ -84,6 +104,13 @@ pub(super) fn bind_launch(
     let Ok(mut transactions) = table.lock() else {
         return Err(LaunchBindingError::TransactionNotActive);
     };
+    if transactions
+        .attempts
+        .get(&key(binding))
+        .is_none_or(|state| state.ensure_pre_admission().is_err())
+    {
+        return Err(LaunchBindingError::TransactionNotActive);
+    }
     let Some(TransactionState::PreCommit { launch: slot }) = transactions.get_mut(&key(binding))
     else {
         return Err(LaunchBindingError::TransactionNotActive);
@@ -95,110 +122,104 @@ pub(super) fn bind_launch(
     Ok(launch_binding)
 }
 
-pub(super) fn finish(
+pub(super) fn attempt(
     table: &TransactionTable,
     binding: &niralis_session::LoginRequestBinding,
+) -> Option<niralis_session::AttemptCancelState> {
+    table.lock().ok()?.attempts.get(&key(binding)).cloned()
+}
+
+pub(super) fn is_cancelled(
+    entries: &TransactionEntries,
+    binding: &niralis_session::LoginRequestBinding,
+) -> bool {
+    entries
+        .attempts
+        .get(&key(binding))
+        .is_none_or(|state| state.ensure_pre_admission().is_err())
+}
+
+pub(super) fn finish_attempt(
+    table: &TransactionTable,
+    binding: &niralis_session::LoginRequestBinding,
+    cancel: &niralis_session::AttemptCancelState,
     committed: bool,
 ) -> bool {
-    let Ok(mut transactions) = table.lock() else {
+    let Ok(mut entries) = table.lock() else {
         return false;
     };
-    let key = key(binding);
-    if !committed {
-        transactions.remove(&key);
+    let tx_key = key(binding);
+    if entries.attempts.get(&tx_key).map(|x| x.identity()) != Some(cancel.identity()) {
         return false;
     }
-    match transactions.get(&key) {
-        Some(TransactionState::PreCommit {
-            launch: LaunchBindingSlot::Unbound | LaunchBindingSlot::Delivered { .. },
-        }) => {
-            transactions.insert(key, TransactionState::Committed);
-            true
-        }
-        Some(TransactionState::PreCommit { .. }) => {
-            transactions.remove(&key);
-            false
-        }
-        Some(TransactionState::Committed) | None => false,
-    }
-}
-
-pub(super) fn disconnect<L, U, D>(
-    handler: &DaemonHandler<L, U, D>,
-    table: &TransactionTable,
-    authority: &GreeterConnectionAuthority,
-) where
-    L: LoginBackend,
-    U: UserDirectory,
-    D: SessionDirectory,
-{
-    let cancelled = if let Ok(mut transactions) = table.lock() {
-        let cancelled = transactions
-            .iter()
-            .filter(|(key, state)| {
-                matches!(**state, TransactionState::PreCommit { .. })
-                    && key.connection_id == authority.connection_id().as_str()
-                    && key.epoch == authority.connection_epoch()
-                    && key.seat == authority.seat().as_str()
+    tracing::debug!(identity = ?cancel.identity(), phase = ?cancel.phase(), "login attempt finished");
+    let committed = committed
+        && matches!(
+            entries.get(&tx_key),
+            Some(TransactionState::PreCommit {
+                launch: LaunchBindingSlot::Unbound | LaunchBindingSlot::Delivered { .. }
             })
-            .map(|(key, _)| niralis_session::LoginRequestBinding {
-                connection_id: key.connection_id.clone(),
-                connection_epoch: key.epoch,
-                request_id: key.request_id,
-                seat: key.seat.clone(),
-            })
-            .collect::<Vec<_>>();
-        transactions.retain(|key, state| {
-            !(key.connection_id == authority.connection_id().as_str()
-                && key.epoch == authority.connection_epoch()
-                && key.seat == authority.seat().as_str()
-                && matches!(*state, TransactionState::PreCommit { .. }))
-        });
-        cancelled
+        )
+        && cancel.phase() == niralis_session::AttemptCancelPhase::Committed;
+    // Launcher owns recovery. Never infer recovery completion from table removal.
+    entries.attempts.remove(&tx_key);
+    if committed {
+        entries.insert(tx_key, TransactionState::Committed);
     } else {
-        Vec::new()
-    };
-    for binding in cancelled {
-        let _ = handler.login_backend.cancel_login(&binding);
+        entries.remove(&tx_key);
     }
+    committed
 }
 
-pub(super) fn cancel<L, U, D>(
-    handler: &DaemonHandler<L, U, D>,
+#[cfg(test)]
+include!("transaction_test_support.rs");
+
+pub(super) fn disconnect(table: &TransactionTable, authority: &GreeterConnectionAuthority) {
+    let handles = table
+        .lock()
+        .ok()
+        .map(|entries| {
+            entries
+                .attempts
+                .iter()
+                .filter(|(key, _)| {
+                    key.connection_id == authority.connection_id().as_str()
+                        && key.epoch == authority.connection_epoch()
+                        && key.seat == authority.seat().as_str()
+                })
+                .map(|(_, state)| state.handle())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    for handle in handles {
+        let _ = handle.request_cancel();
+    }
+    // No table lock is held while abort hooks execute.
+}
+
+pub(super) fn cancel(
     table: &TransactionTable,
     authority: &GreeterConnectionAuthority,
     target_request_id: u64,
-) -> NiralisResponse
-where
-    L: LoginBackend,
-    U: UserDirectory,
-    D: SessionDirectory,
-{
+) -> NiralisResponse {
     let binding = niralis_session::LoginRequestBinding {
         connection_id: authority.connection_id().as_str().to_owned(),
         connection_epoch: authority.connection_epoch(),
         request_id: target_request_id,
         seat: authority.seat().as_str().to_owned(),
     };
-    let removed = table
-        .lock()
-        .ok()
-        .map(|mut transactions| {
-            matches!(
-                transactions.remove(&key(&binding)),
-                Some(TransactionState::PreCommit { .. })
-            )
-        })
-        .unwrap_or(false);
-    if removed {
-        let _ = handler.login_backend.cancel_login(&binding);
-        NiralisResponse::Error {
-            message: "login cancelled".to_owned(),
+    let state = attempt(table, &binding);
+    let outcome = state.map(|state| state.handle().request_cancel());
+    tracing::debug!(?outcome, target_request_id, "login cancellation requested");
+    NiralisResponse::Error {
+        message: match outcome {
+            Some(
+                niralis_session::CancellationRequest::Accepted
+                | niralis_session::CancellationRequest::AlreadyRequested,
+            ) => "login cancellation accepted",
+            _ => "request is not cancellable",
         }
-    } else {
-        NiralisResponse::Error {
-            message: "request is not cancellable".to_owned(),
-        }
+        .to_owned(),
     }
 }
 
