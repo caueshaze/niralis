@@ -8,6 +8,17 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Lab-only proof that runcon reached the requested process context. A
+    // diagnostic read failure is explicit but does not alter capture logic.
+    let process_context = std::fs::read("/proc/self/attr/current")
+        .map(|context| {
+            String::from_utf8_lossy(&context)
+                .trim_end_matches('\0')
+                .to_owned()
+        })
+        .unwrap_or_else(|error| format!("unavailable:{error}"));
+    println!("probe_context={process_context}");
+
     let mut args = std::env::args_os().skip(1);
     let desktop_dir = PathBuf::from(args.next().ok_or("missing desktop directory")?);
     let profile = PathBuf::from(args.next().ok_or("missing profile path")?);

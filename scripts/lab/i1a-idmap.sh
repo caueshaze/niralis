@@ -7,10 +7,31 @@ probe=${1:-}
 }
 [[ $(id -u) == 0 && ${NIRALIS_I1A_DISPOSABLE_GUEST:-} == yes ]] || exit 2
 systemd-detect-virt --vm --quiet || { echo 'not a detected VM; refusing' >&2; exit 2; }
-for command in unshare mount umount python3 timeout restorecon; do command -v "$command" >/dev/null || exit 2; done
+for command in unshare mount umount python3 timeout restorecon runcon getenforce sha256sum findmnt grep date stat; do
+    command -v "$command" >/dev/null || { echo "missing $command" >&2; exit 2; }
+done
+[[ $(getenforce) == Enforcing ]] || { echo 'SELinux must be Enforcing' >&2; exit 2; }
 if [[ ${3:-} != --private-mount-namespace ]]; then
     exec unshare --mount --propagation private -- "$0" "$probe" "$2" --private-mount-namespace
 fi
+runner=(runcon system_u:system_r:niralis_t:s0 "$probe")
+capture() { timeout 15s "${runner[@]}" "$desktop_dir" "$1"; }
+expect_reject() {
+    local label=$1 candidate=$2 output status
+    printf 'case_begin=%s time=%s requested_context=system_u:system_r:niralis_t:s0 mount=%s path=%s\n' \
+        "$label" "$(date --iso-8601=ns)" "$(findmnt -T "$candidate" -n -o ID)" "$candidate"
+    set +e
+    output=$(capture "$candidate" 2>&1)
+    status=$?
+    set -e
+    printf 'case_end=%s time=%s status=%d output=%s\n' "$label" "$(date --iso-8601=ns)" "$status" "$output"
+    grep -Fx 'probe_context=system_u:system_r:niralis_t:s0' <<<"$output" || {
+        echo "$label did not execute the probe in niralis_t" >&2; return 1;
+    }
+    [[ $status != 0 && $status != 124 && $status != 137 && $output == *SessionSelectionChanged* ]] || {
+        echo "$label was accepted, timed out, or failed for another reason" >&2; return 1;
+    }
+}
 root=/etc/niralis/profiles
 [[ -d $root && ! -L $root ]] || { echo 'profile root missing or symlink' >&2; exit 2; }
 source_dir=$(mktemp -d /etc/niralis/i1a-idmap-source.XXXXXXXX)
@@ -32,7 +53,14 @@ cp "$source_dir/profile.json" "$baseline_dir/profile.json"
 chmod 0644 "$desktop_dir/i1a.desktop" "$source_dir/profile.json" "$baseline_dir/profile.json"
 restorecon -RF "$source_dir" "$desktop_dir" "$baseline_dir"
 echo 'positive control before idmapped mount:'
-timeout 15s "$probe" "$desktop_dir" "$baseline_dir/profile.json"
+echo "invoking_context=system_u:system_r:niralis_t:s0 enforcing=$(getenforce)"
+expected_profile=$(sha256sum "$baseline_dir/profile.json" | cut -d' ' -f1)
+expected_exe=$(sha256sum /usr/bin/true | cut -d' ' -f1)
+positive=$(capture "$baseline_dir/profile.json")
+printf '%s\n' "$positive"
+grep -Fx 'probe_context=system_u:system_r:niralis_t:s0' <<<"$positive"
+grep -Fx "profile_sha256=$expected_profile" <<<"$positive"
+grep -Fx "executable_sha256=$expected_exe" <<<"$positive"
 if ! mount --bind --map-users 0:0:1 --map-groups 0:0:1 "$source_dir" "$root"; then
     echo 'INCONCLUSIVE: kernel/util-linux cannot create this idmapped mount' >&2
     exit 77
@@ -61,10 +89,5 @@ if [[ $(stat -c '%u:%g' "$root") != 0:0 || $(stat -c '%u:%g' "$root/profile.json
     echo 'INCONCLUSIVE: apparent UID/GID differ; rejection would not isolate idmap' >&2
     exit 77
 fi
-set +e
-output=$(timeout 15s "$probe" "$desktop_dir" "$root/profile.json" 2>&1)
-status=$?
-set -e
-printf 'idmap capture: status=%d output=%s\n' "$status" "$output"
-[[ $status != 0 && $status != 124 && $status != 137 && $output == *SessionSelectionChanged* ]] || exit 1
-echo 'PASS: independently observed idmapped mount rejected at an approved mount boundary'
+expect_reject idmapped-mount-in-confined-domain "$root/profile.json"
+echo 'PASS: confined positive baseline and independently observed idmapped mount rejected under niralis_t/Enforcing.'

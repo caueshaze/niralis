@@ -44,8 +44,20 @@ class PackageCheckTests(unittest.TestCase):
         self.assertNotIn("allow niralis_t filesystem_type:filesystem *;", policy)
         runner = (ROOT / "scripts/lab/i1a-rootowned.sh").read_text()
         self.assertIn("[[ $(getenforce) == Enforcing ]]", runner)
-        self.assertIn("runcon system_u:system_r:niralis_t:s0 -- \"$probe\"", runner)
+        self.assertIn('runner=(runcon system_u:system_r:niralis_t:s0 "$probe")', runner)
+        self.assertNotIn('runner=(runcon system_u:system_r:niralis_t:s0 --', runner)
         self.assertNotIn("runcon -t niralis_t", runner)
+        self.assertIn('setfacl -m u:65534:rw,m::r "$profile"', runner)
+        self.assertIn('acl-and-group-mode-both-writable-under-posix-acl', runner)
+        self.assertIn('probe_context=$expected_probe_context', runner)
+
+    def test_idmap_lab_runs_the_probe_confined_under_enforcing(self):
+        runner = (ROOT / "scripts/lab/i1a-idmap.sh").read_text()
+        self.assertIn('[[ $(getenforce) == Enforcing ]]', runner)
+        self.assertIn('runner=(runcon system_u:system_r:niralis_t:s0 "$probe")', runner)
+        self.assertIn('expect_reject idmapped-mount-in-confined-domain', runner)
+        self.assertIn('positive=$(capture "$baseline_dir/profile.json")', runner)
+        self.assertIn("probe_context=system_u:system_r:niralis_t:s0", runner)
 
 
 if __name__ == "__main__":

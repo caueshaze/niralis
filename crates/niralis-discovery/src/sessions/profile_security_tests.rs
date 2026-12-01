@@ -31,6 +31,32 @@ fn acl_masks_named_writers_but_rejects_effective_write_and_bad_entries() {
 }
 
 #[test]
+fn acl_parser_isolates_effective_named_write_from_inode_mode_bits() {
+    let x = u32::MAX;
+    // This parser receives only the kernel ACL xattr, not st_mode. A named
+    // writer with a writable mask must be rejected independently of mode.
+    let effective_named_writer = acl(&[
+        (0x01, 6, x),
+        (0x02, 6, 65534),
+        (0x04, 4, x),
+        (0x10, 6, x),
+        (0x20, 4, x),
+    ]);
+    assert!(validate_acl(&effective_named_writer).is_err());
+
+    // POSIX ACL semantics mask the named entry's write bit here. This ACL is
+    // accepted; its group mode projection is read-only, so it is not writable.
+    let masked_named_writer = acl(&[
+        (0x01, 6, x),
+        (0x02, 6, 65534),
+        (0x04, 4, x),
+        (0x10, 4, x),
+        (0x20, 4, x),
+    ]);
+    assert!(validate_acl(&masked_named_writer).is_ok());
+}
+
+#[test]
 fn local_mount_inspection_is_available_or_rejects() {
     let file = File::open("/").unwrap();
     if let Ok(mount) = mount_id(&file) {
