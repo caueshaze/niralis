@@ -87,16 +87,15 @@ fn capture_at_with(
     for (index, name) in names.iter().enumerate() {
         let leaf = index + 1 == names.len();
         let name = CString::new(name.as_bytes()).map_err(|_| failure())?;
-        let flags = libc::O_RDONLY
+        let flags = (if leaf { libc::O_PATH } else { libc::O_RDONLY })
             | libc::O_CLOEXEC
             | libc::O_NOFOLLOW
-            | libc::O_NONBLOCK
             | if leaf { 0 } else { libc::O_DIRECTORY };
         let fd = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags) };
         if fd < 0 {
             return Err(failure());
         }
-        let mut file = unsafe { File::from_raw_fd(fd) };
+        let file = unsafe { File::from_raw_fd(fd) };
         let before = file.metadata().map_err(|_| failure())?;
         if !metadata_trusted(&before, trusted_uid, !leaf) {
             return Err(failure());
@@ -109,6 +108,24 @@ fn capture_at_with(
             return Err(failure());
         }
         if before.len() > max as u64 {
+            return Err(failure());
+        }
+        // Inspect with O_PATH before opening for reading, so special files are
+        // never opened as devices or FIFOs. Reopen the pinned inode through
+        // procfs rather than resolving the untrusted name a second time.
+        let fd_path = format!("/proc/self/fd/{}", file.as_raw_fd());
+        let fd_path = CString::new(fd_path).map_err(|_| failure())?;
+        let read_fd = unsafe {
+            libc::open(
+                fd_path.as_ptr(),
+                libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK,
+            )
+        };
+        if read_fd < 0 {
+            return Err(failure());
+        }
+        let mut file = unsafe { File::from_raw_fd(read_fd) };
+        if !same_snapshot(&before, &file.metadata().map_err(|_| failure())?) {
             return Err(failure());
         }
         hook();
@@ -145,73 +162,5 @@ pub(super) fn capture_fixture(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::PermissionsExt;
-
-    #[test]
-    fn anchored_capture_bounds_and_refuses_symlinks_and_writable_ancestors() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = || File::open(temp.path()).unwrap();
-        let uid = unsafe { libc::geteuid() };
-        std::fs::write(temp.path().join("good"), b"hello").unwrap();
-        assert_eq!(
-            capture_at(root(), Path::new("good"), uid, 5, false)
-                .unwrap()
-                .0,
-            b"hello"
-        );
-        assert!(capture_at(root(), Path::new("good"), uid, 4, false).is_err());
-        std::os::unix::fs::symlink("good", temp.path().join("link")).unwrap();
-        assert!(capture_at(root(), Path::new("link"), uid, 5, false).is_err());
-        std::fs::create_dir(temp.path().join("writable")).unwrap();
-        std::fs::set_permissions(
-            temp.path().join("writable"),
-            std::fs::Permissions::from_mode(0o777),
-        )
-        .unwrap();
-        std::fs::write(temp.path().join("writable/file"), b"x").unwrap();
-        assert!(capture_at(root(), Path::new("writable/file"), uid, 5, false).is_err());
-    }
-    #[test]
-    fn detects_in_place_mutation_during_capture() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("file");
-        std::fs::write(&path, b"original").unwrap();
-        let directory = File::open(temp.path()).unwrap();
-        let result = capture_at_with(
-            directory,
-            Path::new("file"),
-            unsafe { libc::geteuid() },
-            100,
-            false,
-            || {
-                std::fs::write(&path, b"replacement").unwrap();
-            },
-        );
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn rename_during_capture_never_reads_replacement() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("file");
-        let other = temp.path().join("replacement");
-        std::fs::write(&path, b"original").unwrap();
-        std::fs::write(&other, b"substitute").unwrap();
-        let directory = File::open(temp.path()).unwrap();
-        let result = capture_at_with(
-            directory,
-            Path::new("file"),
-            unsafe { libc::geteuid() },
-            100,
-            false,
-            || {
-                std::fs::rename(&other, &path).unwrap();
-            },
-        );
-        if let Ok((bytes, _)) = result {
-            assert_eq!(bytes, b"original");
-        }
-    }
-}
+#[path = "profile_file_tests.rs"]
+mod tests;
