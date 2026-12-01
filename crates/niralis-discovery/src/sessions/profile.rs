@@ -1,6 +1,7 @@
 //! Explicit profile preparation only. No daemon endpoint enables profile launches.
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -12,6 +13,7 @@ use super::catalog_types::{
     FileIdentity, SessionCatalogGeneration, SessionId, ValidatedSessionEntry,
 };
 use super::identity::file_identity;
+use super::profile_identity::{CaptureIdentity, CapturedFile, DigestDomain, Sha256Digest};
 use crate::{DiscoveryError, SessionDiscoveryConfig, SessionSourceTrustPolicy};
 
 #[derive(Debug, Deserialize)]
@@ -27,10 +29,12 @@ struct ProfileDocument {
 pub struct TrustedSessionProfile {
     pub(super) id: String,
     pub(super) version: u32,
-    pub(super) digest: [u8; 32],
+    pub(super) digest: Sha256Digest,
+    pub(super) captured_identity: CaptureIdentity,
     pub(super) identity: FileIdentity,
     pub(super) path: PathBuf,
-    pub(super) executable_digest: [u8; 32],
+    pub(super) executable_digest: Sha256Digest,
+    pub(super) executable_captured_identity: CaptureIdentity,
     pub(super) executable_identity: FileIdentity,
     pub(super) executable: PathBuf,
     pub(super) argv: Vec<OsString>,
@@ -44,7 +48,7 @@ impl TrustedSessionProfile {
         self.version
     }
     pub fn digest(&self) -> &[u8; 32] {
-        &self.digest
+        &self.digest.bytes
     }
     pub fn identity(&self) -> &FileIdentity {
         &self.identity
@@ -53,7 +57,7 @@ impl TrustedSessionProfile {
         &self.path
     }
     pub fn executable_digest(&self) -> &[u8; 32] {
-        &self.executable_digest
+        &self.executable_digest.bytes
     }
     pub fn executable_identity(&self) -> &FileIdentity {
         &self.executable_identity
@@ -112,51 +116,40 @@ pub(super) fn is_valid_profile_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
-fn digest(bytes: &[u8]) -> [u8; 32] {
-    Sha256::digest(bytes).into()
+fn digest(bytes: &[u8], domain: DigestDomain) -> Sha256Digest {
+    let tag: &[u8] = match domain {
+        DigestDomain::Profile => b"niralis:i1a:profile:sha256:v1\0",
+        DigestDomain::Executable => b"niralis:i1a:executable:sha256:v1\0",
+    };
+    let mut separated = Sha256::new();
+    separated.update(tag);
+    separated.update(bytes);
+    Sha256Digest {
+        bytes: Sha256::digest(bytes).into(),
+        domain,
+        domain_separated: separated.finalize().into(),
+    }
 }
 
 pub(super) fn read_profile_using(
     path: &Path,
     policy: SessionSourceTrustPolicy,
-    capture: impl Fn(&Path, usize, bool) -> Result<(Vec<u8>, std::fs::Metadata), DiscoveryError>,
+    capture: impl Fn(&Path, usize, bool, std::time::Instant) -> Result<CapturedFile, DiscoveryError>
+        + Send
+        + 'static,
 ) -> Result<TrustedSessionProfile, DiscoveryError> {
     if policy != SessionSourceTrustPolicy::RootOwned {
         return Err(DiscoveryError::UntrustedSessionSource {
             path: path.to_path_buf(),
         });
     }
-    let (raw, metadata) = capture(path, 65536, false)?;
-    let doc: ProfileDocument =
-        serde_json::from_slice(&raw).map_err(|_| DiscoveryError::InvalidLaunchSpec)?;
-    if doc.version != 1
-        || !is_valid_profile_id(&doc.id)
-        || !doc.executable.is_absolute()
-        || doc.argv.is_empty()
-        || doc.argv.len() > 64
-        || doc
-            .argv
-            .iter()
-            .any(|a| a.is_empty() || a.len() > 4096 || a.as_bytes().contains(&0))
-        || doc.argv.iter().map(|a| a.len() + 1).sum::<usize>() > 16384
-        || doc.argv[0] != doc.executable.to_string_lossy()
-    {
-        return Err(DiscoveryError::InvalidLaunchSpec);
+    if path.as_os_str().as_bytes().len() > 4096 {
+        return Err(DiscoveryError::SessionSelectionChanged);
     }
-    let (exe, exe_meta) = capture(&doc.executable, 256 * 1024 * 1024, true)?;
-    if exe.is_empty() {
-        return Err(DiscoveryError::InvalidLaunchSpec);
-    }
-    Ok(TrustedSessionProfile {
-        id: doc.id,
-        version: doc.version,
-        digest: digest(&raw),
-        identity: file_identity(&metadata),
-        path: path.to_path_buf(),
-        executable_digest: digest(&exe),
-        executable_identity: file_identity(&exe_meta),
-        executable: doc.executable,
-        argv: doc.argv.into_iter().map(OsString::from).collect(),
+    let deadline = std::time::Instant::now() + super::profile_budget::TIME_LIMIT;
+    let path = path.to_owned();
+    super::profile_budget::run(deadline, move || {
+        reader::read_inner(&path, capture, deadline)
     })
 }
 
@@ -166,10 +159,11 @@ pub(super) fn read_registered(
 ) -> Result<TrustedSessionProfile, DiscoveryError> {
     #[cfg(any(test, feature = "test-fixtures"))]
     if let Some(root) = reg.fixture_root.as_deref() {
+        let root = root.to_owned();
         return read_profile_using(
             reg.profile.path(),
             SessionSourceTrustPolicy::RootOwned,
-            |p, m, e| super::profile_file::capture_fixture(root, p, m, e),
+            move |p, m, e, d| super::profile_file::capture_fixture(&root, p, m, e, d),
         );
     }
     read_profile_using(
@@ -213,3 +207,6 @@ pub(super) fn reload_registered_profiles(
     }
     Ok(reloaded)
 }
+
+#[path = "profile_reader.rs"]
+mod reader;

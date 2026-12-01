@@ -8,8 +8,15 @@ mod identity;
 mod launch;
 mod prepared;
 mod profile;
+mod profile_budget;
 mod profile_catalog;
 mod profile_file;
+mod profile_identity;
+mod profile_lease;
+mod profile_path;
+mod profile_read;
+mod profile_security;
+mod profile_signal;
 mod trust;
 
 #[cfg(test)]

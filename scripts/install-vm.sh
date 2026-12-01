@@ -100,6 +100,9 @@ sudo install -Dm0644 "$release_root/systemd/niralisd.service" /etc/systemd/syste
 sudo install -Dm0644 "$release_root/systemd/tmpfiles.d/niralis.conf" /usr/lib/tmpfiles.d/niralis.conf
 sudo install -Dm0644 "$release_root/config/pam/niralis" /etc/pam.d/niralis
 sudo install -d -o root -g root -m 0700 /var/lib/niralis /var/lib/niralis/recovery
+if ! sudo test -e /etc/niralis/profiles && ! sudo test -L /etc/niralis/profiles; then
+    sudo install -d -o root -g root -m 0755 /etc/niralis/profiles
+fi
 
 if [[ "$selinux_mode" == Enforcing || "$selinux_mode" == Permissive ]]; then
     sudo semodule -i "$release_root/selinux/niralis.pp"

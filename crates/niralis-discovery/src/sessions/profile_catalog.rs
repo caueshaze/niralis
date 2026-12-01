@@ -15,6 +15,9 @@ impl SessionCatalog {
         session: SessionId,
         path: &Path,
     ) -> Result<String, DiscoveryError> {
+        if self.profiles.len() >= super::profile_budget::MAX_PROFILES {
+            return Err(DiscoveryError::SessionSelectionChanged);
+        }
         let policy = self.config.source_trust;
         let profile = read_profile_using(path, policy, super::profile_file::capture)?;
         self.insert_registered_profile(
@@ -32,10 +35,17 @@ impl SessionCatalog {
         path: &Path,
         root: &Path,
     ) -> Result<String, DiscoveryError> {
-        let profile = read_profile_using(path, SessionSourceTrustPolicy::RootOwned, |p, m, e| {
-            super::profile_file::capture_fixture(root, p, m, e)
-        })?;
-        self.insert_registered_profile(session, profile, Some(root.to_path_buf()))
+        if self.profiles.len() >= super::profile_budget::MAX_PROFILES {
+            return Err(DiscoveryError::SessionSelectionChanged);
+        }
+        let root = root.to_owned();
+        let worker_root = root.clone();
+        let profile = read_profile_using(
+            path,
+            SessionSourceTrustPolicy::RootOwned,
+            move |p, m, e, d| super::profile_file::capture_fixture(&worker_root, p, m, e, d),
+        )?;
+        self.insert_registered_profile(session, profile, Some(root))
     }
 
     fn insert_registered_profile(
@@ -50,6 +60,9 @@ impl SessionCatalog {
             .iter()
             .find(|e| e.session_id == session)
             .ok_or(DiscoveryError::StaleSessionSelection)?;
+        if self.profiles.len() >= super::profile_budget::MAX_PROFILES {
+            return Err(DiscoveryError::SessionSelectionChanged);
+        }
         if self.profiles.iter().any(|p| p.profile.id() == profile.id()) {
             return Err(DiscoveryError::DuplicateSessionIdentity);
         }
@@ -118,8 +131,9 @@ impl SessionCatalog {
         self.prepare_profile_using(selection, |path, policy| {
             #[cfg(any(test, feature = "test-fixtures"))]
             if let Some(root) = selection.fixture_root.as_deref() {
-                return read_profile_using(path, policy, |p, m, e| {
-                    super::profile_file::capture_fixture(root, p, m, e)
+                let root = root.to_owned();
+                return read_profile_using(path, policy, move |p, m, e, d| {
+                    super::profile_file::capture_fixture(&root, p, m, e, d)
                 });
             }
             read_profile_using(path, policy, super::profile_file::capture)
@@ -162,7 +176,7 @@ impl SessionCatalog {
             inode: current.executable_identity.inode,
             size: current.executable_identity.size,
             modified_ns: current.executable_identity.modified_ns,
-            digest: current.executable_digest,
+            digest: current.executable_digest.bytes,
         };
         prepared.profile = Some(current);
         Ok(prepared)
@@ -178,9 +192,10 @@ impl SessionCatalog {
             let root = selection
                 .fixture_root
                 .as_deref()
-                .expect("test barrier uses fixture root");
-            let profile = read_profile_using(path, policy, |p, m, e| {
-                super::profile_file::capture_fixture(root, p, m, e)
+                .expect("test barrier uses fixture root")
+                .to_owned();
+            let profile = read_profile_using(path, policy, move |p, m, e, d| {
+                super::profile_file::capture_fixture(&root, p, m, e, d)
             })?;
             on_read();
             Ok(profile)

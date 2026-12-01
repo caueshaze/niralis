@@ -230,6 +230,9 @@ install_artifact target/release/niralis-session-probe /usr/libexec/niralis-sessi
 "${root[@]}" install -Dm0644 systemd/user/niri.service.d/90-niralis-session-environment.conf /etc/systemd/user/niri.service.d/90-niralis-session-environment.conf
 
 "${root[@]}" install -d -o root -g root -m 0700 /var/lib/niralis /var/lib/niralis/recovery
+if ! "${root[@]}" test -e /etc/niralis/profiles && ! "${root[@]}" test -L /etc/niralis/profiles; then
+    "${root[@]}" install -d -o root -g root -m 0755 /etc/niralis/profiles
+fi
 
 if "$install_selinux"; then
     "${root[@]}" semodule -i selinux/niralis.pp
