@@ -140,11 +140,12 @@ where
     }
     let consumed_binding =
         if let (Some(binding), Some(prepared)) = (connection.as_ref(), prepared_launch.as_ref()) {
-            if super::transactions::bind_launch(
+            if super::transactions::bind_launch_for_attempt(
                 &handler.transactions,
                 binding,
                 &binding_context,
                 prepared,
+                cancel.as_ref(),
             )
             .is_err()
             {

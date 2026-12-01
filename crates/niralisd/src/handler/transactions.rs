@@ -94,33 +94,7 @@ pub(super) fn begin(
     Ok(cancel)
 }
 
-pub(super) fn bind_launch(
-    table: &TransactionTable,
-    binding: &niralis_session::LoginRequestBinding,
-    context: &LaunchBindingContext,
-    launch: &PreparedSessionLaunch,
-) -> Result<LaunchBinding, LaunchBindingError> {
-    let launch_binding = LaunchBinding::from_prepared(binding, context, launch)?;
-    let Ok(mut transactions) = table.lock() else {
-        return Err(LaunchBindingError::TransactionNotActive);
-    };
-    if transactions
-        .attempts
-        .get(&key(binding))
-        .is_none_or(|state| state.ensure_pre_admission().is_err())
-    {
-        return Err(LaunchBindingError::TransactionNotActive);
-    }
-    let Some(TransactionState::PreCommit { launch: slot }) = transactions.get_mut(&key(binding))
-    else {
-        return Err(LaunchBindingError::TransactionNotActive);
-    };
-    if !matches!(slot, LaunchBindingSlot::Unbound) {
-        return Err(LaunchBindingError::DuplicateBinding);
-    }
-    *slot = LaunchBindingSlot::Bound(Box::new(launch_binding.clone()));
-    Ok(launch_binding)
-}
+include!("transaction_binding.rs");
 
 pub(super) fn attempt(
     table: &TransactionTable,

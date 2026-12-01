@@ -74,3 +74,23 @@ fn failed_handoff_claim_is_terminal_without_publishing_delivery() {
     );
     assert!(!transactions::finish_attempt(&table, &req, &owner, true));
 }
+
+#[test]
+fn stale_attempt_cannot_bind_reused_transaction_instance() {
+    let fx = setup_profile_fixture();
+    let table = TransactionTable::new();
+    let req = binding(904);
+    let first = transactions::begin(&table, &req).unwrap();
+    let mut stale = context(&fx.public_id);
+    stale.attempt_id = first.identity().attempt_id;
+    assert!(!transactions::finish_attempt(&table, &req, &first, false));
+    let second = transactions::begin(&table, &req).unwrap();
+    let mut current = context(&fx.public_id);
+    current.attempt_id = second.identity().attempt_id;
+    assert_eq!(
+        transactions::bind_launch_for_attempt(&table, &req, &stale, &fx.prepared, Some(&first)),
+        Err(LaunchBindingError::TransactionNotActive)
+    );
+    transactions::bind_launch_for_attempt(&table, &req, &current, &fx.prepared, Some(&second))
+        .unwrap();
+}
