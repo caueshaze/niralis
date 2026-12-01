@@ -1,3 +1,5 @@
+mod attempt_cancel;
+
 mod error;
 #[cfg(test)]
 mod exec_plan_contract_tests;
@@ -26,6 +28,10 @@ mod types;
 mod worker_attempt;
 mod worker_io;
 
+pub use attempt_cancel::{
+    AttemptCancelError, AttemptCancelHandle, AttemptCancelIdentity, AttemptCancelPhase,
+    AttemptCancelState, CancellationRequest, RecoveryOutcome,
+};
 pub use error::SessionError;
 #[cfg(feature = "supervisor-test-fixtures")]
 pub use launcher::PersistentSupervisorFixtureOptions;

@@ -16,6 +16,9 @@ impl SupervisorLoopState {
             WorkerSupervisorMessage::CancelAdmission { lease } => {
                 let _ = self.cancel_admission(lease);
             }
+            WorkerSupervisorMessage::CancelAdmissionSync { lease, result } => {
+                let _ = result.send(self.cancel_admission(lease));
+            }
             WorkerSupervisorMessage::BeginPending {
                 lease,
                 worker_pid,

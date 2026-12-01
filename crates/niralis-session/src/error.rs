@@ -2,6 +2,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum SessionError {
+    #[error("login cancellation was accepted")]
+    LoginCancelled,
     #[error("authentication failed")]
     AuthenticationFailed,
     #[error("authenticated session failed")]

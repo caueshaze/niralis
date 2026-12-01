@@ -50,6 +50,12 @@ enum WorkerSupervisorMessage {
     CancelAdmission {
         lease: supervisor_loop::admission::AdmissionRollbackLease,
     },
+    // Consumed by cancel_admission_sync; full attempt wiring belongs to P2.
+    #[allow(dead_code)]
+    CancelAdmissionSync {
+        lease: supervisor_loop::admission::AdmissionRollbackLease,
+        result: mpsc::Sender<Result<(), SessionError>>,
+    },
     BeginPending {
         lease: supervisor_loop::admission::AdmissionLease,
         worker_pid: u32,

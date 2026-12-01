@@ -33,6 +33,7 @@ mod supervisor_loop;
 use supervisor_loop::support::finalize_clean_worker_exit;
 use supervisor_loop::support::kill_shared_worker;
 include!("launcher/supervisor_api.rs");
+include!("launcher/cancel_admission_sync.rs");
 include!("launcher/supervisor_shutdown.rs");
 include!("launcher/public_api.rs");
 include!("launcher/recovery_admin_api.rs");

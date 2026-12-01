@@ -11,6 +11,15 @@ struct SeatReservationGuard {
 }
 
 impl SeatReservationGuard {
+    #[allow(dead_code)] // Reserved for P2 cancellation wiring.
+    fn cancel_sync(&mut self) -> crate::RecoveryOutcome {
+        match self.lease.take() {
+            Some(lease) => self.supervisor.cancel_admission_sync(
+                supervisor_loop::admission::AdmissionRollbackLease::Reserved(lease),
+            ),
+            None => crate::RecoveryOutcome::Failed,
+        }
+    }
     fn consume(&mut self) {
         self.lease = None;
     }
