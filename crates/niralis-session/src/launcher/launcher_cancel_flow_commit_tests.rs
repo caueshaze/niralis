@@ -213,3 +213,17 @@ fn commit_winner_at_l6_rejects_late_cancel_and_preserves_session() {
         })
         .unwrap();
 }
+#[test]
+fn p4_begin_pending_error_is_not_cleanup_confirmation() {
+    let mut h = setup_flow_harness("pam_hang", SupervisorFixtureBoundaryMode::AlreadyEmpty);
+    let records = h._dir.path().join("p4-records");
+    let store = Arc::new(Mutex::new(PreCommitRuntimeStore::open(&records, h._dir.path().join("p4.lock")).unwrap()));
+    let (cancel, handle) = AttemptCancelState::new(AttemptCancelIdentity::new(91, 91).unwrap());
+    h.launcher.supervisor = Arc::new(supervisor_loop::p4_error_supervisor(handle, records.clone(), store));
+    let result = h.launcher.begin_login_with_cancel(sample_request(91, 91, "seat0"), LoginSecret::new("pw".into()), &OkFactory, cancel.clone());
+    let remaining = fs::read_dir(&records).unwrap().count();
+    println!("P4 result={result:?} phase={:?} remaining_records={remaining}", cancel.phase());
+    assert_eq!(remaining, 1, "failed rollback retains the real durable record");
+    assert_eq!(result, Err(SessionError::WorkerRecoveryIncomplete));
+    assert_eq!(cancel.phase(), AttemptCancelPhase::RecoveryFailed);
+}

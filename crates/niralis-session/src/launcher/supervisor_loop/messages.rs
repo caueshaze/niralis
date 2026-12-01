@@ -8,7 +8,12 @@ impl SupervisorLoopState {
                 lifecycle_id,
                 result,
             } => {
-                let _ = result.send(self.reserve_seat(seat, lifecycle_id));
+                let outcome = self.reserve_seat(seat, lifecycle_id).map(|lease| {
+                    let transfer = Arc::new(Mutex::new(Some(lease)));
+                    self.reservation_transfers.push(Arc::clone(&transfer));
+                    transfer
+                });
+                let _ = result.send(outcome);
             }
             WorkerSupervisorMessage::SeatGeneration { seat, result } => {
                 let _ = result.send(self.admission.current_generation(&seat));
@@ -27,13 +32,14 @@ impl SupervisorLoopState {
                 child,
                 result,
             } => {
-                let _ = result.send(self.begin_pending(
-                    lease,
-                    worker_pid,
-                    launcher_pid,
-                    session,
-                    child,
-                ));
+                let outcome = self
+                    .begin_pending(lease, worker_pid, launcher_pid, session, child)
+                    .map(|lease| {
+                        let transfer = Arc::new(Mutex::new(Some(lease)));
+                        self.pending_transfers.push(Arc::clone(&transfer));
+                        transfer
+                    });
+                let _ = result.send(outcome);
             }
             WorkerSupervisorMessage::RecordPreparedScope {
                 seat,

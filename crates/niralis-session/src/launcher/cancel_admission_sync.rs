@@ -37,7 +37,17 @@ impl WorkerSupervisor {
         {
             return SupervisorCallOutcome::Failed(SessionError::WorkerIoFailed);
         }
-        classify_supervisor_reply(receiver, Duration::from_secs(7))
+        match receiver.recv_timeout(Duration::from_secs(7)) {
+            Ok(Ok(transfer)) => match transfer.lock() {
+                Ok(mut slot) => match slot.take() {
+                    Some(lease) => SupervisorCallOutcome::Completed(lease),
+                    None => SupervisorCallOutcome::Indeterminate,
+                },
+                Err(_) => SupervisorCallOutcome::Indeterminate,
+            },
+            Ok(Err(supervisor_loop::ReserveFailure::NoEffects(error))) => SupervisorCallOutcome::Failed(error),
+            Ok(Err(supervisor_loop::ReserveFailure::Indeterminate)) | Err(_) => SupervisorCallOutcome::Indeterminate,
+        }
     }
 
     fn begin_pending_outcome(
@@ -47,7 +57,7 @@ impl WorkerSupervisor {
         launcher_pid: u32,
         session: StartedSession,
         child: Arc<Mutex<Child>>,
-    ) -> SupervisorCallOutcome<supervisor_loop::admission::PendingLifecycleLease> {
+    ) -> Result<supervisor_loop::admission::PendingLifecycleLease, Option<(SessionError, crate::RecoveryOutcome)>> {
         let (result, receiver) = mpsc::channel();
         if self
             .sender
@@ -61,9 +71,9 @@ impl WorkerSupervisor {
             })
             .is_err()
         {
-            return SupervisorCallOutcome::Indeterminate;
+            return Err(None);
         }
-        classify_supervisor_reply(receiver, Duration::from_secs(7))
+        await_pending_confirmation(receiver, Duration::from_secs(7))
     }
 
     fn abort_pending_outcome(
@@ -181,6 +191,17 @@ fn classify_supervisor_reply<T>(
         Ok(Ok(value)) => SupervisorCallOutcome::Completed(value),
         Ok(Err(error)) => SupervisorCallOutcome::Failed(error),
         Err(_) => SupervisorCallOutcome::Indeterminate,
+    }
+}
+
+fn await_pending_confirmation(
+    receiver: mpsc::Receiver<Result<supervisor_loop::PendingTransfer, (SessionError, crate::RecoveryOutcome)>>,
+    timeout: Duration,
+) -> Result<supervisor_loop::admission::PendingLifecycleLease, Option<(SessionError, crate::RecoveryOutcome)>> {
+    match receiver.recv_timeout(timeout) {
+        Ok(Ok(transfer)) => transfer.lock().ok().and_then(|mut slot| slot.take()).ok_or(None),
+        Ok(Err(failure)) => Err(Some(failure)),
+        Err(_) => Err(None),
     }
 }
 

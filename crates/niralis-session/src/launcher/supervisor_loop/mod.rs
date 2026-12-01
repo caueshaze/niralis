@@ -7,6 +7,7 @@ mod pending;
 mod pending_persistence;
 mod release;
 mod release_recovery;
+mod reservation;
 mod running;
 mod running_control;
 pub(super) mod support;
@@ -22,9 +23,14 @@ mod admission_tests;
 use admission::{RecoveryAdmissionState, SeatRegistry};
 use tracing::info;
 
+pub(super) use reservation::{PendingTransfer, ReservationTransfer, ReserveFailure};
+
 pub(super) struct SupervisorLoopState {
     children: Vec<SupervisedWorker>,
     pending: Vec<PendingWorkerLifecycle>,
+    retained_reservations: Vec<admission::AdmissionRollbackLease>,
+    reservation_transfers: Vec<ReservationTransfer>,
+    pending_transfers: Vec<PendingTransfer>,
     quarantined: Vec<SupervisorSessionRecoveryRecord>,
     admission: SeatRegistry,
     recovery_provider: Arc<dyn SupervisorRecoveryProvider>,
@@ -53,6 +59,7 @@ impl SupervisorLoopState {
                 self.reconcile_logind_seats();
                 self.last_seat_rescan = Instant::now();
             }
+            self.prune_transfers();
             self.reap_exited_workers();
             let _ = self.quarantined.len();
         }
@@ -222,4 +229,13 @@ pub(crate) fn dispatch_recovery_admin_for_test(
 mod admin_tests;
 
 #[cfg(test)]
+mod cancellation_fixtures;
+#[cfg(test)]
 mod v129_recovery_tests;
+#[cfg(test)]
+pub(in crate::launcher) use cancellation_fixtures::{
+    p4_cancel_reserve_supervisor, p4_error_supervisor,
+};
+
+#[cfg(test)]
+mod cancellation_reservation_tests;

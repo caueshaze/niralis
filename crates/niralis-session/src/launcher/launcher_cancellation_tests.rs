@@ -24,4 +24,5 @@ mod launcher_cancellation_tests {
     include!("launcher_cancel_unit_tests.rs");
     include!("launcher_cancel_flow_reserve_pam_tests.rs");
     include!("launcher_cancel_flow_commit_tests.rs");
+    include!("launcher_cancel_reserve_error_tests.rs");
 }

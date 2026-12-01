@@ -1,48 +1,9 @@
-use super::admission::{AdmissionLease, AdmissionRollbackLease, PendingLifecycleLease};
+use super::admission::{AdmissionLease, PendingLifecycleLease};
 use super::pending_persistence::persist_new_record_to;
 use super::*;
 use tracing::warn;
 
 impl SupervisorLoopState {
-    pub(super) fn reserve_seat(
-        &mut self,
-        seat: String,
-        lifecycle_id: String,
-    ) -> Result<AdmissionLease, SessionError> {
-        if seat.is_empty() {
-            return Err(SessionError::SessionSeatUnavailable);
-        }
-        let previous_vt = self
-            .recovery_provider
-            .capture_previous_vt(&seat)
-            .map_err(|_| SessionError::WorkerIoFailed)?;
-        let recovery = self.recovery_admission_state(&seat);
-        let mut lease =
-            self.admission
-                .reserve(&seat, lifecycle_id.clone(), recovery, previous_vt)?;
-        if let Some(store) = &self.precommit_store {
-            let binding = store
-                .lock()
-                .map_err(|_| SessionError::PersistentRecoveryUnavailable)?
-                .create_reserved(
-                    &lifecycle_id,
-                    lease.attempt_id(),
-                    lease.seat(),
-                    lease.generation(),
-                )
-                .map_err(|_| SessionError::PersistentRecoveryUnavailable)?;
-            lease.attach_precommit_runtime(binding, store.clone())?;
-        }
-        Ok(lease)
-    }
-
-    pub(super) fn cancel_admission(
-        &mut self,
-        lease: AdmissionRollbackLease,
-    ) -> Result<(), SessionError> {
-        self.admission.cancel(lease)
-    }
-
     pub(super) fn begin_pending(
         &mut self,
         lease: AdmissionLease,
@@ -50,7 +11,7 @@ impl SupervisorLoopState {
         launcher_pid: u32,
         session: StartedSession,
         child: Arc<Mutex<Child>>,
-    ) -> Result<PendingLifecycleLease, SessionError> {
+    ) -> Result<PendingLifecycleLease, (SessionError, crate::RecoveryOutcome)> {
         let worker_id = lease.lifecycle_id().to_owned();
         let seat = lease.seat().to_owned();
         let seat_generation = lease.generation();
@@ -61,19 +22,15 @@ impl SupervisorLoopState {
                 .iter()
                 .any(|entry| entry.record.lifecycle_id == worker_id && entry.record.seat == seat)
         {
-            let _ = self
-                .admission
-                .cancel(AdmissionRollbackLease::Reserved(lease));
-            return Err(SessionError::SessionSeatUnavailable);
+            let outcome = self.rollback_or_retain(lease);
+            return Err((SessionError::SessionSeatUnavailable, outcome));
         }
         let recovery = self.recovery_admission_state(&seat);
         let (pending_lease, previous_vt) = match self.admission.promote(lease, recovery) {
             Ok(value) => value,
             Err((error, lease)) => {
-                let _ = self
-                    .admission
-                    .cancel(AdmissionRollbackLease::Reserved(lease));
-                return Err(error);
+                let outcome = self.rollback_or_retain(lease);
+                return Err((error, outcome));
             }
         };
         self.pending.push(PendingWorkerLifecycle {

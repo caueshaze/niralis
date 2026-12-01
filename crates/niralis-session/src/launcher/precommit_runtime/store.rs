@@ -44,6 +44,8 @@ impl PreCommitRuntimeStore {
             startup_quarantined,
             startup_quarantined_seats: Default::default(),
             #[cfg(test)]
+            fail_after_reserved_rename: false,
+            #[cfg(test)]
             failpoint: None,
         })
     }
@@ -161,6 +163,10 @@ impl PreCommitRuntimeStore {
         file.sync_all()?;
         drop(file);
         fs::rename(&tmp, &path)?;
+        #[cfg(test)]
+        if record.stage == "reserved" && std::mem::take(&mut self.fail_after_reserved_rename) {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
         sync_directory(&self.directory)?;
         self.records.insert(record.lifecycle_id.clone(), record);
         Ok(())

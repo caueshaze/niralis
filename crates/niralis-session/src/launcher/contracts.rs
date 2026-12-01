@@ -44,7 +44,7 @@ enum WorkerSupervisorMessage {
     ReserveSeat {
         seat: String,
         lifecycle_id: String,
-        result: mpsc::Sender<Result<supervisor_loop::admission::AdmissionLease, SessionError>>,
+        result: mpsc::Sender<Result<supervisor_loop::ReservationTransfer, supervisor_loop::ReserveFailure>>,
     },
     SeatGeneration {
         seat: String,
@@ -65,7 +65,7 @@ enum WorkerSupervisorMessage {
         launcher_pid: u32,
         session: StartedSession,
         child: Arc<Mutex<Child>>,
-        result: mpsc::Sender<Result<supervisor_loop::admission::PendingLifecycleLease, SessionError>>,
+        result: mpsc::Sender<Result<supervisor_loop::PendingTransfer, (SessionError, crate::RecoveryOutcome)>>,
     },
     RecordPreparedScope {
         seat: String,

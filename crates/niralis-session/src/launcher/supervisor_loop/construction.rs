@@ -13,6 +13,9 @@ impl SupervisorLoopState {
         Self {
             children: Vec::new(),
             pending: Vec::new(),
+            retained_reservations: Vec::new(),
+            reservation_transfers: Vec::new(),
+            pending_transfers: Vec::new(),
             quarantined: Vec::new(),
             admission,
             recovery_provider,

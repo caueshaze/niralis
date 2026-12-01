@@ -30,4 +30,17 @@ mod cancellation_confirmation_tests {
             crate::RecoveryOutcome::Indeterminate
         );
     }
+    #[test]
+    fn pending_error_preserves_rollback_status_and_missing_ack_is_indeterminate() {
+        for outcome in [crate::RecoveryOutcome::Completed, crate::RecoveryOutcome::Failed] {
+            let (tx, rx) = mpsc::channel();
+            tx.send(Err((SessionError::SessionSeatUnavailable, outcome))).unwrap();
+            assert!(matches!(await_pending_confirmation(rx, Duration::ZERO), Err(Some((SessionError::SessionSeatUnavailable, actual))) if actual == outcome));
+        }
+        let (_tx, rx) = mpsc::channel();
+        assert!(matches!(await_pending_confirmation(rx, Duration::ZERO), Err(None)));
+        let (tx, rx) = mpsc::channel();
+        drop(tx);
+        assert!(matches!(await_pending_confirmation(rx, Duration::ZERO), Err(None)));
+    }
 }

@@ -398,6 +398,18 @@ impl SeatRegistry {
         self.existing_mut(&seat)?.cancel(lease)
     }
 
+    pub(super) fn cancel_retained(
+        &mut self,
+        lease: &mut AdmissionRollbackLease,
+    ) -> Result<(), SessionError> {
+        let seat = match &*lease {
+            AdmissionRollbackLease::Reserved(value) => value.seat(),
+            AdmissionRollbackLease::Pending(value) => value.seat(),
+        }
+        .to_owned();
+        self.existing_mut(&seat)?.cancel_ref(lease)
+    }
+
     #[allow(clippy::result_large_err)]
     pub(in crate::launcher) fn promote(
         &mut self,
@@ -742,9 +754,7 @@ impl SeatAdmissionController {
             return Err(SessionError::SessionSeatUnavailable);
         }
         let attempt_id = self.next_attempt_id;
-        self.next_attempt_id = self.next_attempt_id.wrapping_add(1).max(1);
-        self.generation = self.generation.wrapping_add(1);
-        let generation = self.generation;
+        let generation = self.generation.wrapping_add(1);
         let device_inventory = self
             .logind_identity
             .as_ref()
@@ -753,6 +763,8 @@ impl SeatAdmissionController {
             })
             .transpose()
             .map_err(|_| SessionError::SessionSeatUnavailable)?;
+        self.next_attempt_id = self.next_attempt_id.wrapping_add(1).max(1);
+        self.generation = generation;
         self.phase = AdmissionPhase::Reserved {
             attempt_id,
             lifecycle_id: lifecycle_id.clone(),
@@ -1108,7 +1120,11 @@ impl SeatAdmissionController {
         &mut self,
         mut lease: AdmissionRollbackLease,
     ) -> Result<(), SessionError> {
-        let matches = match &lease {
+        self.cancel_ref(&mut lease)
+    }
+
+    fn cancel_ref(&mut self, lease: &mut AdmissionRollbackLease) -> Result<(), SessionError> {
+        let matches = match &*lease {
             AdmissionRollbackLease::Reserved(value) => self.matches_reserved(value),
             AdmissionRollbackLease::Pending(value) => self.matches_pending(value),
         };
@@ -1118,15 +1134,15 @@ impl SeatAdmissionController {
             // owns the only pre-commit capability and must be allowed to
             // remove exactly its own durable binding.  It cannot change the
             // absent seat's phase or publish Free.
-            if !self.present && self.matches_invalidated_removal_lease(&lease) {
-                return match &mut lease {
+            if !self.present && self.matches_invalidated_removal_lease(lease) {
+                return match &mut *lease {
                     AdmissionRollbackLease::Reserved(value) => value.remove_precommit_runtime(),
                     AdmissionRollbackLease::Pending(value) => value.remove_precommit_runtime(),
                 };
             }
             return Err(SessionError::SessionSeatUnavailable);
         }
-        match &mut lease {
+        match &mut *lease {
             AdmissionRollbackLease::Reserved(value) => value.remove_precommit_runtime()?,
             AdmissionRollbackLease::Pending(value) => value.remove_precommit_runtime()?,
         }
@@ -1248,10 +1264,12 @@ impl AdmissionLease {
     }
 
     fn remove_precommit_runtime(&mut self) -> Result<(), SessionError> {
-        let Some(binding) = self.precommit_runtime.take() else {
+        let Some(binding) = self.precommit_runtime.as_ref() else {
             return Ok(());
         };
-        binding.remove()
+        binding.remove()?;
+        self.precommit_runtime = None;
+        Ok(())
     }
 }
 
@@ -1265,10 +1283,12 @@ impl PendingLifecycleLease {
     }
 
     fn remove_precommit_runtime(&mut self) -> Result<(), SessionError> {
-        let Some(binding) = self.precommit_runtime.take() else {
+        let Some(binding) = self.precommit_runtime.as_ref() else {
             return Ok(());
         };
-        binding.remove()
+        binding.remove()?;
+        self.precommit_runtime = None;
+        Ok(())
     }
 }
 

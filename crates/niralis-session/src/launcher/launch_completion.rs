@@ -357,8 +357,8 @@ impl WorkerSessionLauncher {
                 expected.clone(),
                 attempt.shared_child(),
             ) {
-                SupervisorCallOutcome::Completed(pending_lease) => pending_lease,
-                SupervisorCallOutcome::Failed(error) => {
+                Ok(pending_lease) => pending_lease,
+                Err(Some((error, rollback))) => {
                     seat_reservation
                         .as_mut()
                         .expect("PAM launch seat reservation")
@@ -367,13 +367,17 @@ impl WorkerSessionLauncher {
                     let _ = cancel.complete_operation(pending_op, false);
                     kill_and_finish_attempt(&mut attempt);
                     if cancel.is_cancellation_requested() {
-                        let _ = cancel.confirm_recovery(crate::RecoveryOutcome::Completed);
-                        return Err(SessionError::LoginCancelled);
+                        let _ = cancel.confirm_recovery(rollback);
+                        return Err(map_cancel_recovery_error(rollback));
                     }
-                    let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Failed);
-                    return Err(error);
+                    let _ = cancel.fail_without_cancel(rollback);
+                    return Err(if rollback == crate::RecoveryOutcome::Completed {
+                        error
+                    } else {
+                        SessionError::WorkerRecoveryIncomplete
+                    });
                 }
-                SupervisorCallOutcome::Indeterminate => {
+                Err(None) => {
                     seat_reservation
                         .as_mut()
                         .expect("PAM launch seat reservation")

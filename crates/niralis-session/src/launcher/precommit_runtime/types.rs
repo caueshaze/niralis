@@ -64,6 +64,8 @@ pub(crate) struct PreCommitRuntimeStore {
     pub(super) startup_quarantined: bool,
     pub(super) startup_quarantined_seats: BTreeSet<String>,
     #[cfg(test)]
+    pub(crate) fail_after_reserved_rename: bool,
+    #[cfg(test)]
     pub(super) failpoint: Option<super::failpoint::PreCommitPersistenceFailpoint>,
 }
 
