@@ -3,6 +3,8 @@ pub struct WorkerPamSessionRequest {
     pub request: SessionRequest,
     pub connection: Option<crate::LoginRequestBinding>,
     pub launch_plan: Box<SessionExecPlan>,
+    /// Selected by the launcher independently of serialized plan fields.
+    pub expected_launch_mode: SessionExecPlanMode,
     pub pam_service: String,
     pub password: WorkerSecret,
     pub session_child_path: Box<PathBuf>,

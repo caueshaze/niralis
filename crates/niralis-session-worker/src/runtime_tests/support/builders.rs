@@ -13,7 +13,7 @@ impl UnixIdentityResolver for StubIdentityResolver {
 pub(super) fn request() -> WorkerEnvelope<WorkerRequest> {
     WorkerEnvelope {
         version: niralis_session::WORKER_PROTOCOL_VERSION,
-        message: WorkerRequest::PamSession(niralis_session::WorkerPamSessionRequest {
+        message: WorkerRequest::PamSession(niralis_session::WorkerPamSessionRequest { expected_launch_mode: niralis_session::SessionExecPlanMode::Traditional,
             request: SessionRequest {
                 username: "login-alias".to_owned(),
                 session: SessionInfo {

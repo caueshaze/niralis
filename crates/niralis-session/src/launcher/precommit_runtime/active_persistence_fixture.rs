@@ -99,6 +99,7 @@ impl crate::LoginBackendFactory for DummyBackendFactory {
 
 pub(super) fn login_request(seat: &str, attempt_id: u64) -> crate::UnauthenticatedLoginRequest {
     crate::UnauthenticatedLoginRequest {
+        expected_launch_mode: crate::SessionExecPlanMode::Traditional,
         username: "fixture-user".into(),
         session: niralis_protocol::SessionInfo {
             id: "niri".into(),

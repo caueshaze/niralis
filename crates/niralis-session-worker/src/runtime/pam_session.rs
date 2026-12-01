@@ -26,6 +26,7 @@ where
     payload_scope_manager: &'a dyn crate::payload_scope::PayloadScopeManager,
     launch_phase_gate: &'a dyn LaunchPhaseGate,
     launch_plan: niralis_session::SessionExecPlan,
+    expected_launch_mode: niralis_session::SessionExecPlanMode,
     login_identity: niralis_session::WorkerTransactionIdentity,
 }
 
@@ -61,6 +62,7 @@ fn run_pam_session<
         payload_scope_manager,
         launch_phase_gate,
         launch_plan,
+        expected_launch_mode,
         mut login_identity,
     } = launch;
     include!("pam_session/pre_open.rs")

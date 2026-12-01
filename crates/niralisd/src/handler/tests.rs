@@ -7,6 +7,7 @@ mod catalog_integration;
 mod profile_backend_barriers;
 mod profile_barriers;
 mod profile_binding;
+mod profile_instance_hygiene;
 mod profile_support;
 mod profile_transfer_barriers;
 

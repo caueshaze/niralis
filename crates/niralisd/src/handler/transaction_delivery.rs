@@ -67,6 +67,8 @@ impl ConsumedLaunchBinding {
         context: &LaunchBindingContext,
         extracting_plan: bool,
     ) -> Result<(), LaunchBindingError> {
+        // Claim the one-shot attempt before validation. An error is terminal
+        // for this capability; this bit never means delivery succeeded.
         if flag
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
@@ -131,7 +133,8 @@ pub(super) fn consume_launch<D: SessionDirectory>(
         return Err(LaunchBindingError::InvalidContract);
     }
     if stored != expected {
-        transactions.remove(&tx_key);
+        // This caller may belong to an older use of the same key.
+        // Only the owning attempt may remove the current transaction.
         return Err(LaunchBindingError::IdentityMismatch);
     }
     let consumption_nonce = next_consumption_nonce();
@@ -176,7 +179,11 @@ fn verify_and_transition_delivery(
                     consumption_nonce,
                 },
         }) => {
-            if *consumption_nonce != expected_nonce || **stored != *expected {
+            if *consumption_nonce != expected_nonce {
+                // A stale token must never remove a newer transaction.
+                return Err(LaunchBindingError::IdentityMismatch);
+            }
+            if **stored != *expected {
                 transactions.remove(&tx_key);
                 return Err(LaunchBindingError::IdentityMismatch);
             }
@@ -193,7 +200,11 @@ fn verify_and_transition_delivery(
             if !extracting_plan || *plan_extracted {
                 return Err(LaunchBindingError::DuplicateConsumption);
             }
-            if *consumption_nonce != expected_nonce || **stored != *expected {
+            if *consumption_nonce != expected_nonce {
+                // A stale token must never remove a newer transaction.
+                return Err(LaunchBindingError::IdentityMismatch);
+            }
+            if **stored != *expected {
                 transactions.remove(&tx_key);
                 return Err(LaunchBindingError::IdentityMismatch);
             }

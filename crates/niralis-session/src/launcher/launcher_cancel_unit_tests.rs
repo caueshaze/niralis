@@ -1,5 +1,5 @@
 fn sample_request(request_id: u64, attempt_id: u64, seat: &str) -> UnauthenticatedLoginRequest {
-    UnauthenticatedLoginRequest {
+    UnauthenticatedLoginRequest { expected_launch_mode: crate::SessionExecPlanMode::Traditional,
         username: "test-user".into(),
         session: SessionInfo {
             id: "niri".into(),

@@ -22,6 +22,7 @@ fn run(stubborn: bool) {
     eprintln!("fixture event=RequestRead");
     let (session, _control_path, worker_id, transaction) = match request.message {
         WorkerRequest::PamSession(niralis_session::WorkerPamSessionRequest {
+            expected_launch_mode: niralis_session::SessionExecPlanMode::Traditional,
             request,
             control_path,
             worker_id,

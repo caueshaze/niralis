@@ -145,12 +145,18 @@ fn pam_worker_rejects_mismatched_and_blocked_trusted_profile_before_nss_or_pam()
     mismatched_identity.transaction_id = "other-worker".into();
     mismatched_identity.lifecycle_id = "other-worker".into();
 
+    let mut stripped_json = serde_json::to_value(&matched_plan).unwrap();
+    stripped_json.as_object_mut().unwrap().remove("mode");
+    stripped_json.as_object_mut().unwrap().remove("trusted_profile");
+    let stripped_plan = serde_json::from_value(stripped_json).unwrap();
     for (tx, plan) in [
         (mismatched_identity, matched_plan.clone()),
         (identity.clone(), matched_plan),
+        (identity.clone(), stripped_plan),
     ] {
         let mut envelope = request();
         if let niralis_session::WorkerRequest::PamSession(ref mut pam) = envelope.message {
+            pam.expected_launch_mode = niralis_session::SessionExecPlanMode::TrustedProfile;
             pam.connection = Some(connection.clone());
             *pam.transaction = tx;
             *pam.launch_plan = plan;

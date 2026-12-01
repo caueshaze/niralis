@@ -39,6 +39,7 @@ impl WorkerSessionLauncher {
                 session: request.session,
             },
             plan,
+            request.expected_launch_mode,
             request.pam_service.unwrap_or_else(|| "niralis".to_owned()),
             secret.into(),
             connection,

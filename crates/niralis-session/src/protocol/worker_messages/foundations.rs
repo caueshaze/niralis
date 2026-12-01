@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{LogindSessionId, SessionRequest, StartedSession, WorkerSecret};
 
-/// Version 14 carries transaction-owned PAM prompts before launch commit.
-pub const WORKER_PROTOCOL_VERSION: u32 = 14;
+/// Version 15 requires an independently selected launch mode in PAM requests.
+pub const WORKER_PROTOCOL_VERSION: u32 = 15;
 pub const MAX_WORKER_MESSAGE_BYTES: usize = 64 * 1024;
 /// Version 8 transfers final VT disallocation to the supervisor after the
 /// worker has durably prepared and relinquished its target-terminal handle.

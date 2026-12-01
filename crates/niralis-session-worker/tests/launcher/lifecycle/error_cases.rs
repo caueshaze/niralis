@@ -135,7 +135,7 @@ fn stale_valid_pam_response_stops_worker_without_deadlock_and_releases_seat() {
     let admission_dir = launcher.fixture_admission_directory_for_test().expect("fixture admission store");
     let launch = Arc::new(launcher);
     let binding = LoginRequestBinding { connection_id: "conn".into(), connection_epoch: 1, request_id: 1, seat: "seat0".into() };
-    let input = UnauthenticatedLoginRequest { username: "test".into(), session: request().session, attempt_id: 1, launch_plan: Some(plan()), pam_service: Some("niralis".into()), connection: Some(binding) };
+    let input = UnauthenticatedLoginRequest { expected_launch_mode: niralis_session::SessionExecPlanMode::Traditional, username: "test".into(), session: request().session, attempt_id: 1, launch_plan: Some(plan()), pam_service: Some("niralis".into()), connection: Some(binding) };
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let first_calls = calls.clone();
     let (tx, rx) = mpsc::channel();
@@ -183,7 +183,7 @@ fn pam_disconnect_recovers_and_removes_real_precommit_record() {
     let launch = Arc::new(launcher);
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     for i in 1..=3 {
-        let input = UnauthenticatedLoginRequest {
+        let input = UnauthenticatedLoginRequest { expected_launch_mode: niralis_session::SessionExecPlanMode::Traditional,
             username: "test".into(), session: request().session, attempt_id: i,
             launch_plan: Some(plan()), pam_service: Some("niralis".into()),
             connection: Some(LoginRequestBinding { connection_id: format!("connection-{i}"), connection_epoch: i, request_id: 1, seat: "seat0".into() }),

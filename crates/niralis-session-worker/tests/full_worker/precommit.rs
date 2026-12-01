@@ -89,7 +89,7 @@ fn phase_gate_is_not_runtime_selectable() {
     assert!(!production_main.contains("NIRALIS_TEST_PHASE"));
     assert!(!runtime.contains("NIRALIS_TEST_PHASE"));
     assert!(!protocol.contains("WorkerLaunchPhase"));
-    assert_eq!(niralis_session::WORKER_PROTOCOL_VERSION, 14);
+    assert_eq!(niralis_session::WORKER_PROTOCOL_VERSION, 15);
     assert_eq!(niralis_session::WORKER_CONTROL_PROTOCOL_VERSION, 8);
     assert_eq!(niralis_session_worker::SESSION_CHILD_PROTOCOL_VERSION, 10);
     assert_eq!(niralis_session_worker::SESSION_EXEC_PROBE_VERSION, 3);

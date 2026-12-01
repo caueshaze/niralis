@@ -145,3 +145,73 @@ fn expected_mode_blocks_stripped_json_downgrade_and_frame_limits_reject_oversize
         Err(SessionError::WorkerProtocolFailed)
     ));
 }
+
+#[test]
+fn r3_external_stripped_plan_is_rejected_at_worker_envelope_boundary() {
+    let mut plan = profile_plan();
+    plan.bind_worker_transaction(&tx_identity(), Some(&req_binding()))
+        .unwrap();
+    let request = crate::WorkerPamSessionRequest {
+        request: crate::SessionRequest {
+            username: "audit".into(),
+            session: niralis_protocol::SessionInfo {
+                id: "fixture".into(),
+                name: "Fixture".into(),
+                kind: niralis_protocol::SessionKind::Wayland,
+            },
+        },
+        connection: Some(req_binding()),
+        expected_launch_mode: SessionExecPlanMode::TrustedProfile,
+        launch_plan: Box::new(plan),
+        pam_service: "unused".into(),
+        password: crate::WorkerSecret::new("unused".into()),
+        session_child_path: Box::new("/child".into()),
+        session_probe_path: Box::new("/probe".into()),
+        control_path: Box::new("".into()),
+        worker_id: "tx-lifecycle-1".into(),
+        launcher_pid: std::process::id(),
+        transaction: Box::new(tx_identity()),
+    };
+    let mut json = serde_json::to_value(WorkerEnvelope {
+        version: WORKER_PROTOCOL_VERSION,
+        message: WorkerRequest::PamSession(request),
+    })
+    .unwrap();
+    let pam = &mut json["message"]["PamSession"];
+    pam["launch_plan"].as_object_mut().unwrap().remove("mode");
+    pam["launch_plan"]
+        .as_object_mut()
+        .unwrap()
+        .remove("trusted_profile");
+    let mut wire = serde_json::to_vec(&json).unwrap();
+    wire.push(b'\n');
+    let decoded =
+        crate::read_envelope::<WorkerRequest, _>(&mut std::io::Cursor::new(wire)).unwrap();
+    let WorkerRequest::PamSession(pam) = decoded.message else {
+        panic!("PAM request")
+    };
+    assert_eq!(
+        pam.launch_plan
+            .validate_for_expected_mode(pam.expected_launch_mode),
+        Err(SessionExecPlanValidationError::ModeMismatch)
+    );
+    // The intent itself is mandatory even though legacy traditional plan fields are not.
+    json["message"]["PamSession"]
+        .as_object_mut()
+        .unwrap()
+        .remove("expected_launch_mode");
+    let mut wire = serde_json::to_vec(&json).unwrap();
+    wire.push(b'\n');
+    assert!(crate::read_envelope::<WorkerRequest, _>(&mut std::io::Cursor::new(wire)).is_err());
+}
+
+#[test]
+fn legacy_traditional_plan_remains_valid_with_explicit_traditional_intent() {
+    let plan = SessionExecPlan::from_bounded_json_slice(
+        br#"{"source_path":[47,115],"executable":[47,98],"argv":[[47,98]]}"#,
+    )
+    .unwrap();
+    assert!(plan
+        .validate_for_expected_mode(SessionExecPlanMode::Traditional)
+        .is_ok());
+}

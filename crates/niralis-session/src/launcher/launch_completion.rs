@@ -723,6 +723,8 @@ impl WorkerSessionLauncher {
 fn bind_and_validate_pam_launch_plan(
     request: &mut crate::WorkerPamSessionRequest,
 ) -> Result<(), SessionError> {
+    request.launch_plan.validate_for_expected_mode(request.expected_launch_mode)
+        .map_err(|_| SessionError::WorkerProtocolFailed)?;
     request
         .launch_plan
         .bind_worker_transaction(&request.transaction, request.connection.as_ref())

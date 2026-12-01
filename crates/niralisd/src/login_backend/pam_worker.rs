@@ -50,6 +50,14 @@ impl LoginBackend for PamWorkerLoginBackend {
             username: attempt.username,
             session: attempt.session,
             attempt_id: attempt.attempt_id,
+            expected_launch_mode: match attempt.launch_mode {
+                niralis_discovery::LaunchMode::Traditional => {
+                    niralis_session::SessionExecPlanMode::Traditional
+                }
+                niralis_discovery::LaunchMode::TrustedProfile => {
+                    niralis_session::SessionExecPlanMode::TrustedProfile
+                }
+            },
             launch_plan: Some(launch_plan),
             pam_service: Some(self.pam_service.clone()),
             connection: attempt.connection,

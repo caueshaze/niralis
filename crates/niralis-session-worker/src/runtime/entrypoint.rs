@@ -48,6 +48,7 @@ pub fn run_worker_process_with_dependencies<
             let niralis_session::WorkerPamSessionRequest {
                 request,
                 launch_plan,
+                expected_launch_mode,
                 pam_service,
                 password,
                 session_child_path,
@@ -102,6 +103,7 @@ pub fn run_worker_process_with_dependencies<
                     payload_scope_manager: dependencies.payload_scope_manager,
                     launch_phase_gate: dependencies.launch_phase_gate,
                     launch_plan: *launch_plan,
+                    expected_launch_mode,
                     login_identity: *login_identity,
                 },
             )

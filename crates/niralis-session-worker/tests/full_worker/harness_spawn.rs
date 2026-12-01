@@ -108,7 +108,7 @@ impl FullWorker {
     fn send_request(&mut self, mut stdin: ChildStdin) {
         let request = WorkerEnvelope {
             version: niralis_session::WORKER_PROTOCOL_VERSION,
-            message: WorkerRequest::PamSession(niralis_session::WorkerPamSessionRequest {
+            message: WorkerRequest::PamSession(niralis_session::WorkerPamSessionRequest { expected_launch_mode: niralis_session::SessionExecPlanMode::Traditional,
                 request: SessionRequest {
                     username: "fixture-user".into(),
                     session: SessionInfo {

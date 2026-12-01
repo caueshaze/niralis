@@ -225,13 +225,14 @@ fn production_build_excludes_discovery_test_fixtures() {
     let workspace = manifest_dir.parent().and_then(|p| p.parent()).unwrap();
     let root_toml = std::fs::read_to_string(workspace.join("Cargo.toml")).unwrap();
     let niralisd_toml = source("crates/niralisd/Cargo.toml");
-    let discovery_lib = source("crates/niralis-discovery/src/lib.rs");
+    let discovery_build = source("crates/niralis-discovery/build.rs");
     assert!(root_toml.contains("resolver = \"2\""));
     let pre_dev = niralisd_toml.split("[dev-dependencies]").next().unwrap();
     let deps_section = pre_dev.split("[dependencies]").nth(1).unwrap();
     assert!(!deps_section.contains("test-fixtures"));
     assert!(!pre_dev.contains("niralis-discovery/test-fixtures"));
-    assert!(discovery_lib.contains("compile_error!"));
+    assert!(discovery_build.contains("CARGO_FEATURE_TEST_FIXTURES"));
+    assert!(discovery_build.contains("profile != \"debug\""));
     let out = std::process::Command::new("cargo")
         .args(["tree", "--workspace", "-e", "normal,build,features"])
         .current_dir(workspace)

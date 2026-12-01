@@ -55,6 +55,8 @@ pub struct UnauthenticatedLoginRequest {
     pub session: SessionInfo,
     pub attempt_id: u64,
     pub launch_plan: Option<crate::SessionExecPlan>,
+    /// Mode selected by the authenticated catalog, independent of the plan.
+    pub expected_launch_mode: crate::SessionExecPlanMode,
     pub pam_service: Option<String>,
     pub connection: Option<LoginRequestBinding>,
 }
@@ -80,6 +82,8 @@ impl UnauthenticatedLoginRequest {
             .launch_plan
             .as_ref()
             .ok_or(SessionError::WorkerProtocolFailed)?;
+        plan.validate_for_expected_mode(self.expected_launch_mode)
+            .map_err(|_| SessionError::WorkerProtocolFailed)?;
         plan.validate_request_binding(self.attempt_id, self.connection.as_ref())
             .map_err(|_| SessionError::WorkerProtocolFailed)?;
         plan.validate()

@@ -31,6 +31,7 @@ fn worker_request_round_trip_preserves_wayland_x11_and_secret() {
         let encoded = serde_json::to_string(&WorkerEnvelope {
             version: WORKER_PROTOCOL_VERSION,
             message: WorkerRequest::PamSession(WorkerPamSessionRequest {
+                expected_launch_mode: crate::SessionExecPlanMode::Traditional,
                 request: SessionRequest {
                     username: "test".to_owned(),
                     session: session(kind),
@@ -65,6 +66,7 @@ fn worker_request_round_trip_preserves_wayland_x11_and_secret() {
         assert_eq!(decoded.version, WORKER_PROTOCOL_VERSION);
         match decoded.message {
             WorkerRequest::PamSession(WorkerPamSessionRequest {
+                expected_launch_mode: crate::SessionExecPlanMode::Traditional,
                 request,
                 pam_service,
                 password,

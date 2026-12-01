@@ -190,6 +190,7 @@ fn operational_validation_blocks_trusted_profile_across_launchers() {
     );
 
     let request = UnauthenticatedLoginRequest {
+        expected_launch_mode: crate::SessionExecPlanMode::Traditional,
         username: "test".into(),
         session: SessionInfo {
             id: "niri".into(),
