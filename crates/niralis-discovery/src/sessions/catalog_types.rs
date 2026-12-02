@@ -135,3 +135,25 @@ impl ValidatedSessionEntry {
         &self.launch_spec
     }
 }
+
+impl PreparedSessionLaunch {
+    /// Produce a pinned verity descriptor from this exact trusted-profile capture.
+    /// The returned descriptor still requires transaction binding and transport.
+    pub fn capture_verified_executable(
+        &self,
+    ) -> Result<crate::verified_executable::VerifiedExecutable, DiscoveryError> {
+        if self.launch_mode != LaunchMode::TrustedProfile {
+            return Err(DiscoveryError::SessionSelectionChanged);
+        }
+        self.active_authority
+            .ensure_active(self.authority_id, self.catalog_generation)?;
+        let profile = self
+            .profile
+            .as_ref()
+            .ok_or(DiscoveryError::SessionSelectionChanged)?;
+        let verified = super::profile::capture_verified_executable(profile)?;
+        self.active_authority
+            .ensure_active(self.authority_id, self.catalog_generation)?;
+        Ok(verified)
+    }
+}
