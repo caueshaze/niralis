@@ -114,6 +114,11 @@ impl AttemptCancelState {
         if terminal(x.phase) {
             return Ok(());
         }
+        let outcome = if x.remote_executable_unconfirmed && outcome == RecoveryOutcome::Completed {
+            RecoveryOutcome::Indeterminate
+        } else {
+            outcome
+        };
         x.pending_executable = None;
         x.worker_abort = None;
         x.pam_abort = None;
@@ -178,6 +183,9 @@ impl AttemptCancelState {
             x.phase,
             AttemptCancelPhase::CancelAccepted | AttemptCancelPhase::RecoveryInFlight
         ) {
+            return Err(AttemptCancelError::InvalidTransition);
+        }
+        if x.remote_executable_unconfirmed && outcome == RecoveryOutcome::Completed {
             return Err(AttemptCancelError::InvalidTransition);
         }
         x.pending_executable = None;

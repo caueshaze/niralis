@@ -31,7 +31,11 @@ pub fn send(socket: &UnixDatagram, fd: &OwnedFd, binding: &[u8; 32]) -> io::Resu
         (*cmsg).cmsg_type = libc::SCM_RIGHTS;
         (*cmsg).cmsg_len = libc::CMSG_LEN(size_of::<libc::c_int>() as u32) as usize;
         std::ptr::write_unaligned(libc::CMSG_DATA(cmsg).cast::<libc::c_int>(), fd.as_raw_fd());
-        let n = libc::sendmsg(socket.as_raw_fd(), &msg, libc::MSG_NOSIGNAL);
+        let n = libc::sendmsg(
+            socket.as_raw_fd(),
+            &msg,
+            libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
+        );
         if n < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -189,5 +193,16 @@ mod tests {
         }
         assert!(receive(&b, &[0; 32]).is_err());
         assert_eq!(count(), before);
+    }
+    /// A sender close is not a receiver cleanup acknowledgement.
+    #[test]
+    fn queued_capability_survives_sender_and_original_fd_close() {
+        let (sender, receiver) = UnixDatagram::pair().unwrap();
+        let fd: OwnedFd = tempfile::tempfile().unwrap().into();
+        send(&sender, &fd, &[9; 32]).unwrap();
+        drop(fd);
+        drop(sender);
+        let received = receive(&receiver, &[9; 32]).unwrap();
+        assert!(unsafe { libc::fcntl(received.as_raw_fd(), libc::F_GETFD) } >= 0);
     }
 }

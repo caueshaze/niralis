@@ -91,11 +91,13 @@ struct Inner {
     worker_abort: Option<AbortHook>,
     pam_abort: Option<AbortHook>,
     pending_executable: Option<PendingExecutable>,
+    remote_executable_unconfirmed: bool,
 }
 
 struct PendingExecutable {
-    _fd: std::os::fd::OwnedFd,
-    _verity_digest: [u8; 32],
+    fd: std::os::fd::OwnedFd,
+    verity_digest: [u8; 32],
+    sent: bool,
 }
 
 impl std::fmt::Debug for Inner {
@@ -130,6 +132,7 @@ impl AttemptCancelState {
                 worker_abort: None,
                 pam_abort: None,
                 pending_executable: None,
+                remote_executable_unconfirmed: false,
             })),
         };
         (state.clone(), AttemptCancelHandle(state))
