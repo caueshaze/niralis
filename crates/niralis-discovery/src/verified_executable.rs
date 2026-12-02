@@ -17,6 +17,13 @@ struct VerityDigest {
     digest: [u8; 32],
 }
 
+/// Distinguishes a completed failure from an unconfirmed capture worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifiedCaptureError {
+    Rejected,
+    Indeterminate,
+}
+
 /// Owns a measured ELF descriptor. It cannot be cloned or serialized.
 /// This type does not authorize execution or validate filesystem provenance.
 pub struct VerifiedExecutable {

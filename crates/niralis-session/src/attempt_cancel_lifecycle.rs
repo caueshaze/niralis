@@ -4,7 +4,11 @@ impl AttemptCancelState {
             .inner
             .lock()
             .map_err(|_| AttemptCancelError::Terminal)?;
-        if terminal(x.phase) || is_cancel_active(x.phase) || x.operation.is_some() {
+        if x.pending_executable.is_some()
+            || terminal(x.phase)
+            || is_cancel_active(x.phase)
+            || x.operation.is_some()
+        {
             return Err(AttemptCancelError::Terminal);
         }
         if !matches!(
@@ -30,6 +34,7 @@ impl AttemptCancelState {
         if terminal(x.phase) || x.phase == AttemptCancelPhase::CommitAuthorized {
             return Err(AttemptCancelError::Terminal);
         }
+        x.pending_executable = None;
         x.worker_abort = None;
         x.pam_abort = None;
         x.phase = AttemptCancelPhase::RecoveryInFlight;
@@ -41,7 +46,7 @@ impl AttemptCancelState {
             .inner
             .lock()
             .map_err(|_| AttemptCancelError::Terminal)?;
-        if x.operation.is_some() {
+        if x.pending_executable.is_some() || x.operation.is_some() {
             return Err(AttemptCancelError::InvalidTransition);
         }
         if terminal(x.phase) || x.phase == AttemptCancelPhase::CommitAuthorized {
@@ -109,6 +114,7 @@ impl AttemptCancelState {
         if terminal(x.phase) {
             return Ok(());
         }
+        x.pending_executable = None;
         x.worker_abort = None;
         x.pam_abort = None;
         x.phase = if is_cancel_active(x.phase) {
@@ -140,6 +146,7 @@ impl AttemptCancelState {
                     (CancellationRequest::AlreadyRequested, None)
                 }
                 _ => {
+                    x.pending_executable = None;
                     x.phase = AttemptCancelPhase::CancelAccepted;
                     (
                         CancellationRequest::Accepted,
@@ -173,6 +180,7 @@ impl AttemptCancelState {
         ) {
             return Err(AttemptCancelError::InvalidTransition);
         }
+        x.pending_executable = None;
         x.worker_abort = None;
         x.pam_abort = None;
         x.phase = outcome_to_phase(outcome);

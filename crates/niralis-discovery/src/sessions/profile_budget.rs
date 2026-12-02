@@ -88,6 +88,36 @@ pub(super) fn run<T: Send + 'static>(
     receive.recv_timeout(remaining).map_err(|_| fail())?
 }
 
+/// Capture outcomes distinguish a completed refusal from a worker still alive
+/// after timeout. A late result is dropped when its receiver is gone.
+pub(super) enum CaptureRunError {
+    Rejected(DiscoveryError),
+    Indeterminate,
+}
+
+pub(super) fn run_confirmed<T: Send + 'static>(
+    deadline: Instant,
+    work: impl FnOnce() -> Result<T, DiscoveryError> + Send + 'static,
+) -> Result<T, CaptureRunError> {
+    let permit = Permit::acquire(deadline).map_err(CaptureRunError::Rejected)?;
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("niralis-verified-capture".into())
+        .spawn(move || {
+            let _permit = permit;
+            let result = work();
+            let _ = send.send(result);
+        })
+        .map_err(|_| CaptureRunError::Rejected(DiscoveryError::SessionSelectionChanged))?;
+    let remaining = deadline
+        .checked_duration_since(Instant::now())
+        .ok_or(CaptureRunError::Indeterminate)?;
+    receive
+        .recv_timeout(remaining)
+        .map_err(|_| CaptureRunError::Indeterminate)?
+        .map_err(CaptureRunError::Rejected)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,6 +147,20 @@ mod tests {
         assert!(result.is_err());
         seen.recv_timeout(Duration::from_secs(1)).unwrap();
         assert!(*LIMITER.in_flight.lock().unwrap() >= 1);
+        release.send(()).unwrap();
+    }
+    #[test]
+    fn confirmed_capture_timeout_is_indeterminate_until_worker_returns() {
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let (started, seen) = std::sync::mpsc::channel();
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let result = run_confirmed(deadline, move || {
+            started.send(()).unwrap();
+            wait.recv().unwrap();
+            Ok(())
+        });
+        assert!(matches!(result, Err(CaptureRunError::Indeterminate)));
+        seen.recv_timeout(Duration::from_secs(1)).unwrap();
         release.send(()).unwrap();
     }
 }

@@ -215,10 +215,13 @@ mod reader;
 /// This does not authorize launch; callers must bind it to the active transaction.
 pub(super) fn capture_verified_executable(
     profile: &TrustedSessionProfile,
-) -> Result<crate::verified_executable::VerifiedExecutable, DiscoveryError> {
+) -> Result<
+    crate::verified_executable::VerifiedExecutable,
+    crate::verified_executable::VerifiedCaptureError,
+> {
     let selected = profile.clone();
     let deadline = std::time::Instant::now() + super::profile_budget::TIME_LIMIT;
-    super::profile_budget::run(deadline, move || {
+    super::profile_budget::run_confirmed(deadline, move || {
         let capture =
             super::profile_file::capture(&selected.executable, 256 * 1024 * 1024, true, deadline)?;
         let current = CaptureIdentity::new(&capture.metadata, capture.mount_id);
@@ -241,5 +244,13 @@ pub(super) fn capture_verified_executable(
             return Err(DiscoveryError::SessionSelectionChanged);
         }
         Ok(verified)
+    })
+    .map_err(|error| match error {
+        super::profile_budget::CaptureRunError::Rejected(_reason) => {
+            crate::verified_executable::VerifiedCaptureError::Rejected
+        }
+        super::profile_budget::CaptureRunError::Indeterminate => {
+            crate::verified_executable::VerifiedCaptureError::Indeterminate
+        }
     })
 }

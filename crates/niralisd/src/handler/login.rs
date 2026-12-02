@@ -179,6 +179,49 @@ where
         } else {
             None
         };
+    // Bind a recaptured verity capability to the same transaction's cancellation
+    // state. The profile execution gate below remains closed until transfer and
+    // exec are implemented and validated.
+    if launch_mode == LaunchMode::TrustedProfile {
+        let (Some(prepared), Some(binding), Some(state), Some(consumed)) = (
+            prepared_launch.as_ref(),
+            connection.as_ref(),
+            cancel.as_ref(),
+            consumed_binding.as_ref(),
+        ) else {
+            return session_unavailable();
+        };
+        if consumed.mode() != LaunchMode::TrustedProfile
+            || state.identity().attempt_id != attempt_id
+            || state.identity().request_id != binding.request_id
+        {
+            return session_unavailable();
+        }
+        let operation = niralis_session::next_cancel_operation_id();
+        if state.begin_operation(operation).is_err() {
+            return session_unavailable();
+        }
+        match prepared.capture_verified_executable() {
+            Ok(capability) => {
+                let digest = *capability.verity_digest();
+                if state
+                    .complete_executable_capture(operation, capability.into_file().into(), digest)
+                    .is_err()
+                {
+                    let _ = state.fail_operation_indeterminate(operation);
+                    return session_unavailable();
+                }
+            }
+            Err(niralis_discovery::verified_executable::VerifiedCaptureError::Rejected) => {
+                let _ = state.complete_operation(operation, false);
+                return session_unavailable();
+            }
+            Err(niralis_discovery::verified_executable::VerifiedCaptureError::Indeterminate) => {
+                let _ = state.fail_operation_indeterminate(operation);
+                return session_unavailable();
+            }
+        }
+    }
     // Profile launches remain unavailable until I1.C binds content immutability through exec.
     if launch_mode == LaunchMode::TrustedProfile
         || consumed_binding

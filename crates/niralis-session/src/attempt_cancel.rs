@@ -90,6 +90,12 @@ struct Inner {
     effect_active: bool,
     worker_abort: Option<AbortHook>,
     pam_abort: Option<AbortHook>,
+    pending_executable: Option<PendingExecutable>,
+}
+
+struct PendingExecutable {
+    _fd: std::os::fd::OwnedFd,
+    _verity_digest: [u8; 32],
 }
 
 impl std::fmt::Debug for Inner {
@@ -123,6 +129,7 @@ impl AttemptCancelState {
                 effect_active: false,
                 worker_abort: None,
                 pam_abort: None,
+                pending_executable: None,
             })),
         };
         (state.clone(), AttemptCancelHandle(state))

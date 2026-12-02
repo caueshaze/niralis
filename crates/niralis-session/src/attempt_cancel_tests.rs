@@ -152,7 +152,10 @@ mod tests {
         indet.fail_operation_indeterminate(99).unwrap();
         assert_eq!(indet.phase(), AttemptCancelPhase::RecoveryIndeterminate);
         assert_eq!(indet.begin_commit(), Err(AttemptCancelError::Terminal));
-        assert_eq!(indet.request_cancel(), CancellationRequest::RejectedTerminal);
+        assert_eq!(
+            indet.request_cancel(),
+            CancellationRequest::RejectedTerminal
+        );
     }
 
     #[test]
@@ -177,5 +180,76 @@ mod tests {
         assert_eq!(reg.cancel(&binding), CancellationRequest::RejectedTerminal);
         let guard2 = reg.register(&binding, h2).unwrap();
         drop(guard2);
+    }
+    #[test]
+    fn executable_capability_is_closed_on_cancel_after_install() {
+        use std::os::fd::{AsRawFd, OwnedFd};
+        let s = state();
+        let fd: OwnedFd = tempfile::tempfile().unwrap().into();
+        let raw = fd.as_raw_fd();
+        s.begin_operation(71).unwrap();
+        s.complete_executable_capture(71, fd, [1; 32]).unwrap();
+        assert_eq!(s.begin_commit(), Err(AttemptCancelError::InvalidTransition));
+        assert_eq!(
+            s.begin_operation(72),
+            Err(AttemptCancelError::InvalidTransition)
+        );
+        assert_eq!(s.request_cancel(), CancellationRequest::Accepted);
+        assert_eq!(unsafe { libc::fcntl(raw, libc::F_GETFD) }, -1);
+        assert_eq!(s.ensure_pre_admission(), Err(AttemptCancelError::Terminal));
+        assert_eq!(s.phase(), AttemptCancelPhase::RecoveryCompleted);
+    }
+
+    #[test]
+    fn cancelled_inflight_capture_drops_fd_before_completion() {
+        use std::os::fd::{AsRawFd, OwnedFd};
+        let s = state();
+        s.begin_operation(81).unwrap();
+        assert_eq!(s.request_cancel(), CancellationRequest::Accepted);
+        let fd: OwnedFd = tempfile::tempfile().unwrap().into();
+        let raw = fd.as_raw_fd();
+        assert_eq!(
+            s.complete_executable_capture(81, fd, [2; 32]),
+            Err(AttemptCancelError::Terminal)
+        );
+        assert_eq!(unsafe { libc::fcntl(raw, libc::F_GETFD) }, -1);
+        assert_eq!(s.phase(), AttemptCancelPhase::RecoveryCompleted);
+    }
+
+    #[test]
+    fn executable_capture_rejects_wrong_operation_without_consuming_owner() {
+        use std::os::fd::{AsRawFd, OwnedFd};
+        let s = state();
+        s.begin_operation(91).unwrap();
+        let fd: OwnedFd = tempfile::tempfile().unwrap().into();
+        let raw = fd.as_raw_fd();
+        assert_eq!(
+            s.complete_executable_capture(92, fd, [3; 32]),
+            Err(AttemptCancelError::IdentityMismatch)
+        );
+        assert_eq!(unsafe { libc::fcntl(raw, libc::F_GETFD) }, -1);
+        s.fail_operation_indeterminate(91).unwrap();
+        assert_eq!(s.phase(), AttemptCancelPhase::RecoveryIndeterminate);
+    }
+    #[test]
+    fn failed_preparation_drops_installed_capability() {
+        use std::os::fd::{AsRawFd, OwnedFd};
+        let s = state();
+        let fd: OwnedFd = tempfile::tempfile().unwrap().into();
+        let raw = fd.as_raw_fd();
+        s.begin_operation(101).unwrap();
+        s.complete_executable_capture(101, fd, [4; 32]).unwrap();
+        s.fail_without_cancel(RecoveryOutcome::Completed).unwrap();
+        assert_eq!(unsafe { libc::fcntl(raw, libc::F_GETFD) }, -1);
+        assert_eq!(s.phase(), AttemptCancelPhase::RecoveryFailed);
+    }
+    #[test]
+    fn timed_out_capture_cannot_claim_recovery_completed() {
+        let s = state();
+        s.begin_operation(111).unwrap();
+        assert_eq!(s.request_cancel(), CancellationRequest::Accepted);
+        s.fail_operation_indeterminate(111).unwrap();
+        assert_eq!(s.phase(), AttemptCancelPhase::RecoveryIndeterminate);
+        assert!(s.authorize_commit().is_err());
     }
 }
