@@ -59,11 +59,18 @@ impl WorkerAttempt {
     ) -> Self {
         let (reader_cancel_tx, reader_rx) = mpsc::channel();
         Self {
-            child, retained_by_supervisor: false, supervisor_channel: None,
+            child,
+            retained_by_supervisor: false,
+            supervisor_channel: None,
             capability_channel: Some((socket, [6; 32])),
-            capability_sent_identity: Some(identity), fixture_supervisor_transport: None,
-            pending_writer: None, writer: None, writer_rx: None, reader: None,
-            reader_rx, reader_cancel_tx,
+            capability_sent_identity: Some(identity),
+            fixture_supervisor_transport: None,
+            pending_writer: None,
+            writer: None,
+            writer_rx: None,
+            reader: None,
+            reader_rx,
+            reader_cancel_tx,
         }
     }
 
@@ -153,29 +160,22 @@ impl WorkerAttempt {
         request: WorkerRequest,
         fixture_supervisor_transport: bool,
     ) -> Result<Self, SessionError> {
-        let capability_binding = match &request {
-            WorkerRequest::PamSession(pam)
-                if pam.expected_launch_mode == crate::SessionExecPlanMode::TrustedProfile =>
-            {
-                Some(
-                    crate::capability_transport::worker_binding(pam)
-                        .map_err(|_| SessionError::WorkerProtocolFailed)?,
-                )
+        // Preserve transaction and profile validation even while the
+        // experimental worker transport remains disabled.
+        if let WorkerRequest::PamSession(pam) = &request {
+            if pam.expected_launch_mode == crate::SessionExecPlanMode::TrustedProfile {
+                crate::capability_transport::worker_binding(pam)
+                    .map_err(|_| SessionError::WorkerProtocolFailed)?;
             }
-            _ => None,
-        };
-        let (capability_parent, capability_child) = if capability_binding.is_some() {
-            let (parent, child) =
-                UnixDatagram::pair().map_err(|_| SessionError::WorkerSpawnFailed)?;
-            (Some(parent), Some(child))
-        } else {
-            (None, None)
-        };
+        }
+        // The executable stays in the launcher. No executable-capability
+        // channel is installed in the worker while the direct probe transport
+        // and its scope/cleanup proofs remain incomplete.
         let (mut child, supervisor_channel, fixture_transport) = spawn_worker(
             worker_path,
             worker_environment,
             fixture_supervisor_transport,
-            capability_child.as_ref(),
+            None,
         )?;
         let stdin = child.stdin.take().ok_or(SessionError::WorkerIoFailed)?;
         let stdout = child.stdout.take().ok_or(SessionError::WorkerIoFailed)?;
@@ -187,7 +187,7 @@ impl WorkerAttempt {
             child: Arc::new(Mutex::new(child)),
             retained_by_supervisor: false,
             supervisor_channel: Some(supervisor_channel),
-            capability_channel: capability_parent.zip(capability_binding),
+            capability_channel: None,
             capability_sent_identity: None,
             fixture_supervisor_transport: fixture_transport,
             pending_writer: Some((stdin, request)),
@@ -205,7 +205,10 @@ impl WorkerAttempt {
         &mut self,
         _state: &crate::AttemptCancelState,
     ) -> Result<(), SessionError> {
-        let _channel = self.capability_channel.as_ref().ok_or(SessionError::WorkerProtocolFailed)?;
+        let _channel = self
+            .capability_channel
+            .as_ref()
+            .ok_or(SessionError::WorkerProtocolFailed)?;
         Err(SessionError::WorkerRecoveryIncomplete)
     }
 
