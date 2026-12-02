@@ -143,4 +143,51 @@ mod tests {
         a.send(&frame).unwrap();
         assert!(receive(&b, &[0; 32]).is_err());
     }
+
+    #[test]
+    fn rejects_duplicate_rights_without_leaking() {
+        use std::os::unix::fs::MetadataExt;
+        let (a, b) = UnixDatagram::pair().unwrap();
+        let file = tempfile::tempfile().unwrap();
+        let identity = file.metadata().unwrap();
+        let count = || {
+            std::fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .flatten()
+                .filter(|entry| {
+                    std::fs::metadata(entry.path())
+                        .is_ok_and(|m| m.dev() == identity.dev() && m.ino() == identity.ino())
+                })
+                .count()
+        };
+        let before = count();
+        let mut frame = [0u8; FRAME];
+        frame[0] = VERSION;
+        let mut iov = libc::iovec {
+            iov_base: frame.as_mut_ptr().cast(),
+            iov_len: frame.len(),
+        };
+        let mut control = [0usize; 8];
+        let mut msg: libc::msghdr = unsafe { zeroed() };
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.as_mut_ptr().cast();
+        msg.msg_controllen =
+            unsafe { libc::CMSG_SPACE((2 * size_of::<libc::c_int>()) as u32) as usize };
+        unsafe {
+            let cmsg = libc::CMSG_FIRSTHDR(&msg);
+            (*cmsg).cmsg_level = libc::SOL_SOCKET;
+            (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+            (*cmsg).cmsg_len = libc::CMSG_LEN((2 * size_of::<libc::c_int>()) as u32) as usize;
+            let ptr = libc::CMSG_DATA(cmsg).cast::<libc::c_int>();
+            std::ptr::write_unaligned(ptr, file.as_raw_fd());
+            std::ptr::write_unaligned(ptr.add(1), file.as_raw_fd());
+            assert_eq!(
+                libc::sendmsg(a.as_raw_fd(), &msg, libc::MSG_NOSIGNAL),
+                FRAME as isize
+            );
+        }
+        assert!(receive(&b, &[0; 32]).is_err());
+        assert_eq!(count(), before);
+    }
 }
