@@ -169,3 +169,157 @@ fn expected_clean_path_propagates_admission_removal_failure() {
     assert_eq!(std::fs::read(path).unwrap(), b"replaced");
     assert!(temp.path().join("preserved.json").exists());
 }
+
+#[test]
+fn missing_pending_entry_keeps_admission_blocked_even_if_reply_is_lost() {
+    for drop_reply in [false, true] {
+        let mut state = SupervisorLoopState::new(
+            SeatRegistry::default(),
+            Arc::new(SupervisorFixtureRecoveryProvider::successful()),
+            Arc::new(LinuxRecoveryAdminHost),
+            None,
+            None,
+        );
+        let lease = state
+            .admission
+            .reserve(
+                "seat0",
+                "missing-pending".into(),
+                RecoveryAdmissionState::Clear,
+                CapturedPreviousVt { number: 1 },
+            )
+            .unwrap();
+        let (pending, _) = state
+            .admission
+            .promote(lease, RecoveryAdmissionState::Clear)
+            .unwrap();
+        let (result, receiver) = std::sync::mpsc::channel();
+        if drop_reply {
+            drop(receiver);
+            state.handle_message(WorkerSupervisorMessage::AbortPending {
+                lease: pending,
+                expected_clean: false,
+                worker_exit_status: None,
+                result,
+            });
+        } else {
+            state.handle_message(WorkerSupervisorMessage::AbortPending {
+                lease: pending,
+                expected_clean: false,
+                worker_exit_status: None,
+                result,
+            });
+            assert!(receiver.recv().unwrap().is_err());
+        }
+        assert_eq!(state.retained_reservations.len(), 1);
+        assert!(state
+            .admission
+            .reserve(
+                "seat0",
+                "competitor".into(),
+                RecoveryAdmissionState::Clear,
+                CapturedPreviousVt { number: 1 },
+            )
+            .is_err());
+    }
+}
+
+#[test]
+fn failed_reap_retains_pending_record_and_admission_authority() {
+    let mut state = SupervisorLoopState::new(
+        SeatRegistry::default(),
+        Arc::new(SupervisorFixtureRecoveryProvider::successful()),
+        Arc::new(LinuxRecoveryAdminHost),
+        None,
+        None,
+    );
+    let lease = state
+        .admission
+        .reserve(
+            "seat0",
+            "unreaped".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 },
+        )
+        .unwrap();
+    let child = Arc::new(Mutex::new(
+        Command::new("/bin/sleep").arg("30").spawn().unwrap(),
+    ));
+    let pid = child.lock().unwrap().id();
+    let session = StartedSession {
+        username: "fixture".into(),
+        session: SessionInfo {
+            id: "niri".into(),
+            name: "Niri".into(),
+            kind: SessionKind::Wayland,
+        },
+    };
+    let pending = state
+        .begin_pending(lease, pid, std::process::id(), session, child.clone())
+        .unwrap();
+    let poisoned = child.clone();
+    let _ = std::thread::spawn(move || {
+        let _held = poisoned.lock().unwrap();
+        panic!("poison fixture");
+    })
+    .join();
+    assert!(state.abort_pending(pending, false, None).is_err());
+    assert_eq!(state.pending.len(), 1);
+    assert_eq!(state.retained_reservations.len(), 1);
+    assert!(state
+        .admission
+        .reserve(
+            "seat0",
+            "competitor".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 }
+        )
+        .is_err());
+    let mut child = child.lock().unwrap_err().into_inner();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn missing_pending_preserves_durable_precommit_record() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("admission");
+    let store = Arc::new(Mutex::new(
+        PreCommitRuntimeStore::open(&dir, temp.path().join("lock")).unwrap(),
+    ));
+    let mut state = SupervisorLoopState::new(
+        SeatRegistry::default(),
+        Arc::new(SupervisorFixtureRecoveryProvider::successful()),
+        Arc::new(LinuxRecoveryAdminHost),
+        None,
+        Some(store),
+    );
+    let lease = state
+        .reserve_seat("seat0".into(), "missing-durable".into())
+        .unwrap();
+    let child = Arc::new(Mutex::new(
+        Command::new("/bin/sleep").arg("30").spawn().unwrap(),
+    ));
+    let pid = child.lock().unwrap().id();
+    let session = StartedSession {
+        username: "fixture".into(),
+        session: SessionInfo {
+            id: "niri".into(),
+            name: "Niri".into(),
+            kind: SessionKind::Wayland,
+        },
+    };
+    let pending = state
+        .begin_pending(lease, pid, std::process::id(), session, child.clone())
+        .unwrap();
+    state.pending.clear(); // Simulate the inconsistent missing-record boundary.
+    assert!(state.abort_pending(pending, false, None).is_err());
+    assert!(dir.join("missing-durable.json").exists());
+    assert_eq!(state.retained_reservations.len(), 1);
+    assert!(state
+        .reserve_seat("seat0".into(), "competitor".into())
+        .is_err());
+    let mut child = child.lock().unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+}
