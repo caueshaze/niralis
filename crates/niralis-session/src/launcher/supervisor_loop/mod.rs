@@ -29,6 +29,8 @@ pub(super) struct SupervisorLoopState {
     children: Vec<SupervisedWorker>,
     pending: Vec<PendingWorkerLifecycle>,
     retained_reservations: Vec<admission::AdmissionRollbackLease>,
+    cleanup_results:
+        std::collections::BTreeMap<admission::PendingCleanupIdentity, Result<(), SessionError>>,
     reservation_transfers: Vec<ReservationTransfer>,
     pending_transfers: Vec<PendingTransfer>,
     quarantined: Vec<SupervisorSessionRecoveryRecord>,

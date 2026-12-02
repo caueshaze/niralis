@@ -77,6 +77,31 @@ impl SupervisorLoopState {
             } => {
                 let _ = result.send(self.complete_release(token, verification));
             }
+            WorkerSupervisorMessage::AbortPendingTracked { lease, result } => {
+                let identity = lease.cleanup_identity();
+                let outcome = self.abort_pending(lease, false, None);
+                self.cleanup_results.insert(identity, outcome.clone());
+                let _ = result.send(outcome);
+            }
+            WorkerSupervisorMessage::QueryPendingCleanup {
+                identity,
+                resume,
+                result,
+            } => {
+                if resume && matches!(self.cleanup_results.get(&identity), Some(Err(_))) {
+                    if let Some(index) = self.retained_reservations.iter().position(|lease| {
+                        matches!(lease, admission::AdmissionRollbackLease::Pending(pending)
+                            if pending.cleanup_identity() == identity)
+                    }) {
+                        let lease = self.retained_reservations.swap_remove(index);
+                        if let admission::AdmissionRollbackLease::Pending(pending) = lease {
+                            let outcome = self.abort_pending(pending, false, None);
+                            self.cleanup_results.insert(identity.clone(), outcome);
+                        }
+                    }
+                }
+                let _ = result.send(self.cleanup_results.get(&identity).cloned());
+            }
             WorkerSupervisorMessage::AbortPending {
                 lease,
                 expected_clean,

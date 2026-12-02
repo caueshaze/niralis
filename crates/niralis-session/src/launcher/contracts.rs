@@ -109,6 +109,15 @@ enum WorkerSupervisorMessage {
         verification: crate::ScopeReleaseVerification,
         result: mpsc::Sender<Result<(), SessionError>>,
     },
+    AbortPendingTracked {
+        lease: supervisor_loop::admission::PendingLifecycleLease,
+        result: mpsc::Sender<Result<(), SessionError>>,
+    },
+    QueryPendingCleanup {
+        identity: supervisor_loop::admission::PendingCleanupIdentity,
+        resume: bool,
+        result: mpsc::Sender<Option<Result<(), SessionError>>>,
+    },
     AbortPending {
         lease: supervisor_loop::admission::PendingLifecycleLease,
         expected_clean: bool,
@@ -176,6 +185,8 @@ struct WorkerSupervisor {
     sender: mpsc::Sender<WorkerSupervisorMessage>,
     join: Mutex<Option<JoinHandle<()>>>,
     retained_capability_cleanup: Mutex<Vec<RetainedCapabilityCleanup>>,
+    unresolved_cleanup: Mutex<Vec<supervisor_loop::admission::PendingCleanupIdentity>>,
+    unsent_cleanup_authorities: Mutex<Vec<supervisor_loop::admission::PendingLifecycleLease>>,
 }
 
 impl std::fmt::Debug for WorkerSupervisor {

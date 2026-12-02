@@ -38,6 +38,8 @@ pub(in crate::launcher) fn p4_error_supervisor(
         sender,
         join: Mutex::new(Some(join)),
         retained_capability_cleanup: Mutex::new(Vec::new()),
+        unresolved_cleanup: Mutex::new(Vec::new()),
+        unsent_cleanup_authorities: Mutex::new(Vec::new()),
     }
 }
 
@@ -71,5 +73,7 @@ pub(in crate::launcher) fn p4_cancel_reserve_supervisor(
         sender,
         join: Mutex::new(Some(join)),
         retained_capability_cleanup: Mutex::new(Vec::new()),
+        unresolved_cleanup: Mutex::new(Vec::new()),
+        unsent_cleanup_authorities: Mutex::new(Vec::new()),
     }
 }

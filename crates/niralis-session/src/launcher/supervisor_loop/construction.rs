@@ -14,6 +14,7 @@ impl SupervisorLoopState {
             children: Vec::new(),
             pending: Vec::new(),
             retained_reservations: Vec::new(),
+            cleanup_results: Default::default(),
             reservation_transfers: Vec::new(),
             pending_transfers: Vec::new(),
             quarantined: Vec::new(),
@@ -47,6 +48,8 @@ impl WorkerSupervisor {
             sender,
             join: Mutex::new(Some(join)),
             retained_capability_cleanup: Mutex::new(Vec::new()),
+            unresolved_cleanup: Mutex::new(Vec::new()),
+            unsent_cleanup_authorities: Mutex::new(Vec::new()),
         }
     }
 
@@ -81,6 +84,8 @@ impl WorkerSupervisor {
             sender,
             join: Mutex::new(Some(join)),
             retained_capability_cleanup: Mutex::new(Vec::new()),
+            unresolved_cleanup: Mutex::new(Vec::new()),
+            unsent_cleanup_authorities: Mutex::new(Vec::new()),
         })
     }
 
@@ -113,6 +118,8 @@ impl WorkerSupervisor {
             sender,
             join: Mutex::new(Some(join)),
             retained_capability_cleanup: Mutex::new(Vec::new()),
+            unresolved_cleanup: Mutex::new(Vec::new()),
+            unsent_cleanup_authorities: Mutex::new(Vec::new()),
         }
     }
 
@@ -140,6 +147,8 @@ impl WorkerSupervisor {
             sender,
             join: Mutex::new(Some(join)),
             retained_capability_cleanup: Mutex::new(Vec::new()),
+            unresolved_cleanup: Mutex::new(Vec::new()),
+            unsent_cleanup_authorities: Mutex::new(Vec::new()),
         }
     }
 
@@ -171,6 +180,8 @@ impl WorkerSupervisor {
             sender,
             join: Mutex::new(Some(join)),
             retained_capability_cleanup: Mutex::new(Vec::new()),
+            unresolved_cleanup: Mutex::new(Vec::new()),
+            unsent_cleanup_authorities: Mutex::new(Vec::new()),
         }
     }
 }
