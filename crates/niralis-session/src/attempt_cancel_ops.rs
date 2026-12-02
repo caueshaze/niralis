@@ -134,7 +134,7 @@ impl AttemptCancelState {
         if terminal(x.phase) || is_cancel_active(x.phase) {
             return Err(AttemptCancelError::Terminal);
         }
-        if x.pending_executable.is_some()
+        if (x.pending_executable.is_some() && x.phase == AttemptCancelPhase::PreAdmission)
             || x.operation.is_some()
             || !matches!(
                 x.phase,

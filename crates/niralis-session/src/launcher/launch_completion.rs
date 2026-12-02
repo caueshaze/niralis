@@ -41,6 +41,7 @@ impl WorkerSessionLauncher {
             external_cancel,
         )?;
         let requires_pending_lifecycle = matches!(&request, WorkerRequest::PamSession(_));
+        let requires_profile_capability = matches!(&request, WorkerRequest::PamSession(pam) if pam.expected_launch_mode == crate::SessionExecPlanMode::TrustedProfile);
         let requested_seat = match &request {
             WorkerRequest::PamSession(request) => match request
                 .connection
@@ -69,11 +70,19 @@ impl WorkerSessionLauncher {
         }
         let mut seat_reservation = if requires_pending_lifecycle {
             let reserve_op = crate::next_cancel_operation_id();
-            if cancel.begin_operation(reserve_op).is_err() {
+            let begin_reserve = if requires_profile_capability {
+                cancel.begin_reservation_with_executable(reserve_op)
+            } else {
+                cancel.begin_operation(reserve_op)
+            };
+            if begin_reserve.is_err() {
                 let _ = cancel.ensure_pre_admission();
                 return Err(SessionError::LoginCancelled);
             }
-            let lease = match self.supervisor.reserve_seat_outcome(&requested_seat, &worker_id) {
+            let lease = match self
+                .supervisor
+                .reserve_seat_outcome(&requested_seat, &worker_id)
+            {
                 SupervisorCallOutcome::Completed(lease) => lease,
                 SupervisorCallOutcome::Failed(err) => {
                     let _ = cancel.complete_operation(reserve_op, false);
@@ -261,8 +270,11 @@ impl WorkerSessionLauncher {
                 Err(error) => {
                     let (error, mut transaction) = *error;
                     if let Ok(lease) = transaction.take_lease() {
-                        seat_reservation.as_mut().expect("PAM launch seat reservation").0.lease =
-                            Some(lease);
+                        seat_reservation
+                            .as_mut()
+                            .expect("PAM launch seat reservation")
+                            .0
+                            .lease = Some(lease);
                     }
                     let cancelled = cancel.is_cancellation_requested();
                     let cancel_err = abort_spawned_reserved_attempt(
@@ -279,8 +291,11 @@ impl WorkerSessionLauncher {
                 Err(error) => {
                     let (error, mut backend) = *error;
                     if let Ok(lease) = backend.take_lease() {
-                        seat_reservation.as_mut().expect("PAM launch seat reservation").0.lease =
-                            Some(lease);
+                        seat_reservation
+                            .as_mut()
+                            .expect("PAM launch seat reservation")
+                            .0
+                            .lease = Some(lease);
                     }
                     let cancelled = cancel.is_cancellation_requested();
                     let cancel_err = abort_spawned_reserved_attempt(
@@ -300,8 +315,11 @@ impl WorkerSessionLauncher {
                     SessionError::WorkerProtocolFailed
                 };
                 if let Ok((_, lease)) = prepared.take_admission_lease() {
-                    seat_reservation.as_mut().expect("PAM launch seat reservation").0.lease =
-                        Some(lease);
+                    seat_reservation
+                        .as_mut()
+                        .expect("PAM launch seat reservation")
+                        .0
+                        .lease = Some(lease);
                 }
                 let cancelled = cancel.is_cancellation_requested();
                 let cancel_err = abort_spawned_reserved_attempt(
@@ -321,8 +339,11 @@ impl WorkerSessionLauncher {
             if cancel.begin_operation(pending_op).is_err() {
                 if let Some(prepared) = transaction.take() {
                     if let Ok((_, lease)) = prepared.take_admission_lease() {
-                        seat_reservation.as_mut().expect("PAM launch seat reservation").0.lease =
-                            Some(lease);
+                        seat_reservation
+                            .as_mut()
+                            .expect("PAM launch seat reservation")
+                            .0
+                            .lease = Some(lease);
                     }
                 }
                 return Err(abort_spawned_reserved_attempt(
@@ -423,6 +444,19 @@ impl WorkerSessionLauncher {
                 &cancel,
             ));
         }
+        if requires_profile_capability {
+            if writer_result.is_err() || attempt.send_profile_capability(&cancel).is_err() {
+                let _ = abort_non_started_attempt(&mut attempt, &mut pending_guard, &cancel);
+                return Err(SessionError::WorkerRecoveryIncomplete);
+            }
+            if cancel.is_cancellation_requested() {
+                return Err(abort_non_started_attempt(
+                    &mut attempt,
+                    &mut pending_guard,
+                    &cancel,
+                ));
+            }
+        }
         let pam_authority = pending_guard
             .as_mut()
             .and_then(|guard| guard.transaction.as_mut())
@@ -441,8 +475,8 @@ impl WorkerSessionLauncher {
         ) {
             Ok(outcome) => outcome,
             Err(error) => {
-                let cancelled =
-                    cancel.is_cancellation_requested() || matches!(error, SessionError::LoginCancelled);
+                let cancelled = cancel.is_cancellation_requested()
+                    || matches!(error, SessionError::LoginCancelled);
                 let pending_was_some = pending_guard.is_some();
                 let (outcome, recovery) = abort_attempt_and_rollback_pending(
                     &mut attempt,
@@ -571,11 +605,13 @@ impl WorkerSessionLauncher {
                             false,
                         );
                         let _ = cancel.fail_commit(outcome);
-                        return Err(if matches!(outcome, crate::RecoveryOutcome::Indeterminate) {
-                            SessionError::WorkerRecoveryIncomplete
-                        } else {
-                            error
-                        });
+                        return Err(
+                            if matches!(outcome, crate::RecoveryOutcome::Indeterminate) {
+                                SessionError::WorkerRecoveryIncomplete
+                            } else {
+                                error
+                            },
+                        );
                     }
                     attempt.finish();
                     let supervisor_channel = attempt.take_supervisor_channel();
@@ -723,7 +759,9 @@ impl WorkerSessionLauncher {
 fn bind_and_validate_pam_launch_plan(
     request: &mut crate::WorkerPamSessionRequest,
 ) -> Result<(), SessionError> {
-    request.launch_plan.validate_for_expected_mode(request.expected_launch_mode)
+    request
+        .launch_plan
+        .validate_for_expected_mode(request.expected_launch_mode)
         .map_err(|_| SessionError::WorkerProtocolFailed)?;
     request
         .launch_plan

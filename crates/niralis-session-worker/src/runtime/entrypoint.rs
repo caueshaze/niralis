@@ -45,6 +45,23 @@ pub fn run_worker_process_with_dependencies<
             )
         }
         WorkerRequest::PamSession(request) => {
+            // Profile execution is still disabled. Exercise only the dedicated
+            // v16 channel, close its received FD, acknowledge that close, then
+            // reject before PAM, admission side effects, or exec.
+            if request.expected_launch_mode == niralis_session::SessionExecPlanMode::TrustedProfile
+            {
+                let result = discard_profile_capability(&request);
+                if let Err(ref error) = result {
+                    warn!(?error, "profile capability handoff rejected");
+                }
+                write_envelope(
+                    writer,
+                    WorkerResponse::SessionFailed {
+                        code: WorkerSessionFailureCode::LaunchSpecMalformed,
+                    },
+                )?;
+                return Err(SessionError::AuthenticatedSessionFailed);
+            }
             let niralis_session::WorkerPamSessionRequest {
                 request,
                 launch_plan,
@@ -191,4 +208,45 @@ fn wait_for_session(
         },
         configured_session_termination_grace(),
     )
+}
+
+/// Receive from the inherited launcher socket and close before acknowledging.
+/// This remains a fail-closed diagnostic step, not executable authorization.
+fn discard_profile_capability(
+    request: &niralis_session::WorkerPamSessionRequest,
+) -> Result<(), SessionError> {
+    use std::os::unix::net::UnixDatagram;
+    let binding = niralis_session::capability_transport::worker_binding(request)
+        .map_err(|_| SessionError::WorkerProtocolFailed)?;
+    let value = std::env::var(niralis_session::WORKER_CAPABILITY_FD_ENV)
+        .map_err(|_| SessionError::WorkerProtocolFailed)?;
+    if value != "6" {
+        return Err(SessionError::WorkerProtocolFailed);
+    }
+    let fd: RawFd = 6;
+    if socket_type(fd).ok() != Some(libc::SOCK_DGRAM) {
+        return Err(SessionError::WorkerProtocolFailed);
+    }
+    let peer = peer_credentials_for_fd(fd).ok_or(SessionError::WorkerProtocolFailed)?;
+    if peer.pid <= 0
+        || peer.pid as u32 != request.launcher_pid
+        || peer.uid != internal_control_peer_uid()
+    {
+        return Err(SessionError::WorkerProtocolFailed);
+    }
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
+        return Err(SessionError::WorkerProtocolFailed);
+    }
+    std::env::remove_var(niralis_session::WORKER_CAPABILITY_FD_ENV);
+    let socket = unsafe { UnixDatagram::from_raw_fd(fd) };
+    socket
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .map_err(|_| SessionError::WorkerIoFailed)?;
+    let received = niralis_session::capability_transport::receive(&socket, &binding)
+        .map_err(|_| SessionError::WorkerProtocolFailed)?;
+    drop(received);
+    niralis_session::capability_transport::send_discard_receipt(&socket, &binding)
+        .map_err(|_| SessionError::WorkerIoFailed)?;
+    Ok(())
 }
