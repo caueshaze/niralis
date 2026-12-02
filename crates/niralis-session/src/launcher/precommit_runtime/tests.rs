@@ -228,3 +228,73 @@ fn record_operations_remain_bound_to_opened_directory_after_path_replacement() {
     assert!(!replacement.join("pinned.json").exists());
     store.remove(&binding).unwrap();
 }
+
+#[test]
+fn capability_restart_quarantines_durable_record_without_touching_live_worker() {
+    let root = tempdir().unwrap();
+    let dir = root.path().join("records");
+    let lock = root.path().join("lock");
+    let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+    {
+        let mut store = PreCommitRuntimeStore::open(&dir, &lock).unwrap();
+        let binding = store
+            .create_reserved_with_capability("profile-live", 4, "seat0", 7, true)
+            .unwrap();
+        store
+            .update_stage(
+                binding,
+                "worker_attached",
+                Some("profile-live"),
+                Some(child.id()),
+            )
+            .unwrap();
+    }
+    let mut reopened = PreCommitRuntimeStore::open(&dir, &lock).unwrap();
+    let summary = reopened.reconcile_startup(None);
+    assert_eq!(summary.quarantined, 1);
+    assert_eq!(summary.cleared, 0);
+    assert!(reopened.startup_quarantined());
+    assert!(reopened.seat_startup_quarantined("seat0"));
+    assert!(dir.join("profile-live.json").exists());
+    assert!(child.try_wait().unwrap().is_none());
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn capability_restart_quarantines_even_before_worker_and_across_boots() {
+    let root = tempdir().unwrap();
+    let dir = root.path().join("records");
+    let lock = root.path().join("lock");
+    {
+        let mut store = PreCommitRuntimeStore::open(&dir, &lock).unwrap();
+        let binding = store
+            .create_reserved_with_capability("profile-unsent", 5, "seat0", 9, true)
+            .unwrap();
+        let mut previous_boot = binding.record.clone();
+        previous_boot.boot_id = "boot-previous".into();
+        store.commit(previous_boot).unwrap();
+    }
+    let mut reopened = PreCommitRuntimeStore::open(&dir, &lock).unwrap();
+    let summary = reopened.reconcile_startup(None);
+    assert_eq!(summary.quarantined, 1);
+    assert_eq!(summary.cleared, 0);
+    assert!(reopened.seat_startup_quarantined("seat0"));
+    assert!(dir.join("profile-unsent.json").exists());
+}
+
+#[test]
+fn capability_format_requires_matching_version_and_flag() {
+    let root = tempdir().unwrap();
+    let mut store =
+        PreCommitRuntimeStore::open(root.path().join("records"), root.path().join("lock")).unwrap();
+    let binding = store
+        .create_reserved_with_capability("profile-format", 1, "seat0", 1, true)
+        .unwrap();
+    let mut record = binding.record;
+    record.format_version = PRECOMMIT_FORMAT_VERSION;
+    assert!(validate_record(&record).is_err());
+    record.format_version = CAPABILITY_PRECOMMIT_FORMAT_VERSION;
+    record.capability_attempt = false;
+    assert!(validate_record(&record).is_err());
+}

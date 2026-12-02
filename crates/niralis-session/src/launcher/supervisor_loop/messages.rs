@@ -4,15 +4,18 @@ impl SupervisorLoopState {
     pub(super) fn handle_message(&mut self, message: WorkerSupervisorMessage) {
         match message {
             WorkerSupervisorMessage::ReserveSeat {
+                capability_attempt,
                 seat,
                 lifecycle_id,
                 result,
             } => {
-                let outcome = self.reserve_seat(seat, lifecycle_id).map(|lease| {
-                    let transfer = Arc::new(Mutex::new(Some(lease)));
-                    self.reservation_transfers.push(Arc::clone(&transfer));
-                    transfer
-                });
+                let outcome = self
+                    .reserve_seat_with_capability(seat, lifecycle_id, capability_attempt)
+                    .map(|lease| {
+                        let transfer = Arc::new(Mutex::new(Some(lease)));
+                        self.reservation_transfers.push(Arc::clone(&transfer));
+                        transfer
+                    });
                 let _ = result.send(outcome);
             }
             WorkerSupervisorMessage::SeatGeneration { seat, result } => {

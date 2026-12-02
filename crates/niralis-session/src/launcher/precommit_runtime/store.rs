@@ -57,6 +57,17 @@ impl PreCommitRuntimeStore {
         seat: &str,
         seat_generation: u64,
     ) -> io::Result<PreCommitRuntimeBinding> {
+        self.create_reserved_with_capability(lifecycle_id, attempt_id, seat, seat_generation, false)
+    }
+
+    pub(crate) fn create_reserved_with_capability(
+        &mut self,
+        lifecycle_id: &str,
+        attempt_id: u64,
+        seat: &str,
+        seat_generation: u64,
+        capability_attempt: bool,
+    ) -> io::Result<PreCommitRuntimeBinding> {
         if self.records.contains_key(lifecycle_id) {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -65,7 +76,11 @@ impl PreCommitRuntimeStore {
         }
         let boot_id = recovery::current_boot_id()?;
         let record = PreCommitRuntimeRecord {
-            format_version: PRECOMMIT_FORMAT_VERSION,
+            format_version: if capability_attempt {
+                CAPABILITY_PRECOMMIT_FORMAT_VERSION
+            } else {
+                PRECOMMIT_FORMAT_VERSION
+            },
             transaction_id: lifecycle_id.to_owned(),
             admission_attempt_id: attempt_id,
             lifecycle_id: lifecycle_id.to_owned(),
@@ -79,6 +94,7 @@ impl PreCommitRuntimeStore {
             channel_worker_id: None,
             sequence: 0,
             handoff_committed: false,
+            capability_attempt,
         };
         self.commit(record.clone())?;
         Ok(PreCommitRuntimeBinding {

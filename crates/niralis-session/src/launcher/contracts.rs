@@ -56,6 +56,7 @@ pub struct WorkerSessionLauncher {
 #[derive(Debug)]
 enum WorkerSupervisorMessage {
     ReserveSeat {
+        capability_attempt: bool,
         seat: String,
         lifecycle_id: String,
         result: mpsc::Sender<

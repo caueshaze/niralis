@@ -23,6 +23,20 @@ impl SupervisorLoopState {
         seat: String,
         lifecycle_id: String,
     ) -> Result<AdmissionLease, ReserveFailure> {
+        self.reserve_seat_with_capability(seat, lifecycle_id, false)
+    }
+
+    pub(super) fn reserve_seat_with_capability(
+        &mut self,
+        seat: String,
+        lifecycle_id: String,
+        capability_attempt: bool,
+    ) -> Result<AdmissionLease, ReserveFailure> {
+        if capability_attempt && (self.precommit_store.is_none() || self.ledger.is_none()) {
+            return Err(ReserveFailure::NoEffects(
+                SessionError::PersistentRecoveryUnavailable,
+            ));
+        }
         if seat.is_empty() {
             return Err(ReserveFailure::NoEffects(
                 SessionError::SessionSeatUnavailable,
@@ -43,11 +57,12 @@ impl SupervisorLoopState {
                 .map_err(|_| SessionError::PersistentRecoveryUnavailable)
                 .and_then(|mut store| {
                     store
-                        .create_reserved(
+                        .create_reserved_with_capability(
                             &lifecycle_id,
                             lease.attempt_id(),
                             lease.seat(),
                             lease.generation(),
+                            capability_attempt,
                         )
                         .map_err(|_| SessionError::PersistentRecoveryUnavailable)
                 });

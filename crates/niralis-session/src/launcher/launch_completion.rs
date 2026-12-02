@@ -80,10 +80,11 @@ impl WorkerSessionLauncher {
                 let _ = cancel.ensure_pre_admission();
                 return Err(SessionError::LoginCancelled);
             }
-            let lease = match self
-                .supervisor
-                .reserve_seat_outcome(&requested_seat, &worker_id)
-            {
+            let lease = match self.supervisor.reserve_seat_outcome(
+                &requested_seat,
+                &worker_id,
+                requires_profile_capability,
+            ) {
                 SupervisorCallOutcome::Completed(lease) => lease,
                 SupervisorCallOutcome::Failed(err) => {
                     let _ = cancel.complete_operation(reserve_op, false);

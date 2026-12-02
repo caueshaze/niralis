@@ -68,6 +68,7 @@ fn unanswered_reservation_retains_transfer_and_seat() {
     let (tx, rx) = mpsc::channel();
     drop(rx);
     state.handle_message(WorkerSupervisorMessage::ReserveSeat {
+        capability_attempt: false,
         seat: "seat0".into(),
         lifecycle_id: "lost-reply".into(),
         result: tx,
@@ -104,6 +105,7 @@ fn queued_reservation_reply_dropped_after_send_keeps_capability() {
     let (root, _store, mut state) = setup();
     let (tx, rx) = mpsc::channel();
     state.handle_message(WorkerSupervisorMessage::ReserveSeat {
+        capability_attempt: false,
         seat: "seat0".into(),
         lifecycle_id: "queued-reply".into(),
         result: tx,
