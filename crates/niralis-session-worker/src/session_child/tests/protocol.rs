@@ -120,7 +120,7 @@ fn request(uid: u32) -> Vec<u8> {
 
 #[test]
 fn protocol_round_trip_preserves_probe_and_ready() {
-    assert_eq!(SESSION_CHILD_PROTOCOL_VERSION, 10);
+    assert_eq!(SESSION_CHILD_PROTOCOL_VERSION, 11);
     let request = SessionChildEnvelope {
         version: SESSION_CHILD_PROTOCOL_VERSION,
         message: SessionChildRequest::ApplyCredentials {
@@ -150,8 +150,9 @@ fn protocol_round_trip_preserves_probe_and_ready() {
 }
 
 #[test]
-fn sealed_probe_handoff_round_trips_without_changing_child_protocol_version() {
+fn sealed_probe_handoff_round_trips_with_versioned_contract() {
     let handoff = SessionProbeHandoff {
+        expected_verity: None,
         exec_plan: runtime().exec_plan,
         environment: valid_environment(),
         selinux_exec_context: None,
@@ -160,8 +161,8 @@ fn sealed_probe_handoff_round_trips_without_changing_child_protocol_version() {
     let decoded: SessionProbeHandoff =
         serde_json::from_slice(&encoded).expect("handoff should deserialize");
     assert_eq!(decoded, handoff);
-    assert_eq!(SESSION_CHILD_PROTOCOL_VERSION, 10);
-    assert_eq!(SESSION_EXEC_PROBE_VERSION, 3);
+    assert_eq!(SESSION_CHILD_PROTOCOL_VERSION, 11);
+    assert_eq!(SESSION_EXEC_PROBE_VERSION, 4);
 }
 
 #[test]
@@ -169,7 +170,7 @@ fn child_rejects_the_previous_private_protocol_version() {
     let mut payload = request(1000);
     let mut request: SessionChildEnvelope<SessionChildRequest> =
         serde_json::from_slice(&payload[..payload.len() - 1]).expect("request should parse");
-    request.version = 8;
+    request.version = 10;
     payload = serde_json::to_vec(&request).expect("request should serialize");
     payload.push(b'\n');
     let mut output = Vec::new();
@@ -214,8 +215,12 @@ fn child_core_writes_ready_from_observed_applied_credentials() {
     };
     let expectation = sealed_expectation(runtime());
     let mut output = Vec::new();
-    let code =
-        super::run_child_process_with_dropper(Cursor::new(request(1000)), &mut output, &dropper, 42);
+    let code = super::run_child_process_with_dropper(
+        Cursor::new(request(1000)),
+        &mut output,
+        &dropper,
+        42,
+    );
     assert_eq!(code, 0);
     assert_eq!(dropper.calls.load(Ordering::SeqCst), 1);
     assert_eq!(dropper.target.lock().unwrap().as_ref().unwrap().uid, 1000);
@@ -231,5 +236,8 @@ fn child_core_writes_ready_from_observed_applied_credentials() {
     assert_eq!(report.runtime_environment.session_desktop, "niri");
     assert_eq!(report.runtime_environment.seat, "seat0");
     assert_eq!(report.runtime_environment.vtnr, 1);
-    assert!(report.runtime_environment.forbidden_variables_present.is_empty());
+    assert!(report
+        .runtime_environment
+        .forbidden_variables_present
+        .is_empty());
 }

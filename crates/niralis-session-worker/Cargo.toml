@@ -22,6 +22,7 @@ required-features = ["worker-test-fixtures"]
 libc.workspace = true
 libloading.workspace = true
 niralis-auth.workspace = true
+niralis-discovery.workspace = true
 niralis-protocol.workspace = true
 niralis-session.workspace = true
 serde_json.workspace = true

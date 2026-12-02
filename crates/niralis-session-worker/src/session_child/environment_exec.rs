@@ -1,4 +1,3 @@
-
 struct ReadyResponsePayload {
     canonical_username: String,
     session_id: String,
@@ -9,10 +8,7 @@ struct ReadyResponsePayload {
     terminal_proof: Option<SessionChildTerminalProof>,
 }
 
-fn write_ready_response(
-    writer: &mut impl Write,
-    payload: ReadyResponsePayload,
-) -> i32 {
+fn write_ready_response(writer: &mut impl Write, payload: ReadyResponsePayload) -> i32 {
     let ReadyResponsePayload {
         canonical_username,
         session_id,
@@ -188,6 +184,8 @@ fn exec_probe(
         return Err(());
     }
     let handoff = SessionProbeHandoff {
+        // The capability transfer path is not wired yet; fail closed.
+        expected_verity: None,
         exec_plan: runtime.exec_plan.clone(),
         environment: runtime.environment.clone(),
         selinux_exec_context: runtime.selinux_exec_context.clone(),

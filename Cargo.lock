@@ -718,6 +718,7 @@ dependencies = [
  "libc",
  "libloading",
  "niralis-auth",
+ "niralis-discovery",
  "niralis-protocol",
  "niralis-session",
  "serde",
