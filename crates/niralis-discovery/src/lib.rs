@@ -1,6 +1,7 @@
 pub mod error;
 pub mod sessions;
 pub mod users;
+pub mod verified_executable;
 
 pub use error::DiscoveryError;
 pub use sessions::{
