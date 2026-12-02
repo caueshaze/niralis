@@ -141,19 +141,24 @@ impl PreparedSessionLaunch {
     /// The returned descriptor still requires transaction binding and transport.
     pub fn capture_verified_executable(
         &self,
-    ) -> Result<crate::verified_executable::VerifiedExecutable, DiscoveryError> {
+    ) -> Result<
+        crate::verified_executable::VerifiedExecutable,
+        crate::verified_executable::VerifiedCaptureError,
+    > {
         if self.launch_mode != LaunchMode::TrustedProfile {
-            return Err(DiscoveryError::SessionSelectionChanged);
+            return Err(crate::verified_executable::VerifiedCaptureError::Rejected);
         }
         self.active_authority
-            .ensure_active(self.authority_id, self.catalog_generation)?;
+            .ensure_active(self.authority_id, self.catalog_generation)
+            .map_err(|_| crate::verified_executable::VerifiedCaptureError::Rejected)?;
         let profile = self
             .profile
             .as_ref()
-            .ok_or(DiscoveryError::SessionSelectionChanged)?;
+            .ok_or(crate::verified_executable::VerifiedCaptureError::Rejected)?;
         let verified = super::profile::capture_verified_executable(profile)?;
         self.active_authority
-            .ensure_active(self.authority_id, self.catalog_generation)?;
+            .ensure_active(self.authority_id, self.catalog_generation)
+            .map_err(|_| crate::verified_executable::VerifiedCaptureError::Rejected)?;
         Ok(verified)
     }
 }

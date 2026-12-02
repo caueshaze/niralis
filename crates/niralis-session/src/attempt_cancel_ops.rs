@@ -1,10 +1,47 @@
 impl AttemptCancelState {
+    /// Install the captured FD under the same lock that linearizes cancellation.
+    /// Caller must have validated fs-verity and transaction binding; this is not
+    /// a production authorization to execute. A cancelled capture is closed here
+    /// before its recovery can be marked completed.
+    pub fn complete_executable_capture(
+        &self,
+        operation: u64,
+        fd: std::os::fd::OwnedFd,
+        verity_digest: [u8; 32],
+    ) -> Result<(), AttemptCancelError> {
+        let mut x = self
+            .inner
+            .lock()
+            .map_err(|_| AttemptCancelError::Terminal)?;
+        if x.operation != Some(operation) {
+            return Err(AttemptCancelError::IdentityMismatch);
+        }
+        if x.phase == AttemptCancelPhase::CancelAccepted {
+            drop(fd);
+            x.operation = None;
+            x.phase = AttemptCancelPhase::RecoveryCompleted;
+            return Err(AttemptCancelError::Terminal);
+        }
+        if x.phase != AttemptCancelPhase::ReserveInFlight || x.pending_executable.is_some() {
+            return Err(AttemptCancelError::InvalidTransition);
+        }
+        x.pending_executable = Some(PendingExecutable {
+            _fd: fd,
+            _verity_digest: verity_digest,
+        });
+        x.operation = None;
+        x.phase = AttemptCancelPhase::PreAdmission;
+        Ok(())
+    }
+
     pub fn ensure_pre_admission(&self) -> Result<(), AttemptCancelError> {
         let mut x = self
             .inner
             .lock()
             .map_err(|_| AttemptCancelError::Terminal)?;
-        if x.phase == AttemptCancelPhase::CancelAccepted && !x.effect_active && x.operation.is_none()
+        if x.phase == AttemptCancelPhase::CancelAccepted
+            && !x.effect_active
+            && x.operation.is_none()
         {
             x.worker_abort = None;
             x.pam_abort = None;
@@ -28,7 +65,8 @@ impl AttemptCancelState {
         if terminal(x.phase) || is_cancel_active(x.phase) {
             return Err(AttemptCancelError::Terminal);
         }
-        if x.operation.is_some()
+        if x.pending_executable.is_some()
+            || x.operation.is_some()
             || !matches!(
                 x.phase,
                 AttemptCancelPhase::PreAdmission | AttemptCancelPhase::PayloadPreparationInFlight
