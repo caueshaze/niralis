@@ -252,4 +252,76 @@ mod tests {
         assert_eq!(s.phase(), AttemptCancelPhase::RecoveryIndeterminate);
         assert!(s.authorize_commit().is_err());
     }
+    #[test]
+    fn transfer_requires_matching_attempt_live_worker_and_never_confirms_unproved_disposal() {
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixDatagram;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let s = state();
+        let fd: OwnedFd = tempfile::tempfile().unwrap().into();
+        s.begin_operation(121).unwrap();
+        s.complete_executable_capture(121, fd, [8; 32]).unwrap();
+        let (sender, receiver) = UnixDatagram::pair().unwrap();
+        let other = AttemptCancelIdentity::new(1, 1).unwrap();
+        assert_eq!(
+            s.send_executable_to_worker(other, &sender, &[5; 32]),
+            Err(AttemptCancelError::IdentityMismatch)
+        );
+        assert_eq!(
+            s.send_executable_to_worker(s.identity(), &sender, &[5; 32]),
+            Err(AttemptCancelError::InvalidTransition)
+        );
+        s.begin_reservation_with_executable(122).unwrap();
+        s.complete_operation(122, true).unwrap();
+        s.begin_spawn(123).unwrap();
+        let aborted = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&aborted);
+        s.complete_spawn(
+            123,
+            true,
+            Some(Arc::new(move || {
+                observed.fetch_add(1, Ordering::SeqCst);
+            })),
+        )
+        .unwrap();
+        assert_eq!(
+            s.send_executable_to_worker(s.identity(), &sender, &[5; 32]),
+            Ok([8; 32])
+        );
+        assert_eq!(
+            s.send_executable_to_worker(s.identity(), &sender, &[5; 32]),
+            Err(AttemptCancelError::InvalidTransition)
+        );
+        let received = crate::capability_transport::receive(&receiver, &[5; 32]).unwrap();
+        assert_eq!(s.request_cancel(), CancellationRequest::Accepted);
+        assert_eq!(aborted.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            s.confirm_recovery(RecoveryOutcome::Completed),
+            Err(AttemptCancelError::InvalidTransition)
+        );
+        drop(received);
+        s.confirm_recovery(RecoveryOutcome::Indeterminate).unwrap();
+        assert_eq!(s.phase(), AttemptCancelPhase::RecoveryIndeterminate);
+    }
+    #[test]
+    fn failed_transfer_does_not_create_remote_reference() {
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixDatagram;
+        let s = state();
+        let fd: OwnedFd = tempfile::tempfile().unwrap().into();
+        s.begin_operation(131).unwrap();
+        s.complete_executable_capture(131, fd, [6; 32]).unwrap();
+        s.begin_reservation_with_executable(132).unwrap();
+        s.complete_operation(132, true).unwrap();
+        s.begin_spawn(133).unwrap();
+        s.complete_spawn(133, true, Some(Arc::new(|| {}))).unwrap();
+        let (unconnected, peer) = UnixDatagram::pair().unwrap();
+        drop(peer);
+        assert_eq!(
+            s.send_executable_to_worker(s.identity(), &unconnected, &[3; 32]),
+            Err(AttemptCancelError::InvalidTransition)
+        );
+        assert_eq!(s.request_cancel(), CancellationRequest::Accepted);
+        assert_eq!(s.confirm_recovery(RecoveryOutcome::Completed), Ok(()));
+    }
 }
