@@ -6,6 +6,8 @@ fn supervisor_outcome_classifiers_mark_disconnect_and_timeout_indeterminate() {
         sender: _cancel_tx,
         join: Mutex::new(None),
         retained_capability_cleanup: Mutex::new(Vec::new()),
+        unresolved_cleanup: Mutex::new(Vec::new()),
+        unsent_cleanup_authorities: Mutex::new(Vec::new()),
     };
     assert!(matches!(
         dead_supervisor.reserve_seat_outcome("seat0", "life-1"),
@@ -17,6 +19,8 @@ fn supervisor_outcome_classifiers_mark_disconnect_and_timeout_indeterminate() {
         sender: timeout_tx,
         join: Mutex::new(None),
         retained_capability_cleanup: Mutex::new(Vec::new()),
+        unresolved_cleanup: Mutex::new(Vec::new()),
+        unsent_cleanup_authorities: Mutex::new(Vec::new()),
     };
     let reader = std::thread::spawn(move || {
         if let Ok(WorkerSupervisorMessage::ReserveSeat { result, .. }) = timeout_rx.recv() {
@@ -57,6 +61,8 @@ fn supervisor_outcome_classifiers_mark_disconnect_and_timeout_indeterminate() {
         sender: ok_tx,
         join: Mutex::new(None),
         retained_capability_cleanup: Mutex::new(Vec::new()),
+        unresolved_cleanup: Mutex::new(Vec::new()),
+        unsent_cleanup_authorities: Mutex::new(Vec::new()),
     };
     let lease2 = {
         let mut reg = supervisor_loop::admission::SeatRegistry::default();
@@ -319,10 +325,12 @@ fn retained_capability_blocks_seat_until_reap_and_supervisor_cleanup() {
         sender: tx,
         join: Mutex::new(None),
         retained_capability_cleanup: Mutex::new(Vec::new()),
+        unresolved_cleanup: Mutex::new(Vec::new()),
+        unsent_cleanup_authorities: Mutex::new(Vec::new()),
     });
     let reg_for_thread = Arc::clone(&registry);
     let responder = std::thread::spawn(move || {
-        if let Ok(WorkerSupervisorMessage::AbortPending { lease, result, .. }) =
+        if let Ok(WorkerSupervisorMessage::AbortPendingTracked { lease, result }) =
             rx.recv_timeout(Duration::from_secs(5))
         {
             let outcome = reg_for_thread.lock().unwrap().cancel(
@@ -339,11 +347,11 @@ fn retained_capability_blocks_seat_until_reap_and_supervisor_cleanup() {
         expected_clean: false,
         worker_exit_status: None,
     });
-    let mut attempt = WorkerAttempt::fixture_sent_capability(
-        Arc::clone(&child), sender, state.identity());
+    let mut attempt =
+        WorkerAttempt::fixture_sent_capability(Arc::clone(&child), sender, state.identity());
     let held = child.lock().unwrap();
-    let (outcome, result) = abort_attempt_and_rollback_pending(
-        &mut attempt, &mut guard, &state, true);
+    let (outcome, result) =
+        abort_attempt_and_rollback_pending(&mut attempt, &mut guard, &state, true);
     assert_eq!(outcome, crate::RecoveryOutcome::Indeterminate);
     assert_eq!(result, Err(SessionError::WorkerRecoveryIncomplete));
     assert!(guard.is_none());
@@ -352,11 +360,16 @@ fn retained_capability_blocks_seat_until_reap_and_supervisor_cleanup() {
         supervisor.retained_capability_cleanup.lock().unwrap().len(),
         1
     );
-    assert!(registry.lock().unwrap().reserve(
-        "seat0", "competing".into(),
-        supervisor_loop::admission::RecoveryAdmissionState::Clear,
-        CapturedPreviousVt { number: 1 },
-    ).is_err());
+    assert!(registry
+        .lock()
+        .unwrap()
+        .reserve(
+            "seat0",
+            "competing".into(),
+            supervisor_loop::admission::RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 },
+        )
+        .is_err());
     assert!(state
         .confirm_recovery(crate::RecoveryOutcome::Completed)
         .is_err());
@@ -367,10 +380,15 @@ fn retained_capability_blocks_seat_until_reap_and_supervisor_cleanup() {
         .lock()
         .unwrap()
         .is_empty());
-    assert!(registry.lock().unwrap().reserve(
-        "seat0", "after-cleanup".into(),
-        supervisor_loop::admission::RecoveryAdmissionState::Clear,
-        CapturedPreviousVt { number: 1 },
-    ).is_ok());
+    assert!(registry
+        .lock()
+        .unwrap()
+        .reserve(
+            "seat0",
+            "after-cleanup".into(),
+            supervisor_loop::admission::RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 },
+        )
+        .is_ok());
     responder.join().unwrap();
 }

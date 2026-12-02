@@ -1273,7 +1273,23 @@ impl AdmissionLease {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::launcher) struct PendingCleanupIdentity {
+    seat: String,
+    lifecycle_id: String,
+    generation: u64,
+    attempt_id: u64,
+}
+
 impl PendingLifecycleLease {
+    pub(in crate::launcher) fn cleanup_identity(&self) -> PendingCleanupIdentity {
+        PendingCleanupIdentity {
+            seat: self.seat.clone(),
+            lifecycle_id: self.lifecycle_id.clone(),
+            generation: self.generation,
+            attempt_id: self.attempt_id,
+        }
+    }
     pub(super) fn lifecycle_id(&self) -> &str {
         &self.lifecycle_id
     }

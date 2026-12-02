@@ -246,9 +246,76 @@ fn await_cancel_admission_confirmation(
 include!("cancellation_confirmation_tests.rs");
 
 impl WorkerSupervisor {
-    /// Retry retained pre-PAM capability cleanups. No retry is issued after an
-    /// unconfirmed supervisor rollback, since its outcome may already exist.
+    // Only the profile capability cleanup uses this tracked protocol. Results
+    // live in the supervisor process and are not proof across a restart.
+    fn tracked_capability_abort(&self, lease: supervisor_loop::admission::PendingLifecycleLease) {
+        let identity = lease.cleanup_identity();
+        let (result, receiver) = mpsc::channel();
+        let sent = match self
+            .sender
+            .send(WorkerSupervisorMessage::AbortPendingTracked { lease, result })
+        {
+            Ok(()) => true,
+            Err(error) => {
+                if let WorkerSupervisorMessage::AbortPendingTracked { lease, .. } = error.0 {
+                    self.unsent_cleanup_authorities
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(lease);
+                }
+                false
+            }
+        };
+        let completed = sent && matches!(receiver.recv_timeout(Duration::from_secs(7)), Ok(Ok(())));
+        if !completed {
+            let mut unresolved = self
+                .unresolved_cleanup
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !unresolved.contains(&identity) {
+                unresolved.push(identity);
+            }
+        }
+    }
+
+    fn retry_unresolved_cleanup(&self) {
+        let pending = {
+            let mut unresolved = self
+                .unresolved_cleanup
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *unresolved)
+        };
+        let mut remaining = Vec::new();
+        for identity in pending {
+            let (result, receiver) = mpsc::channel();
+            let sent = self
+                .sender
+                .send(WorkerSupervisorMessage::QueryPendingCleanup {
+                    identity: identity.clone(),
+                    resume: true,
+                    result,
+                })
+                .is_ok();
+            let completed = sent
+                && matches!(
+                    receiver.recv_timeout(Duration::from_secs(7)),
+                    Ok(Some(Ok(())))
+                );
+            if !completed {
+                remaining.push(identity);
+            }
+        }
+        self.unresolved_cleanup
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(remaining);
+    }
+
+    /// Reconcile previously uncertain outcomes before retrying newly reaped
+    /// pre-PAM workers. No consumed rollback lease is sent twice.
     fn retry_retained_capability_cleanup(&self) {
+        self.retry_unresolved_cleanup();
         let entries = {
             let mut retained = self
                 .retained_capability_cleanup
@@ -271,9 +338,9 @@ impl WorkerSupervisor {
             }
             entry.transaction.consume_failed_conversation();
             if let Ok(lease) = entry.transaction.pending_lease() {
-                // The supervisor remains the authority for release; do not
-                // claim completion when its response is failed or missing.
-                let _ = self.abort_pending_outcome(lease, false, None);
+                // The identity remains queryable if the reply is lost; a
+                // missing result is never interpreted as successful cleanup.
+                self.tracked_capability_abort(lease);
             }
         }
         self.retained_capability_cleanup
