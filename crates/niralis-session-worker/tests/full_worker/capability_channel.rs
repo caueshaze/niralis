@@ -1,5 +1,5 @@
 #[test]
-fn profile_capability_reaches_real_worker_and_is_discarded_before_pam() {
+fn profile_worker_rejects_without_consuming_queued_capability() {
     use niralis_session::{
         LoginRequestBinding, SerializedFileIdentity, SessionPlanDigestAlgorithm,
         TrustedProfileExecContract, WorkerTransactionIdentity,
@@ -82,7 +82,6 @@ fn profile_capability_reaches_real_worker_and_is_discarded_before_pam() {
     let supervisor = duplicate_inherited_fd(child_supervisor.as_raw_fd());
     let capability = duplicate_inherited_fd(child_capability.as_raw_fd());
     drop(child_supervisor);
-    drop(child_capability);
     let supervisor_fd = supervisor.as_raw_fd();
     let capability_fd = capability.as_raw_fd();
     let mut command = Command::new(env!("CARGO_BIN_EXE_fixture-full-worker"));
@@ -118,9 +117,11 @@ fn profile_capability_reaches_real_worker_and_is_discarded_before_pam() {
     let fd: OwnedFd = tempfile::tempfile().unwrap().into();
     niralis_session::capability_transport::send(&parent_capability, &fd, &binding).unwrap();
     drop(fd);
-    niralis_session::capability_transport::read_discard_receipt(&parent_capability, &binding)
-        .unwrap();
     let output = child.wait_with_output().unwrap();
+    // The worker must not receive the queued executable capability.
+    let untouched =
+        niralis_session::capability_transport::receive(&child_capability, &binding).unwrap();
+    drop(untouched);
     drop(parent_supervisor);
     assert!(!output.status.success());
     let response: WorkerEnvelope<WorkerResponse> = serde_json::from_slice(&output.stdout).unwrap();

@@ -39,6 +39,46 @@ mod deferred_request_tests {
         assert!(seen.exists());
     }
     #[test]
+    fn profile_spawn_does_not_install_worker_capability_channel() {
+        use crate::exec_plan_worker_contract_tests::{profile_plan, req_binding, tx_identity};
+        let root = tempfile::tempdir().unwrap();
+        let worker = root.path().join("worker.sh");
+        std::fs::write(&worker, "#!/bin/sh\ntest \"${NIRALIS_WORKER_CAPABILITY_FD:-absent}\" = absent || exit 1\nIFS= read -r line\n").unwrap();
+        std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let conn = req_binding();
+        let tx = tx_identity();
+        let mut plan = profile_plan();
+        plan.bind_worker_transaction(&tx, Some(&conn)).unwrap();
+        let request = WorkerRequest::PamSession(crate::WorkerPamSessionRequest {
+            request: crate::SessionRequest {
+                username: "fixture".into(),
+                session: SessionInfo {
+                    id: "niri".into(),
+                    name: "Niri".into(),
+                    kind: SessionKind::Wayland,
+                },
+            },
+            connection: Some(conn),
+            launch_plan: Box::new(plan),
+            expected_launch_mode: crate::SessionExecPlanMode::TrustedProfile,
+            pam_service: "fixture".into(),
+            password: crate::WorkerSecret::new("x".into()),
+            session_child_path: Box::new("/child".into()),
+            session_probe_path: Box::new("/probe".into()),
+            control_path: Box::new("".into()),
+            worker_id: "tx-lifecycle-1".into(),
+            launcher_pid: std::process::id(),
+            transaction: Box::new(tx),
+        });
+        let env = vec![(crate::WORKER_CAPABILITY_FD_ENV.to_string(), "6".to_string())];
+        let mut attempt = WorkerAttempt::spawn(&worker, &env, request, false).unwrap();
+        assert!(attempt.capability_channel.is_none());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        attempt.wait_writer(deadline).unwrap();
+        assert!(attempt.wait_child(deadline).unwrap().unwrap().success());
+    }
+
+    #[test]
     fn spawn_worker_inherits_capability_channel_only_when_requested() {
         use std::os::unix::net::UnixDatagram;
         let root = tempfile::tempdir().unwrap();
@@ -137,7 +177,9 @@ mod verified_reap_tests {
             .unwrap();
         assert!(attempt.send_profile_capability(&state).is_err());
         let (socket, binding) = attempt.capability_channel.as_ref().unwrap();
-        state.send_executable_to_worker(state.identity(), socket, binding).unwrap();
+        state
+            .send_executable_to_worker(state.identity(), socket, binding)
+            .unwrap();
         attempt.capability_sent_identity = Some(state.identity());
         assert!(state.remote_executable_unconfirmed());
         assert_eq!(state.request_cancel(), crate::CancellationRequest::Accepted);

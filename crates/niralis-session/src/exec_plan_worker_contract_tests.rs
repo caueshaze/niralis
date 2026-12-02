@@ -6,7 +6,7 @@ use crate::{
     WORKER_TRANSACTION_STAGE_RESERVED,
 };
 
-fn req_binding() -> LoginRequestBinding {
+pub(crate) fn req_binding() -> LoginRequestBinding {
     LoginRequestBinding {
         connection_id: "conn-1".into(),
         connection_epoch: 1,
@@ -15,7 +15,7 @@ fn req_binding() -> LoginRequestBinding {
     }
 }
 
-fn tx_identity() -> WorkerTransactionIdentity {
+pub(crate) fn tx_identity() -> WorkerTransactionIdentity {
     WorkerTransactionIdentity {
         transaction_id: "tx-lifecycle-1".into(),
         admission_attempt_id: 9,
@@ -26,7 +26,7 @@ fn tx_identity() -> WorkerTransactionIdentity {
     }
 }
 
-fn profile_plan() -> SessionExecPlan {
+pub(crate) fn profile_plan() -> SessionExecPlan {
     SessionExecPlan::trusted_profile(
         b"/usr/share/wayland-sessions/niri.desktop".to_vec(),
         TrustedProfileExecContract {
