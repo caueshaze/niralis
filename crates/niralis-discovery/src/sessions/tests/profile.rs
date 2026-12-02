@@ -62,6 +62,8 @@ fn explicit_profile_is_registered_bound_and_preserves_argv() {
         panic!("expected trusted profile payload");
     };
     assert_eq!(prepared_launch.launch_mode(), LaunchMode::TrustedProfile);
+    // The fixture has no operational root or fs-verity; no capability may escape.
+    assert!(prepared_launch.capture_verified_executable().is_err());
     assert_eq!(prepared_launch.profile().unwrap().id(), "test-profile");
     assert_eq!(prepared_launch.argv()[1], "argument with spaces");
     assert_eq!(prepared_launch.argv()[2], "$HOME && ; 'x'");
@@ -80,6 +82,7 @@ fn explicit_profile_is_registered_bound_and_preserves_argv() {
     };
     assert_eq!(trad.argv()[1], "--desktop");
     assert!(trad.profile().is_none());
+    assert!(trad.capture_verified_executable().is_err());
 }
 
 #[test]
