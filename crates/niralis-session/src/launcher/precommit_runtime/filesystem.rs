@@ -58,8 +58,10 @@ pub(crate) fn load_records(
 }
 
 pub(crate) fn validate_record(record: &PreCommitRuntimeRecord) -> io::Result<()> {
-    if record.format_version != PRECOMMIT_FORMAT_VERSION
-        || record.transaction_id.is_empty()
+    if !matches!(
+        (record.format_version, record.capability_attempt),
+        (PRECOMMIT_FORMAT_VERSION, false) | (CAPABILITY_PRECOMMIT_FORMAT_VERSION, true)
+    ) || record.transaction_id.is_empty()
         || record.lifecycle_id.is_empty()
         || record.transaction_id != record.lifecycle_id
         || record.admission_attempt_id == 0

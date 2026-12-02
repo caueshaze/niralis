@@ -3,6 +3,7 @@ use std::fs::File;
 use std::path::PathBuf;
 
 pub(crate) const PRECOMMIT_FORMAT_VERSION: u32 = 1;
+pub(crate) const CAPABILITY_PRECOMMIT_FORMAT_VERSION: u32 = 2;
 pub(crate) const MAX_PRECOMMIT_RECORD_BYTES: u64 = 32 * 1024;
 pub(crate) const DEFAULT_PRECOMMIT_RUNTIME_DIR: &str = "/run/niralis-admission/records";
 pub(crate) const DEFAULT_PRECOMMIT_RUNTIME_LOCK: &str = "/run/niralis-admission/admission.lock";
@@ -25,6 +26,10 @@ pub(crate) struct PreCommitRuntimeRecord {
     pub(crate) sequence: u64,
     #[serde(default)]
     pub(crate) handoff_committed: bool,
+    // Version 2 is intentionally rejected by older readers; it must never be
+    // silently interpreted as an ordinary PID-only recovery record.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) capability_attempt: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

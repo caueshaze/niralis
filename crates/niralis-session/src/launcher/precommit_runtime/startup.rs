@@ -22,6 +22,14 @@ impl PreCommitRuntimeStore {
         };
         let records = self.records.values().cloned().collect::<Vec<_>>();
         for record in records {
+            // A worker PID or ledger entry alone does not prove that no other
+            // process still has an executable capability. Retain the durable
+            // record and block admission until a future authoritative policy.
+            if record.capability_attempt {
+                self.startup_quarantined_seats.insert(record.seat.clone());
+                summary.quarantined += 1;
+                continue;
+            }
             if record.boot_id != current_boot {
                 summary.cleared +=
                     usize::from(self.remove_record_by_id(&record.lifecycle_id).is_ok());

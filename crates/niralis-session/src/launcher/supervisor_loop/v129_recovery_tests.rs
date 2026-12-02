@@ -490,3 +490,69 @@ fn disconnected_supervisor_retains_unsent_cleanup_authority() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+#[test]
+fn capability_reservation_requires_durable_store_and_survives_restart_unsent() {
+    let mut no_store = SupervisorLoopState::new(
+        SeatRegistry::default(),
+        Arc::new(SupervisorFixtureRecoveryProvider::successful()),
+        Arc::new(LinuxRecoveryAdminHost),
+        None,
+        None,
+    );
+    assert!(no_store
+        .reserve_seat_with_capability("seat0".into(), "no-ledger".into(), true)
+        .is_err());
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("admission");
+    let lock = temp.path().join("lock");
+    {
+        let store = Arc::new(Mutex::new(
+            PreCommitRuntimeStore::open(&dir, &lock).unwrap(),
+        ));
+        let ledger = Arc::new(Mutex::new(
+            PersistentRecoveryLedger::open(
+                temp.path().join("recovery"),
+                temp.path().join("recovery.lock"),
+            )
+            .unwrap(),
+        ));
+        let mut state = SupervisorLoopState::new(
+            SeatRegistry::default(),
+            Arc::new(SupervisorFixtureRecoveryProvider::successful()),
+            Arc::new(LinuxRecoveryAdminHost),
+            Some(ledger),
+            Some(store),
+        );
+        let authority = state
+            .reserve_seat_with_capability("seat0".into(), "profile-unsent".into(), true)
+            .unwrap();
+        assert!(dir.join("profile-unsent.json").exists());
+        drop(authority); // abrupt process loss: no rollback was delivered
+    }
+    let mut store = PreCommitRuntimeStore::open(&dir, &lock).unwrap();
+    let summary = store.reconcile_startup(None);
+    assert_eq!(summary.quarantined, 1);
+    assert!(store.seat_startup_quarantined("seat0"));
+    assert!(dir.join("profile-unsent.json").exists());
+    let ledger = Arc::new(Mutex::new(
+        PersistentRecoveryLedger::open(
+            temp.path().join("recovery"),
+            temp.path().join("recovery.lock"),
+        )
+        .unwrap(),
+    ));
+    let mut restarted = SupervisorLoopState::new(
+        SeatRegistry::default(),
+        Arc::new(SupervisorFixtureRecoveryProvider::successful()),
+        Arc::new(LinuxRecoveryAdminHost),
+        Some(ledger),
+        Some(Arc::new(Mutex::new(store))),
+    );
+    assert!(restarted
+        .reserve_seat_with_capability("seat0".into(), "competing".into(), true)
+        .is_err());
+    assert!(restarted
+        .reserve_seat("seat0".into(), "traditional-competitor".into())
+        .is_err());
+}

@@ -10,7 +10,7 @@ fn supervisor_outcome_classifiers_mark_disconnect_and_timeout_indeterminate() {
         unsent_cleanup_authorities: Mutex::new(Vec::new()),
     };
     assert!(matches!(
-        dead_supervisor.reserve_seat_outcome("seat0", "life-1"),
+        dead_supervisor.reserve_seat_outcome("seat0", "life-1", false),
         SupervisorCallOutcome::Failed(SessionError::WorkerIoFailed)
     ));
 
@@ -28,7 +28,7 @@ fn supervisor_outcome_classifiers_mark_disconnect_and_timeout_indeterminate() {
         }
     });
     assert!(matches!(
-        timeout_supervisor.reserve_seat_outcome("seat0", "life-1"),
+        timeout_supervisor.reserve_seat_outcome("seat0", "life-1", false),
         SupervisorCallOutcome::Indeterminate
     ));
     reader.join().unwrap();

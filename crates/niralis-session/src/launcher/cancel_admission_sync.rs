@@ -24,11 +24,13 @@ impl WorkerSupervisor {
         &self,
         seat: &str,
         lifecycle_id: &str,
+        capability_attempt: bool,
     ) -> SupervisorCallOutcome<supervisor_loop::admission::AdmissionLease> {
         let (result, receiver) = mpsc::channel();
         if self
             .sender
             .send(WorkerSupervisorMessage::ReserveSeat {
+                capability_attempt,
                 seat: seat.to_owned(),
                 lifecycle_id: lifecycle_id.to_owned(),
                 result,
