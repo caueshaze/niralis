@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::os::fd::FromRawFd;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::Path;
 use std::process::{Child, ChildStdout, ExitStatus};
 use std::sync::mpsc::Receiver;
@@ -18,6 +18,7 @@ pub(crate) struct WorkerAttempt {
     child: Arc<Mutex<Child>>,
     retained_by_supervisor: bool,
     supervisor_channel: Option<UnixStream>,
+    capability_channel: Option<(UnixDatagram, [u8; 32])>,
     fixture_supervisor_transport: Option<FixtureSupervisorTransportHandle>,
     pending_writer: Option<(ChildStdin, WorkerRequest)>,
     writer: Option<JoinHandle<()>>,
@@ -90,7 +91,11 @@ impl WorkerAttempt {
             .expect("worker supervisor channel ownership exists")
     }
 
-    #[cfg(any(test, feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
+    #[cfg(any(
+        test,
+        feature = "integration-test-control",
+        feature = "supervisor-test-fixtures"
+    ))]
     pub(crate) fn take_fixture_supervisor_transport(
         &mut self,
     ) -> Option<FixtureSupervisorTransportHandle> {
@@ -131,10 +136,29 @@ impl WorkerAttempt {
         request: WorkerRequest,
         fixture_supervisor_transport: bool,
     ) -> Result<Self, SessionError> {
+        let capability_binding = match &request {
+            WorkerRequest::PamSession(pam)
+                if pam.expected_launch_mode == crate::SessionExecPlanMode::TrustedProfile =>
+            {
+                Some(
+                    crate::capability_transport::worker_binding(pam)
+                        .map_err(|_| SessionError::WorkerProtocolFailed)?,
+                )
+            }
+            _ => None,
+        };
+        let (capability_parent, capability_child) = if capability_binding.is_some() {
+            let (parent, child) =
+                UnixDatagram::pair().map_err(|_| SessionError::WorkerSpawnFailed)?;
+            (Some(parent), Some(child))
+        } else {
+            (None, None)
+        };
         let (mut child, supervisor_channel, fixture_transport) = spawn_worker(
             worker_path,
             worker_environment,
             fixture_supervisor_transport,
+            capability_child.as_ref(),
         )?;
         let stdin = child.stdin.take().ok_or(SessionError::WorkerIoFailed)?;
         let stdout = child.stdout.take().ok_or(SessionError::WorkerIoFailed)?;
@@ -146,6 +170,7 @@ impl WorkerAttempt {
             child: Arc::new(Mutex::new(child)),
             retained_by_supervisor: false,
             supervisor_channel: Some(supervisor_channel),
+            capability_channel: capability_parent.zip(capability_binding),
             fixture_supervisor_transport: fixture_transport,
             pending_writer: Some((stdin, request)),
             writer: None,
@@ -156,13 +181,29 @@ impl WorkerAttempt {
         })
     }
 
+    /// The v16 socket is present, but production sending stays closed until
+    /// reaping and pending-seat retention can prove remote FD disposal.
+    pub(crate) fn send_profile_capability(
+        &mut self,
+        _state: &crate::AttemptCancelState,
+    ) -> Result<(), SessionError> {
+        let _channel = self
+            .capability_channel
+            .as_ref()
+            .ok_or(SessionError::WorkerProtocolFailed)?;
+        Err(SessionError::WorkerRecoveryIncomplete)
+    }
+
     pub(crate) fn wait_writer(&mut self, deadline: Instant) -> Result<(), SessionError> {
         if let Some((stdin, request)) = self.pending_writer.take() {
             let (writer, receiver) = spawn_writer(stdin, request);
             self.writer = Some(writer);
             self.writer_rx = Some(receiver);
         }
-        let receiver = self.writer_rx.as_ref().ok_or(SessionError::WorkerIoFailed)?;
+        let receiver = self
+            .writer_rx
+            .as_ref()
+            .ok_or(SessionError::WorkerIoFailed)?;
         wait_thread_result(receiver, deadline, &self.child)
     }
 
@@ -173,7 +214,10 @@ impl WorkerAttempt {
         wait_thread_result(&self.reader_rx, deadline, &self.child)
     }
 
-    pub(crate) fn wait_child(&mut self, deadline: Instant) -> Result<Option<ExitStatus>, SessionError> {
+    pub(crate) fn wait_child(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<Option<ExitStatus>, SessionError> {
         wait_for_exit(&self.child, deadline).map(Some)
     }
 

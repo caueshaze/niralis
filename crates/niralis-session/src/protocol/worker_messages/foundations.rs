@@ -5,14 +5,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::{LogindSessionId, SessionRequest, StartedSession, WorkerSecret};
 
-/// Version 15 requires an independently selected launch mode in PAM requests.
-pub const WORKER_PROTOCOL_VERSION: u32 = 15;
+/// Version 16 reserves a dedicated capability channel for trusted profiles.
+pub const WORKER_PROTOCOL_VERSION: u32 = 16;
 pub const MAX_WORKER_MESSAGE_BYTES: usize = 64 * 1024;
 /// Version 8 transfers final VT disallocation to the supervisor after the
 /// worker has durably prepared and relinquished its target-terminal handle.
 pub const WORKER_CONTROL_PROTOCOL_VERSION: u32 = 8;
 pub const MAX_WORKER_CONTROL_MESSAGE_BYTES: usize = 4096;
 /// Private inherited descriptor used for supervisor lifecycle traffic; stdin remains a one-shot WorkerRequest transport and is expected to reach EOF.
+pub const WORKER_CAPABILITY_FD_ENV: &str = "NIRALIS_WORKER_CAPABILITY_FD";
 pub const WORKER_SUPERVISOR_FD_ENV: &str = "NIRALIS_WORKER_SUPERVISOR_FD";
 pub const FIXTURE_SUPERVISOR_TRANSPORT_ENV: &str = "NIRALIS_FIXTURE_SUPERVISOR_TRANSPORT";
 pub const FIXTURE_SUPERVISOR_READ_FD_ENV: &str = "NIRALIS_FIXTURE_SUPERVISOR_READ_FD";

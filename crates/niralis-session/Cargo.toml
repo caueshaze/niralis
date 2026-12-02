@@ -16,6 +16,7 @@ libloading.workspace = true
 niralis-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 thiserror.workspace = true
 tracing.workspace = true
 zeroize.workspace = true

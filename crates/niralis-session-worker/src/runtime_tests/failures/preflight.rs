@@ -1,4 +1,3 @@
-
 #[test]
 fn pam_worker_rejects_an_inherited_logind_session_before_pam_or_vt() {
     struct ExistingSessionLogind;
@@ -147,7 +146,10 @@ fn pam_worker_rejects_mismatched_and_blocked_trusted_profile_before_nss_or_pam()
 
     let mut stripped_json = serde_json::to_value(&matched_plan).unwrap();
     stripped_json.as_object_mut().unwrap().remove("mode");
-    stripped_json.as_object_mut().unwrap().remove("trusted_profile");
+    stripped_json
+        .as_object_mut()
+        .unwrap()
+        .remove("trusted_profile");
     let stripped_plan = serde_json::from_value(stripped_json).unwrap();
     for (tx, plan) in [
         (mismatched_identity, matched_plan.clone()),
@@ -211,4 +213,57 @@ fn pam_worker_rejects_mismatched_and_blocked_trusted_profile_before_nss_or_pam()
         assert_eq!(state.open_calls.load(Ordering::SeqCst), 0);
         assert_eq!(state.child_calls.load(Ordering::SeqCst), 0);
     }
+}
+
+#[test]
+fn worker_v16_rejects_v15_before_nss_or_pam() {
+    let mut old = request();
+    old.version = 15;
+    let mut reader = Cursor::new(format!("{}\n", serde_json::to_string(&old).unwrap()));
+    let mut writer = Vec::new();
+    let state = TrackingState::default();
+    let result = run_worker_process_with_dependencies(
+        &mut reader,
+        &mut writer,
+        WorkerDependencies {
+            authenticator_factory: &StubFactory {
+                state: state.clone(),
+                auth_result: Ok(()),
+                open_ok: true,
+                open_panics: false,
+                pam_username: "caue",
+            },
+            identity_resolver: &StubIdentityResolver {
+                state: state.clone(),
+                result: Ok(identity()),
+                last_username: Arc::new(Mutex::new(None)),
+            },
+            supplementary_groups_resolver: &StubGroupsResolver {
+                state: state.clone(),
+                result: Ok(vec![]),
+                last_username: Arc::new(Mutex::new(None)),
+            },
+            session_child_runner_factory: &StubChildFactory {
+                state: state.clone(),
+                result: Ok(()),
+            },
+            logind_resolver: &StubLogind::default(),
+            virtual_terminal_allocator: &StubVtAllocator,
+            runtime_dir_validator: &StubRuntimeDirValidator,
+            selinux_context_manager: &StubSelinux,
+            payload_scope_manager: &StubPayloadScopeManager,
+            launch_phase_gate: &crate::runtime::NoopLaunchPhaseGate,
+        },
+    );
+    assert!(result.is_err());
+    let response: WorkerEnvelope<WorkerResponse> =
+        serde_json::from_slice(&writer[..writer.len() - 1]).unwrap();
+    assert!(matches!(
+        response.message,
+        WorkerResponse::Rejected {
+            code: niralis_session::WorkerErrorCode::UnsupportedVersion
+        }
+    ));
+    assert_eq!(state.authenticate_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(state.child_calls.load(Ordering::SeqCst), 0);
 }
