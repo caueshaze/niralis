@@ -1,0 +1,146 @@
+//! Experimental single-use FD transfer over an already authenticated private
+//! Unix datagram socket. This is not connected to production profile launches.
+use std::io;
+use std::mem::{size_of, zeroed};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::net::UnixDatagram;
+
+const VERSION: u8 = 1;
+const FRAME: usize = 33;
+
+/// Transfer a descriptor with a caller-provided, transaction-scoped binding.
+/// The receiver must additionally verify the file and the active authority.
+pub fn send(socket: &UnixDatagram, fd: &OwnedFd, binding: &[u8; 32]) -> io::Result<()> {
+    let mut frame = [0u8; FRAME];
+    frame[0] = VERSION;
+    frame[1..].copy_from_slice(binding);
+    let mut iov = libc::iovec {
+        iov_base: frame.as_mut_ptr().cast(),
+        iov_len: frame.len(),
+    };
+    // usize alignment satisfies cmsghdr alignment.
+    let mut control = [0usize; 8];
+    let mut msg: libc::msghdr = unsafe { zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.as_mut_ptr().cast();
+    msg.msg_controllen = unsafe { libc::CMSG_SPACE(size_of::<libc::c_int>() as u32) as usize };
+    unsafe {
+        let cmsg = libc::CMSG_FIRSTHDR(&msg);
+        (*cmsg).cmsg_level = libc::SOL_SOCKET;
+        (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+        (*cmsg).cmsg_len = libc::CMSG_LEN(size_of::<libc::c_int>() as u32) as usize;
+        std::ptr::write_unaligned(libc::CMSG_DATA(cmsg).cast::<libc::c_int>(), fd.as_raw_fd());
+        let n = libc::sendmsg(socket.as_raw_fd(), &msg, libc::MSG_NOSIGNAL);
+        if n < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if n as usize != FRAME {
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "partial capability frame",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Receive precisely one descriptor. Every received descriptor is closed on error.
+pub fn receive(socket: &UnixDatagram, expected: &[u8; 32]) -> io::Result<OwnedFd> {
+    let mut frame = [0u8; FRAME];
+    let mut iov = libc::iovec {
+        iov_base: frame.as_mut_ptr().cast(),
+        iov_len: frame.len(),
+    };
+    let mut control = [0usize; 32];
+    let mut msg: libc::msghdr = unsafe { zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.as_mut_ptr().cast();
+    msg.msg_controllen = size_of::<[usize; 32]>();
+    let n = unsafe { libc::recvmsg(socket.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC) };
+    if n < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut descriptors = Vec::new();
+    let mut unexpected = false;
+    unsafe {
+        let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
+        while !cmsg.is_null() {
+            let len = (*cmsg).cmsg_len;
+            let base = libc::CMSG_LEN(0) as usize;
+            if len < base {
+                unexpected = true;
+                break;
+            }
+            if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
+                let bytes = len - base;
+                if bytes % size_of::<libc::c_int>() != 0 {
+                    unexpected = true;
+                }
+                for i in 0..bytes / size_of::<libc::c_int>() {
+                    let fd = std::ptr::read_unaligned(
+                        libc::CMSG_DATA(cmsg).cast::<libc::c_int>().add(i),
+                    );
+                    descriptors.push(OwnedFd::from_raw_fd(fd));
+                }
+            } else {
+                unexpected = true;
+            }
+            cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
+        }
+    }
+    if n as usize != FRAME
+        || msg.msg_flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0
+        || unexpected
+        || frame[0] != VERSION
+        || &frame[1..] != expected
+        || descriptors.len() != 1
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid capability frame",
+        ));
+    }
+    Ok(descriptors.pop().expect("one descriptor"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::os::fd::IntoRawFd;
+
+    #[test]
+    fn passes_actual_fd_and_sets_cloexec() {
+        let (a, b) = UnixDatagram::pair().unwrap();
+        let mut f = tempfile::tempfile().unwrap();
+        f.write_all(b"bound object").unwrap();
+        let fd: OwnedFd = f.into();
+        send(&a, &fd, &[7; 32]).unwrap();
+        drop(fd);
+        let received = receive(&b, &[7; 32]).unwrap();
+        assert_ne!(
+            unsafe { libc::fcntl(received.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC,
+            0
+        );
+        let mut file = unsafe { std::fs::File::from_raw_fd(received.into_raw_fd()) };
+        use std::io::Seek;
+        file.rewind().unwrap();
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "bound object");
+    }
+
+    #[test]
+    fn rejects_wrong_binding_and_missing_descriptor() {
+        let (a, b) = UnixDatagram::pair().unwrap();
+        let fd: OwnedFd = tempfile::tempfile().unwrap().into();
+        send(&a, &fd, &[1; 32]).unwrap();
+        assert!(receive(&b, &[2; 32]).is_err());
+        let mut frame = [0u8; FRAME];
+        frame[0] = VERSION;
+        a.send(&frame).unwrap();
+        assert!(receive(&b, &[0; 32]).is_err());
+    }
+}

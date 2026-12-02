@@ -1,4 +1,5 @@
 mod attempt_cancel;
+pub mod capability_transport;
 
 mod error;
 #[cfg(test)]
