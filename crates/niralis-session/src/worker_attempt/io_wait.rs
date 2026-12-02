@@ -1,4 +1,3 @@
-
 type ReaderEventResult = Result<WorkerEnvelope<WorkerResponse>, SessionError>;
 type ReaderEventSender = mpsc::Sender<ReaderEventResult>;
 type ReaderEventReceiver = Receiver<ReaderEventResult>;
@@ -91,4 +90,34 @@ fn reap_child(child: &mut Child) -> Result<(), SessionError> {
         .wait()
         .map(|_| ())
         .map_err(|_| SessionError::WorkerIoFailed)
+}
+
+/// For a private pre-PAM worker, a successful return is evidence that this
+/// exact Child was observed exited and reaped. No success is inferred from a
+/// kill request or a timeout. Caller must separately close the private channel.
+pub(crate) fn kill_and_reap_verified(
+    child: &Arc<Mutex<Child>>,
+    deadline: Instant,
+) -> Result<ExitStatus, SessionError> {
+    let mut child = child
+        .try_lock()
+        .map_err(|_| SessionError::WorkerRecoveryIncomplete)?;
+    match child.try_wait() {
+        Ok(Some(status)) => return Ok(status),
+        Ok(None) => {}
+        Err(_) => return Err(SessionError::WorkerRecoveryIncomplete),
+    }
+    if child.kill().is_err() {
+        return match child.try_wait() {
+            Ok(Some(status)) => Ok(status),
+            _ => Err(SessionError::WorkerRecoveryIncomplete),
+        };
+    }
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+            Ok(None) | Err(_) => return Err(SessionError::WorkerRecoveryIncomplete),
+        }
+    }
 }

@@ -19,6 +19,7 @@ pub(crate) struct WorkerAttempt {
     retained_by_supervisor: bool,
     supervisor_channel: Option<UnixStream>,
     capability_channel: Option<(UnixDatagram, [u8; 32])>,
+    capability_sent_identity: Option<crate::AttemptCancelIdentity>,
     fixture_supervisor_transport: Option<FixtureSupervisorTransportHandle>,
     pending_writer: Option<(ChildStdin, WorkerRequest)>,
     writer: Option<JoinHandle<()>>,
@@ -50,6 +51,22 @@ impl FixtureSupervisorTransportHandle {
 }
 
 impl WorkerAttempt {
+    #[cfg(test)]
+    pub(crate) fn fixture_sent_capability(
+        child: Arc<Mutex<Child>>,
+        socket: UnixDatagram,
+        identity: crate::AttemptCancelIdentity,
+    ) -> Self {
+        let (reader_cancel_tx, reader_rx) = mpsc::channel();
+        Self {
+            child, retained_by_supervisor: false, supervisor_channel: None,
+            capability_channel: Some((socket, [6; 32])),
+            capability_sent_identity: Some(identity), fixture_supervisor_transport: None,
+            pending_writer: None, writer: None, writer_rx: None, reader: None,
+            reader_rx, reader_cancel_tx,
+        }
+    }
+
     pub(crate) fn child_id(&self) -> u32 {
         self.child.lock().expect("worker child lock").id()
     }
@@ -171,6 +188,7 @@ impl WorkerAttempt {
             retained_by_supervisor: false,
             supervisor_channel: Some(supervisor_channel),
             capability_channel: capability_parent.zip(capability_binding),
+            capability_sent_identity: None,
             fixture_supervisor_transport: fixture_transport,
             pending_writer: Some((stdin, request)),
             writer: None,
@@ -181,17 +199,44 @@ impl WorkerAttempt {
         })
     }
 
-    /// The v16 socket is present, but production sending stays closed until
-    /// reaping and pending-seat retention can prove remote FD disposal.
+    /// Production transfer remains closed until retained cleanup and restart
+    /// recovery are demonstrated across the full remote ownership chain.
     pub(crate) fn send_profile_capability(
         &mut self,
         _state: &crate::AttemptCancelState,
     ) -> Result<(), SessionError> {
-        let _channel = self
-            .capability_channel
-            .as_ref()
-            .ok_or(SessionError::WorkerProtocolFailed)?;
+        let _channel = self.capability_channel.as_ref().ok_or(SessionError::WorkerProtocolFailed)?;
         Err(SessionError::WorkerRecoveryIncomplete)
+    }
+
+    /// Only the current v16 discard-before-PAM worker may use this proof. Any
+    /// future worker that can pass the FD to a child must extend this proof.
+    pub(crate) fn reap_capability_receiver(
+        &mut self,
+        identity: crate::AttemptCancelIdentity,
+    ) -> Result<CapabilityReapProof, SessionError> {
+        if self.capability_sent_identity != Some(identity) || self.capability_channel.is_none() {
+            return Err(SessionError::WorkerRecoveryIncomplete);
+        }
+        let _status = kill_and_reap_verified(&self.child, Instant::now() + Duration::from_secs(2))?;
+        drop(self.capability_channel.take());
+        self.capability_sent_identity = None;
+        Ok(CapabilityReapProof { identity })
+    }
+
+    /// The supervisor retains the Child and transaction. Detach blocking
+    /// reader/writer joins rather than claiming that an unconfirmed child died.
+    pub(crate) fn detach_unconfirmed(&mut self) -> RetainedCapabilityWorker {
+        self.retained_by_supervisor = true;
+        let had_channel = self.capability_channel.take().is_some();
+        drop(self.pending_writer.take());
+        drop(self.writer.take());
+        drop(self.reader.take());
+        RetainedCapabilityWorker {
+            child: Arc::clone(&self.child),
+            identity: self.capability_sent_identity.take(),
+            had_channel,
+        }
     }
 
     pub(crate) fn wait_writer(&mut self, deadline: Instant) -> Result<(), SessionError> {
@@ -241,5 +286,38 @@ impl Drop for WorkerAttempt {
             self.kill_and_reap();
         }
         self.finish();
+    }
+}
+
+/// Private evidence issued only after observing the exact Child reaped and
+/// closing the local capability channel. It is not a payload-scope proof.
+pub(crate) struct CapabilityReapProof {
+    identity: crate::AttemptCancelIdentity,
+}
+impl CapabilityReapProof {
+    pub(crate) fn matches(&self, identity: crate::AttemptCancelIdentity) -> bool {
+        self.identity == identity
+    }
+}
+
+/// Holds the exact worker after an indeterminate cleanup. The receiving end was
+/// created solely for the v16 discard-before-PAM worker; later protocols must
+/// extend this to any child that can inherit the capability.
+pub(crate) struct RetainedCapabilityWorker {
+    child: Arc<Mutex<Child>>,
+    identity: Option<crate::AttemptCancelIdentity>,
+    had_channel: bool,
+}
+impl RetainedCapabilityWorker {
+    pub(crate) fn retry_reap(&mut self) -> Result<CapabilityReapProof, SessionError> {
+        let identity = self
+            .identity
+            .ok_or(SessionError::WorkerRecoveryIncomplete)?;
+        if !self.had_channel {
+            return Err(SessionError::WorkerRecoveryIncomplete);
+        }
+        let _status = kill_and_reap_verified(&self.child, Instant::now() + Duration::from_secs(2))?;
+        self.had_channel = false;
+        Ok(CapabilityReapProof { identity })
     }
 }

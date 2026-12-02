@@ -45,8 +45,12 @@ impl WorkerSupervisor {
                 },
                 Err(_) => SupervisorCallOutcome::Indeterminate,
             },
-            Ok(Err(supervisor_loop::ReserveFailure::NoEffects(error))) => SupervisorCallOutcome::Failed(error),
-            Ok(Err(supervisor_loop::ReserveFailure::Indeterminate)) | Err(_) => SupervisorCallOutcome::Indeterminate,
+            Ok(Err(supervisor_loop::ReserveFailure::NoEffects(error))) => {
+                SupervisorCallOutcome::Failed(error)
+            }
+            Ok(Err(supervisor_loop::ReserveFailure::Indeterminate)) | Err(_) => {
+                SupervisorCallOutcome::Indeterminate
+            }
         }
     }
 
@@ -57,7 +61,10 @@ impl WorkerSupervisor {
         launcher_pid: u32,
         session: StartedSession,
         child: Arc<Mutex<Child>>,
-    ) -> Result<supervisor_loop::admission::PendingLifecycleLease, Option<(SessionError, crate::RecoveryOutcome)>> {
+    ) -> Result<
+        supervisor_loop::admission::PendingLifecycleLease,
+        Option<(SessionError, crate::RecoveryOutcome)>,
+    > {
         let (result, receiver) = mpsc::channel();
         if self
             .sender
@@ -114,9 +121,19 @@ impl WorkerSupervisor {
         admission_transaction: login_transaction::PendingLaunchTransaction,
         child: Arc<Mutex<Child>>,
         supervisor_channel: UnixStream,
-        #[cfg(any(test, feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
-        fixture_supervisor_transport: Option<worker_attempt::FixtureSupervisorTransportHandle>,
-        #[cfg(any(test, feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
+        #[cfg(any(
+            test,
+            feature = "integration-test-control",
+            feature = "supervisor-test-fixtures"
+        ))]
+        fixture_supervisor_transport: Option<
+            worker_attempt::FixtureSupervisorTransportHandle,
+        >,
+        #[cfg(any(
+            test,
+            feature = "integration-test-control",
+            feature = "supervisor-test-fixtures"
+        ))]
         fixture_inherited_supervisor_control: bool,
         session: StartedSession,
         session_pid: u32,
@@ -195,11 +212,20 @@ fn classify_supervisor_reply<T>(
 }
 
 fn await_pending_confirmation(
-    receiver: mpsc::Receiver<Result<supervisor_loop::PendingTransfer, (SessionError, crate::RecoveryOutcome)>>,
+    receiver: mpsc::Receiver<
+        Result<supervisor_loop::PendingTransfer, (SessionError, crate::RecoveryOutcome)>,
+    >,
     timeout: Duration,
-) -> Result<supervisor_loop::admission::PendingLifecycleLease, Option<(SessionError, crate::RecoveryOutcome)>> {
+) -> Result<
+    supervisor_loop::admission::PendingLifecycleLease,
+    Option<(SessionError, crate::RecoveryOutcome)>,
+> {
     match receiver.recv_timeout(timeout) {
-        Ok(Ok(transfer)) => transfer.lock().ok().and_then(|mut slot| slot.take()).ok_or(None),
+        Ok(Ok(transfer)) => transfer
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            .ok_or(None),
         Ok(Err(failure)) => Err(Some(failure)),
         Err(_) => Err(None),
     }
@@ -218,3 +244,41 @@ fn await_cancel_admission_confirmation(
 
 #[cfg(test)]
 include!("cancellation_confirmation_tests.rs");
+
+impl WorkerSupervisor {
+    /// Retry retained pre-PAM capability cleanups. No retry is issued after an
+    /// unconfirmed supervisor rollback, since its outcome may already exist.
+    fn retry_retained_capability_cleanup(&self) {
+        let entries = {
+            let mut retained = self
+                .retained_capability_cleanup
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *retained)
+        };
+        let mut still_retained = Vec::new();
+        for mut entry in entries {
+            let proof = match entry.worker.retry_reap() {
+                Ok(proof) => proof,
+                Err(_) => {
+                    still_retained.push(entry);
+                    continue;
+                }
+            };
+            if entry.cancel.accept_capability_reap(proof).is_err() {
+                still_retained.push(entry);
+                continue;
+            }
+            entry.transaction.consume_failed_conversation();
+            if let Ok(lease) = entry.transaction.pending_lease() {
+                // The supervisor remains the authority for release; do not
+                // claim completion when its response is failed or missing.
+                let _ = self.abort_pending_outcome(lease, false, None);
+            }
+        }
+        self.retained_capability_cleanup
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(still_retained);
+    }
+}

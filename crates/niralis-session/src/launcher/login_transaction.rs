@@ -946,3 +946,28 @@ mod tests {
         assert!(!format!("{backend:?}").contains("password"));
     }
 }
+
+#[cfg(test)]
+pub(in crate::launcher) fn pending_capability_fixture(
+    lease: PendingLifecycleLease,
+) -> PendingLaunchTransaction {
+    let lifecycle_id = "capability-retained".to_owned();
+    let seat = "seat0".to_owned();
+    PendingLaunchTransaction {
+        transaction: LoginTransaction {
+            id: LoginTransactionId(lifecycle_id.clone()),
+            greeter: GreeterConnectionIdentity::private(lifecycle_id.clone()),
+            lifecycle_id,
+            seat,
+            seat_generation: 1,
+            attempt_id: 1,
+            session_selection_id: "fixture".into(),
+            deadline: Instant::now() + std::time::Duration::from_secs(10),
+            persistence_failed: false,
+            lease: None,
+            phase: TransactionPhase::Prepared,
+        },
+        pending_lease: Some(lease),
+        conversation: None,
+    }
+}

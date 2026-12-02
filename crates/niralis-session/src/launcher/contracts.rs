@@ -29,13 +29,27 @@ pub struct WorkerSessionLauncher {
     active_attempts: Arc<crate::attempt_cancel::ActiveAttemptRegistry>,
     #[cfg(test)]
     test_cancel_hooks: Arc<LauncherCancelTestHooks>,
-    #[cfg(any(test, feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
+    #[cfg(any(
+        test,
+        feature = "integration-test-control",
+        feature = "supervisor-test-fixtures"
+    ))]
     fixture_supervisor_transport: bool,
-    #[cfg(any(test, feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
+    #[cfg(any(
+        test,
+        feature = "integration-test-control",
+        feature = "supervisor-test-fixtures"
+    ))]
     fixture_inherited_supervisor_control: bool,
-    #[cfg(any(feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
+    #[cfg(any(
+        feature = "integration-test-control",
+        feature = "supervisor-test-fixtures"
+    ))]
     fixture_recovery_provider: Option<Arc<SupervisorFixtureRecoveryProvider>>,
-    #[cfg(any(feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
+    #[cfg(any(
+        feature = "integration-test-control",
+        feature = "supervisor-test-fixtures"
+    ))]
     fixture_recovery_directory: Option<Arc<TempDir>>,
 }
 
@@ -44,7 +58,9 @@ enum WorkerSupervisorMessage {
     ReserveSeat {
         seat: String,
         lifecycle_id: String,
-        result: mpsc::Sender<Result<supervisor_loop::ReservationTransfer, supervisor_loop::ReserveFailure>>,
+        result: mpsc::Sender<
+            Result<supervisor_loop::ReservationTransfer, supervisor_loop::ReserveFailure>,
+        >,
     },
     SeatGeneration {
         seat: String,
@@ -65,7 +81,9 @@ enum WorkerSupervisorMessage {
         launcher_pid: u32,
         session: StartedSession,
         child: Arc<Mutex<Child>>,
-        result: mpsc::Sender<Result<supervisor_loop::PendingTransfer, (SessionError, crate::RecoveryOutcome)>>,
+        result: mpsc::Sender<
+            Result<supervisor_loop::PendingTransfer, (SessionError, crate::RecoveryOutcome)>,
+        >,
     },
     RecordPreparedScope {
         seat: String,
@@ -101,9 +119,17 @@ enum WorkerSupervisorMessage {
         admission_transaction: Box<login_transaction::PendingLaunchTransaction>,
         runtime_id: RuntimeSessionId,
         supervisor_channel: UnixStream,
-        #[cfg(any(test, feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
+        #[cfg(any(
+            test,
+            feature = "integration-test-control",
+            feature = "supervisor-test-fixtures"
+        ))]
         fixture_supervisor_transport: Option<worker_attempt::FixtureSupervisorTransportHandle>,
-        #[cfg(any(test, feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
+        #[cfg(any(
+            test,
+            feature = "integration-test-control",
+            feature = "supervisor-test-fixtures"
+        ))]
         fixture_inherited_supervisor_control: bool,
         session: StartedSession,
         session_pid: u32,
@@ -146,10 +172,22 @@ enum WorkerSupervisorMessage {
     Shutdown,
 }
 
-#[derive(Debug)]
 struct WorkerSupervisor {
     sender: mpsc::Sender<WorkerSupervisorMessage>,
     join: Mutex<Option<JoinHandle<()>>>,
+    retained_capability_cleanup: Mutex<Vec<RetainedCapabilityCleanup>>,
+}
+
+impl std::fmt::Debug for WorkerSupervisor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerSupervisor").finish_non_exhaustive()
+    }
+}
+
+struct RetainedCapabilityCleanup {
+    transaction: login_transaction::PendingLaunchTransaction,
+    worker: crate::worker_attempt::RetainedCapabilityWorker,
+    cancel: crate::AttemptCancelState,
 }
 
 struct SupervisedWorker {
@@ -157,9 +195,17 @@ struct SupervisedWorker {
     record: SupervisorSessionRecoveryRecord,
     child: Arc<Mutex<Child>>,
     supervisor_channel: UnixStream,
-    #[cfg(any(test, feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
+    #[cfg(any(
+        test,
+        feature = "integration-test-control",
+        feature = "supervisor-test-fixtures"
+    ))]
     fixture_supervisor_transport: Option<worker_attempt::FixtureSupervisorTransportHandle>,
-    #[cfg(any(test, feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
+    #[cfg(any(
+        test,
+        feature = "integration-test-control",
+        feature = "supervisor-test-fixtures"
+    ))]
     fixture_inherited_supervisor_control: bool,
     session: StartedSession,
     session_pid: u32,

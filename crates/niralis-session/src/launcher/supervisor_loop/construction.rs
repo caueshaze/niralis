@@ -46,6 +46,7 @@ impl WorkerSupervisor {
         Self {
             sender,
             join: Mutex::new(Some(join)),
+            retained_capability_cleanup: Mutex::new(Vec::new()),
         }
     }
 
@@ -79,6 +80,7 @@ impl WorkerSupervisor {
         Ok(Self {
             sender,
             join: Mutex::new(Some(join)),
+            retained_capability_cleanup: Mutex::new(Vec::new()),
         })
     }
 
@@ -110,6 +112,7 @@ impl WorkerSupervisor {
         Self {
             sender,
             join: Mutex::new(Some(join)),
+            retained_capability_cleanup: Mutex::new(Vec::new()),
         }
     }
 
@@ -136,6 +139,7 @@ impl WorkerSupervisor {
         Self {
             sender,
             join: Mutex::new(Some(join)),
+            retained_capability_cleanup: Mutex::new(Vec::new()),
         }
     }
 
@@ -166,6 +170,7 @@ impl WorkerSupervisor {
         Self {
             sender,
             join: Mutex::new(Some(join)),
+            retained_capability_cleanup: Mutex::new(Vec::new()),
         }
     }
 }

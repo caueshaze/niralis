@@ -37,6 +37,7 @@ pub(in crate::launcher) fn p4_error_supervisor(
     WorkerSupervisor {
         sender,
         join: Mutex::new(Some(join)),
+        retained_capability_cleanup: Mutex::new(Vec::new()),
     }
 }
 
@@ -69,5 +70,6 @@ pub(in crate::launcher) fn p4_cancel_reserve_supervisor(
     WorkerSupervisor {
         sender,
         join: Mutex::new(Some(join)),
+        retained_capability_cleanup: Mutex::new(Vec::new()),
     }
 }
