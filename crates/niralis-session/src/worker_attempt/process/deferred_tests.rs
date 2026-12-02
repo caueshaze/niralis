@@ -60,3 +60,112 @@ if [ "${NIRALIS_WORKER_CAPABILITY_FD:-absent}" = 6 ]; then test -S /proc/self/fd
         drop(supervisor);
     }
 }
+
+#[cfg(test)]
+mod verified_reap_tests {
+    use super::*;
+
+    #[test]
+    fn observes_real_child_exit_and_reap() {
+        let child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let shared = Arc::new(Mutex::new(child));
+        let status =
+            kill_and_reap_verified(&shared, Instant::now() + Duration::from_secs(3)).unwrap();
+        assert!(!status.success());
+        assert!(shared.lock().unwrap().try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    fn poisoned_child_ownership_is_indeterminate() {
+        let child = std::process::Command::new("/bin/true").spawn().unwrap();
+        let shared = Arc::new(Mutex::new(child));
+        let copy = Arc::clone(&shared);
+        let _ = std::thread::spawn(move || {
+            let _held = copy.lock().unwrap();
+            panic!("poison fixture");
+        })
+        .join();
+        assert!(matches!(
+            kill_and_reap_verified(&shared, Instant::now() + Duration::from_secs(1)),
+            Err(SessionError::WorkerRecoveryIncomplete)
+        ));
+        let mut child = shared.lock().unwrap_err().into_inner();
+        let _ = child.wait();
+    }
+    #[test]
+    fn sent_capability_requires_real_child_reap_before_recovery() {
+        use std::os::fd::OwnedFd;
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixDatagram;
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join("worker.sh");
+        std::fs::write(&executable, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (sender, receiver) = UnixDatagram::pair().unwrap();
+        let (mut child, supervisor, _) =
+            spawn_worker(&executable, &[], false, Some(&receiver)).unwrap();
+        drop(receiver);
+        let stdout = child.stdout.take().unwrap();
+        let (reader, reader_rx, reader_cancel_tx) = spawn_reader(stdout);
+        let mut attempt = WorkerAttempt {
+            child: Arc::new(Mutex::new(child)),
+            retained_by_supervisor: false,
+            supervisor_channel: Some(supervisor),
+            capability_channel: Some((sender, [5; 32])),
+            capability_sent_identity: None,
+            fixture_supervisor_transport: None,
+            pending_writer: None,
+            writer: None,
+            writer_rx: None,
+            reader: Some(reader),
+            reader_rx,
+            reader_cancel_tx,
+        };
+        let (state, _) =
+            crate::AttemptCancelState::new(crate::AttemptCancelIdentity::new(1, 11).unwrap());
+        let fd: OwnedFd = tempfile::tempfile().unwrap().into();
+        state.begin_operation(1).unwrap();
+        state.complete_executable_capture(1, fd, [8; 32]).unwrap();
+        state.begin_reservation_with_executable(2).unwrap();
+        state.complete_operation(2, true).unwrap();
+        state.begin_spawn(3).unwrap();
+        state
+            .complete_spawn(3, true, Some(attempt.abort_hook()))
+            .unwrap();
+        assert!(attempt.send_profile_capability(&state).is_err());
+        let (socket, binding) = attempt.capability_channel.as_ref().unwrap();
+        state.send_executable_to_worker(state.identity(), socket, binding).unwrap();
+        attempt.capability_sent_identity = Some(state.identity());
+        assert!(state.remote_executable_unconfirmed());
+        assert_eq!(state.request_cancel(), crate::CancellationRequest::Accepted);
+        assert!(state
+            .confirm_recovery(crate::RecoveryOutcome::Completed)
+            .is_err());
+        let proof = attempt.reap_capability_receiver(state.identity()).unwrap();
+        state.accept_capability_reap(proof).unwrap();
+        attempt.finish();
+        state.begin_recovery().unwrap();
+        state
+            .confirm_recovery(crate::RecoveryOutcome::Completed)
+            .unwrap();
+        assert_eq!(state.phase(), crate::AttemptCancelPhase::RecoveryCompleted);
+    }
+    #[test]
+    fn busy_child_lock_is_indeterminate_and_retry_reaps() {
+        let child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let shared = Arc::new(Mutex::new(child));
+        let held = shared.lock().unwrap();
+        assert!(matches!(
+            kill_and_reap_verified(&shared, Instant::now() + Duration::from_millis(100)),
+            Err(SessionError::WorkerRecoveryIncomplete)
+        ));
+        drop(held);
+        assert!(kill_and_reap_verified(&shared, Instant::now() + Duration::from_secs(3)).is_ok());
+    }
+}

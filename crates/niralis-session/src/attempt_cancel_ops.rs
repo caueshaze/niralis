@@ -103,6 +103,31 @@ impl AttemptCancelState {
         Ok(digest)
     }
 
+    pub(crate) fn remote_executable_unconfirmed(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|x| x.remote_executable_unconfirmed)
+            .unwrap_or(true)
+    }
+
+    pub(crate) fn accept_capability_reap(
+        &self,
+        proof: crate::worker_attempt::CapabilityReapProof,
+    ) -> Result<(), AttemptCancelError> {
+        if !proof.matches(self.identity) {
+            return Err(AttemptCancelError::IdentityMismatch);
+        }
+        let mut x = self
+            .inner
+            .lock()
+            .map_err(|_| AttemptCancelError::Terminal)?;
+        if !x.remote_executable_unconfirmed {
+            return Err(AttemptCancelError::InvalidTransition);
+        }
+        x.remote_executable_unconfirmed = false;
+        Ok(())
+    }
+
     pub fn ensure_pre_admission(&self) -> Result<(), AttemptCancelError> {
         let mut x = self
             .inner

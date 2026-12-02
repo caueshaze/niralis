@@ -5,6 +5,7 @@ fn supervisor_outcome_classifiers_mark_disconnect_and_timeout_indeterminate() {
     let dead_supervisor = WorkerSupervisor {
         sender: _cancel_tx,
         join: Mutex::new(None),
+        retained_capability_cleanup: Mutex::new(Vec::new()),
     };
     assert!(matches!(
         dead_supervisor.reserve_seat_outcome("seat0", "life-1"),
@@ -15,6 +16,7 @@ fn supervisor_outcome_classifiers_mark_disconnect_and_timeout_indeterminate() {
     let timeout_supervisor = WorkerSupervisor {
         sender: timeout_tx,
         join: Mutex::new(None),
+        retained_capability_cleanup: Mutex::new(Vec::new()),
     };
     let reader = std::thread::spawn(move || {
         if let Ok(WorkerSupervisorMessage::ReserveSeat { result, .. }) = timeout_rx.recv() {
@@ -54,6 +56,7 @@ fn supervisor_outcome_classifiers_mark_disconnect_and_timeout_indeterminate() {
     let ack_supervisor = WorkerSupervisor {
         sender: ok_tx,
         join: Mutex::new(None),
+        retained_capability_cleanup: Mutex::new(Vec::new()),
     };
     let lease2 = {
         let mut reg = supervisor_loop::admission::SeatRegistry::default();
@@ -97,8 +100,7 @@ fn cancel_after_payload_started_blocks_register_and_tracks_recovered_vs_failed()
             release_rx.recv().unwrap();
         }));
         let req = sample_request(4, 40, "seat0");
-        let (cancel, handle) =
-            AttemptCancelState::new(AttemptCancelIdentity::new(4, 40).unwrap());
+        let (cancel, handle) = AttemptCancelState::new(AttemptCancelIdentity::new(4, 40).unwrap());
         let cancel_copy = cancel.clone();
 
         std::thread::scope(|scope| {
@@ -134,7 +136,11 @@ fn cancel_after_payload_started_blocks_register_and_tracks_recovered_vs_failed()
         assert!(h.provider.counters.prepares.load(Ordering::SeqCst) >= 1);
         assert!(h.provider.counters.proofs.load(Ordering::SeqCst) >= 1);
         assert!(h.provider.counters.vt_recoveries.load(Ordering::SeqCst) >= 1);
-        let pid: u32 = fs::read_to_string(&h.pid_path).unwrap().trim().parse().unwrap();
+        let pid: u32 = fs::read_to_string(&h.pid_path)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
         assert!(!PathBuf::from(format!("/proc/{pid}")).exists());
         let follow_req = sample_request(41, 41, "seat0");
         let (follow_cancel, follow_handle) =
@@ -151,7 +157,10 @@ fn cancel_after_payload_started_blocks_register_and_tracks_recovered_vs_failed()
             );
         } else {
             assert_eq!(fs::read_dir(&h.records_dir).unwrap().count(), 0);
-            assert_eq!(follow_handle.request_cancel(), CancellationRequest::Accepted);
+            assert_eq!(
+                follow_handle.request_cancel(),
+                CancellationRequest::Accepted
+            );
             assert_eq!(
                 h.launcher.begin_login_with_cancel(
                     follow_req,
@@ -167,7 +176,10 @@ fn cancel_after_payload_started_blocks_register_and_tracks_recovered_vs_failed()
 
 #[test]
 fn commit_winner_at_l6_rejects_late_cancel_and_preserves_session() {
-    let h = setup_flow_harness("complete_normal", SupervisorFixtureBoundaryMode::AlreadyEmpty);
+    let h = setup_flow_harness(
+        "complete_normal",
+        SupervisorFixtureBoundaryMode::AlreadyEmpty,
+    );
     let req = sample_request(5, 50, "seat0");
     let (cancel, handle) = AttemptCancelState::new(AttemptCancelIdentity::new(5, 50).unwrap());
     let started_calls = Arc::new(AtomicUsize::new(0));
@@ -217,13 +229,148 @@ fn commit_winner_at_l6_rejects_late_cancel_and_preserves_session() {
 fn p4_begin_pending_error_is_not_cleanup_confirmation() {
     let mut h = setup_flow_harness("pam_hang", SupervisorFixtureBoundaryMode::AlreadyEmpty);
     let records = h._dir.path().join("p4-records");
-    let store = Arc::new(Mutex::new(PreCommitRuntimeStore::open(&records, h._dir.path().join("p4.lock")).unwrap()));
+    let store = Arc::new(Mutex::new(
+        PreCommitRuntimeStore::open(&records, h._dir.path().join("p4.lock")).unwrap(),
+    ));
     let (cancel, handle) = AttemptCancelState::new(AttemptCancelIdentity::new(91, 91).unwrap());
-    h.launcher.supervisor = Arc::new(supervisor_loop::p4_error_supervisor(handle, records.clone(), store));
-    let result = h.launcher.begin_login_with_cancel(sample_request(91, 91, "seat0"), LoginSecret::new("pw".into()), &OkFactory, cancel.clone());
+    h.launcher.supervisor = Arc::new(supervisor_loop::p4_error_supervisor(
+        handle,
+        records.clone(),
+        store,
+    ));
+    let result = h.launcher.begin_login_with_cancel(
+        sample_request(91, 91, "seat0"),
+        LoginSecret::new("pw".into()),
+        &OkFactory,
+        cancel.clone(),
+    );
     let remaining = fs::read_dir(&records).unwrap().count();
-    println!("P4 result={result:?} phase={:?} remaining_records={remaining}", cancel.phase());
-    assert_eq!(remaining, 1, "failed rollback retains the real durable record");
+    println!(
+        "P4 result={result:?} phase={:?} remaining_records={remaining}",
+        cancel.phase()
+    );
+    assert_eq!(
+        remaining, 1,
+        "failed rollback retains the real durable record"
+    );
     assert_eq!(result, Err(SessionError::WorkerRecoveryIncomplete));
     assert_eq!(cancel.phase(), AttemptCancelPhase::RecoveryFailed);
+}
+
+#[test]
+fn retained_capability_blocks_seat_until_reap_and_supervisor_cleanup() {
+    use std::os::fd::{AsRawFd, OwnedFd};
+    use std::os::unix::net::UnixDatagram;
+    use std::os::unix::process::CommandExt;
+    let registry = Arc::new(Mutex::new(
+        supervisor_loop::admission::SeatRegistry::default(),
+    ));
+    let pending = {
+        let mut registry = registry.lock().unwrap();
+        let lease = registry
+            .reserve(
+                "seat0",
+                "capability-retained".into(),
+                supervisor_loop::admission::RecoveryAdmissionState::Clear,
+                CapturedPreviousVt { number: 1 },
+            )
+            .unwrap();
+        registry
+            .promote(
+                lease,
+                supervisor_loop::admission::RecoveryAdmissionState::Clear,
+            )
+            .unwrap()
+            .0
+    };
+    let (sender, receiver) = UnixDatagram::pair().unwrap();
+    let inherited = unsafe { libc::fcntl(receiver.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 20) };
+    assert!(inherited >= 20);
+    let mut command = std::process::Command::new("/bin/sleep");
+    command.arg("30");
+    unsafe {
+        command.pre_exec(move || {
+            if libc::dup2(inherited, 6) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = Arc::new(Mutex::new(command.spawn().unwrap()));
+    unsafe { libc::close(inherited) };
+    drop(receiver);
+    let (state, _) =
+        crate::AttemptCancelState::new(crate::AttemptCancelIdentity::new(1, 1).unwrap());
+    let fd: OwnedFd = tempfile::tempfile().unwrap().into();
+    state.begin_operation(1).unwrap();
+    state.complete_executable_capture(1, fd, [7; 32]).unwrap();
+    state.begin_reservation_with_executable(2).unwrap();
+    state.complete_operation(2, true).unwrap();
+    state.begin_spawn(3).unwrap();
+    state
+        .complete_spawn(3, true, Some(Arc::new(|| {})))
+        .unwrap();
+    state
+        .send_executable_to_worker(state.identity(), &sender, &[6; 32])
+        .unwrap();
+    assert_eq!(state.request_cancel(), crate::CancellationRequest::Accepted);
+    let (tx, rx) = mpsc::channel::<WorkerSupervisorMessage>();
+    let supervisor = Arc::new(WorkerSupervisor {
+        sender: tx,
+        join: Mutex::new(None),
+        retained_capability_cleanup: Mutex::new(Vec::new()),
+    });
+    let reg_for_thread = Arc::clone(&registry);
+    let responder = std::thread::spawn(move || {
+        if let Ok(WorkerSupervisorMessage::AbortPending { lease, result, .. }) =
+            rx.recv_timeout(Duration::from_secs(5))
+        {
+            let outcome = reg_for_thread.lock().unwrap().cancel(
+                supervisor_loop::admission::AdmissionRollbackLease::Pending(lease),
+            );
+            result.send(outcome).unwrap();
+        } else {
+            panic!("missing abort after proof");
+        }
+    });
+    let mut guard = Some(PendingSupervisorGuard {
+        supervisor: Arc::clone(&supervisor),
+        transaction: Some(login_transaction::pending_capability_fixture(pending)),
+        expected_clean: false,
+        worker_exit_status: None,
+    });
+    let mut attempt = WorkerAttempt::fixture_sent_capability(
+        Arc::clone(&child), sender, state.identity());
+    let held = child.lock().unwrap();
+    let (outcome, result) = abort_attempt_and_rollback_pending(
+        &mut attempt, &mut guard, &state, true);
+    assert_eq!(outcome, crate::RecoveryOutcome::Indeterminate);
+    assert_eq!(result, Err(SessionError::WorkerRecoveryIncomplete));
+    assert!(guard.is_none());
+    supervisor.retry_retained_capability_cleanup();
+    assert_eq!(
+        supervisor.retained_capability_cleanup.lock().unwrap().len(),
+        1
+    );
+    assert!(registry.lock().unwrap().reserve(
+        "seat0", "competing".into(),
+        supervisor_loop::admission::RecoveryAdmissionState::Clear,
+        CapturedPreviousVt { number: 1 },
+    ).is_err());
+    assert!(state
+        .confirm_recovery(crate::RecoveryOutcome::Completed)
+        .is_err());
+    drop(held);
+    supervisor.retry_retained_capability_cleanup();
+    assert!(supervisor
+        .retained_capability_cleanup
+        .lock()
+        .unwrap()
+        .is_empty());
+    assert!(registry.lock().unwrap().reserve(
+        "seat0", "after-cleanup".into(),
+        supervisor_loop::admission::RecoveryAdmissionState::Clear,
+        CapturedPreviousVt { number: 1 },
+    ).is_ok());
+    responder.join().unwrap();
 }

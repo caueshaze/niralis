@@ -79,6 +79,25 @@ impl PendingSupervisorGuard {
         (crate::RecoveryOutcome::Completed, Ok(()))
     }
 
+    fn retain_unconfirmed(
+        mut self,
+        worker: crate::worker_attempt::RetainedCapabilityWorker,
+        cancel: crate::AttemptCancelState,
+    ) {
+        if let Some(transaction) = self.transaction.take() {
+            let mut retained = self
+                .supervisor
+                .retained_capability_cleanup
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            retained.push(RetainedCapabilityCleanup {
+                transaction,
+                worker,
+                cancel,
+            });
+        }
+    }
+
     fn take_transaction(&mut self) -> login_transaction::PendingLaunchTransaction {
         self.transaction
             .take()

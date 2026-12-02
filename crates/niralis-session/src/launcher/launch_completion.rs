@@ -34,6 +34,7 @@ impl WorkerSessionLauncher {
         attempt_id_hint: u64,
         external_cancel: Option<crate::AttemptCancelState>,
     ) -> Result<(StartedSession, RuntimeSessionId), SessionError> {
+        self.supervisor.retry_retained_capability_cleanup();
         let (cancel, _attempt_registration_guard) = validate_and_prepare_attempt_cancel(
             &self.active_attempts,
             &request,
@@ -445,17 +446,26 @@ impl WorkerSessionLauncher {
             ));
         }
         if requires_profile_capability {
-            if writer_result.is_err() || attempt.send_profile_capability(&cancel).is_err() {
-                let _ = abort_non_started_attempt(&mut attempt, &mut pending_guard, &cancel);
+            // v16 worker discards then rejects: always perform verified reap and
+            // rollback here, never enter a path that could commit the profile.
+            let send_result = if writer_result.is_ok() {
+                attempt.send_profile_capability(&cancel)
+            } else {
+                Err(SessionError::WorkerIoFailed)
+            };
+            let cancelled = cancel.is_cancellation_requested();
+            let (outcome, recovery) = abort_attempt_and_rollback_pending(
+                &mut attempt,
+                &mut pending_guard,
+                &cancel,
+                cancelled,
+            );
+            if outcome != crate::RecoveryOutcome::Completed || recovery.is_err() {
                 return Err(SessionError::WorkerRecoveryIncomplete);
             }
-            if cancel.is_cancellation_requested() {
-                return Err(abort_non_started_attempt(
-                    &mut attempt,
-                    &mut pending_guard,
-                    &cancel,
-                ));
-            }
+            return Err(send_result
+                .err()
+                .unwrap_or(SessionError::WorkerProtocolFailed));
         }
         let pam_authority = pending_guard
             .as_mut()

@@ -62,11 +62,13 @@ fn validate_and_prepare_attempt_cancel(
                 }
             }
             if ext.ensure_pre_admission().is_err() {
-                return Err(if ext.phase() == crate::AttemptCancelPhase::RecoveryCompleted {
-                    SessionError::LoginCancelled
-                } else {
-                    SessionError::WorkerProtocolFailed
-                });
+                return Err(
+                    if ext.phase() == crate::AttemptCancelPhase::RecoveryCompleted {
+                        SessionError::LoginCancelled
+                    } else {
+                        SessionError::WorkerProtocolFailed
+                    },
+                );
             }
             ext
         }
@@ -148,13 +150,44 @@ fn kill_and_finish_attempt(attempt: &mut WorkerAttempt) {
     attempt.finish();
 }
 
+/// A sent FD must have a verified worker reap and local channel close before
+/// the supervisor is asked to release the pending lifecycle. On uncertainty,
+/// transfer the unique pending transaction to the supervisor's retention set.
+fn finish_capability_or_retain(
+    attempt: &mut WorkerAttempt,
+    pending_guard: &mut Option<PendingSupervisorGuard>,
+    cancel: &crate::AttemptCancelState,
+) -> Result<(), SessionError> {
+    if !cancel.remote_executable_unconfirmed() {
+        kill_and_finish_attempt(attempt);
+        return Ok(());
+    }
+    if let Ok(proof) = attempt.reap_capability_receiver(cancel.identity()) {
+        if cancel.accept_capability_reap(proof).is_ok() {
+            attempt.finish();
+            return Ok(());
+        }
+    }
+    let worker = attempt.detach_unconfirmed();
+    if let Some(guard) = pending_guard.take() {
+        guard.retain_unconfirmed(worker, cancel.clone());
+    }
+    let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Indeterminate);
+    Err(SessionError::WorkerRecoveryIncomplete)
+}
+
 fn abort_attempt_and_rollback_pending(
     attempt: &mut WorkerAttempt,
     pending_guard: &mut Option<PendingSupervisorGuard>,
     cancel: &crate::AttemptCancelState,
     cancelled: bool,
 ) -> (crate::RecoveryOutcome, Result<(), SessionError>) {
-    kill_and_finish_attempt(attempt);
+    if finish_capability_or_retain(attempt, pending_guard, cancel).is_err() {
+        return (
+            crate::RecoveryOutcome::Indeterminate,
+            Err(SessionError::WorkerRecoveryIncomplete),
+        );
+    }
     if pending_guard.is_some() {
         rollback_pending_guard(pending_guard, cancel, cancelled)
     } else if cancelled {
@@ -189,7 +222,9 @@ fn abort_non_started_attempt(
     pending_guard: &mut Option<PendingSupervisorGuard>,
     cancel: &crate::AttemptCancelState,
 ) -> SessionError {
-    kill_and_finish_attempt(attempt);
+    if finish_capability_or_retain(attempt, pending_guard, cancel).is_err() {
+        return SessionError::WorkerRecoveryIncomplete;
+    }
     if pending_guard.is_some() {
         let (outcome, _) = rollback_pending_guard(pending_guard, cancel, true);
         map_cancel_recovery_error(outcome)
