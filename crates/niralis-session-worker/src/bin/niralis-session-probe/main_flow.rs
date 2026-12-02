@@ -1,4 +1,3 @@
-
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() != 3 && args.len() != 11 {
@@ -234,7 +233,11 @@ fn main() {
             std::process::exit(1);
         }
     }
-    if let Err(stage) = exec_final(&handoff.exec_plan, &handoff.environment) {
+    if let Err(stage) = exec_final(
+        &handoff.exec_plan,
+        &handoff.environment,
+        handoff.expected_verity,
+    ) {
         write_final_exec_failure(stage);
         std::process::exit(1);
     }

@@ -1,4 +1,3 @@
-
 fn read_handoff() -> Result<SessionProbeHandoff, ()> {
     let mut file = unsafe { std::fs::File::from_raw_fd(PROBE_HANDOFF_FD) };
     let mut bytes = Vec::new();
@@ -53,8 +52,23 @@ fn write_final_exec_failure(stage: &str) {
 fn exec_final(
     plan: &niralis_session::SessionExecPlan,
     environment: &niralis_session_worker::SessionEnvironment,
+    expected_verity: Option<[u8; 32]>,
 ) -> Result<(), &'static str> {
+    // This continues to reject trusted profiles. No production capability
+    // channel exists yet; lifting this gate requires transaction binding and
+    // proven remote cleanup, not merely enabling this branch.
     plan.validate().map_err(|_| "exec_plan_validation")?;
+    if plan.is_trusted_profile() {
+        let expected = expected_verity.ok_or("verity_missing")?;
+        // FD 6 is reserved for the future explicitly-versioned child handoff.
+        // The child must own and pass this descriptor; JSON is not authority.
+        let file = unsafe { std::fs::File::from_raw_fd(6) };
+        let verified = verify_profile_executable(file, expected)?;
+        return exec_verified_executable(verified, plan, environment);
+    }
+    if expected_verity.is_some() {
+        return Err("unexpected_verity");
+    }
     let executable_path = executable_path(&plan.executable)?;
     let mut executable = unsafe {
         libc::open(
@@ -109,21 +123,88 @@ fn exec_final(
         exec_script_from_descriptor(executable, argv.as_ptr(), envp.as_ptr())
             .map_err(|_| "script_descriptor")?
     } else {
-        unsafe {
-            libc::syscall(
-                libc::SYS_execveat,
-                executable,
-                executable_name.as_ptr(),
-                argv.as_ptr(),
-                envp.as_ptr(),
-                libc::AT_EMPTY_PATH,
-            )
-        }
+        exec_binary_descriptor(
+            executable,
+            executable_name.as_ptr(),
+            argv.as_ptr(),
+            envp.as_ptr(),
+        )
     };
     unsafe { libc::close(executable) };
-    (result == 0)
-        .then_some(())
-        .ok_or(if is_script { "script_exec" } else { "binary_exec" })
+    (result == 0).then_some(()).ok_or(if is_script {
+        "script_exec"
+    } else {
+        "binary_exec"
+    })
+}
+
+fn verify_profile_executable(
+    file: std::fs::File,
+    expected: [u8; 32],
+) -> Result<niralis_discovery::verified_executable::VerifiedExecutable, &'static str> {
+    let verified = niralis_discovery::verified_executable::VerifiedExecutable::measure(file)
+        .map_err(|_| "verity_measure")?;
+    if verified.verity_digest() != &expected {
+        return Err("verity_mismatch");
+    }
+    Ok(verified)
+}
+
+fn exec_binary_descriptor(
+    fd: libc::c_int,
+    empty: *const libc::c_char,
+    argv: *const *const libc::c_char,
+    envp: *const *const libc::c_char,
+) -> libc::c_long {
+    unsafe {
+        libc::syscall(
+            libc::SYS_execveat,
+            fd,
+            empty,
+            argv,
+            envp,
+            libc::AT_EMPTY_PATH,
+        )
+    }
+}
+
+fn exec_verified_executable(
+    verified: niralis_discovery::verified_executable::VerifiedExecutable,
+    plan: &niralis_session::SessionExecPlan,
+    environment: &niralis_session_worker::SessionEnvironment,
+) -> Result<(), &'static str> {
+    use std::os::fd::AsRawFd;
+    let file = verified.into_file();
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err("executable_cloexec");
+    }
+    let empty = std::ffi::CString::new("").map_err(|_| "executable_name")?;
+    let args = plan
+        .argv
+        .iter()
+        .map(|arg| std::ffi::CString::new(arg.clone()).map_err(|_| "argv_encoding"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut argv = args.iter().map(|arg| arg.as_ptr()).collect::<Vec<_>>();
+    argv.push(std::ptr::null());
+    let mut entries = Vec::new();
+    for (name, value) in environment.entries() {
+        let mut bytes = name.as_bytes().to_vec();
+        bytes.push(b'=');
+        bytes.extend_from_slice(value.as_bytes());
+        entries.push(std::ffi::CString::new(bytes).map_err(|_| "environment_encoding")?);
+    }
+    let mut envp = entries
+        .iter()
+        .map(|entry| entry.as_ptr())
+        .collect::<Vec<_>>();
+    envp.push(std::ptr::null());
+    let _ = exec_binary_descriptor(
+        file.as_raw_fd(),
+        empty.as_ptr(),
+        argv.as_ptr(),
+        envp.as_ptr(),
+    );
+    Err("binary_exec")
 }
 
 fn executable_path(executable: &[u8]) -> Result<std::ffi::CString, &'static str> {
@@ -142,9 +223,10 @@ fn executable_is_script(executable: libc::c_int) -> Result<bool, ()> {
 }
 
 fn readable_descriptor_for(executable: libc::c_int) -> Result<libc::c_int, ()> {
-    let descriptor_path = std::ffi::CString::new(format!("/proc/self/fd/{executable}"))
-        .map_err(|_| ())?;
-    let readable = unsafe { libc::open(descriptor_path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    let descriptor_path =
+        std::ffi::CString::new(format!("/proc/self/fd/{executable}")).map_err(|_| ())?;
+    let readable =
+        unsafe { libc::open(descriptor_path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
     (readable >= 0).then_some(readable).ok_or(())
 }
 
@@ -169,7 +251,96 @@ mod tests {
 
     fn open_path(path: &std::path::Path) -> libc::c_int {
         let path = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("path without NUL");
-        unsafe { libc::open(path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW) }
+        unsafe {
+            libc::open(
+                path.as_ptr(),
+                libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            )
+        }
+    }
+
+    #[test]
+    fn profile_verification_rejects_unprotected_real_elf() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ordinary-elf");
+        std::fs::copy("/bin/true", &path).unwrap();
+        let file = std::fs::File::open(path).unwrap();
+        assert!(super::verify_profile_executable(file, [1; 32]).is_err());
+    }
+
+    #[test]
+    fn binary_syscall_executes_open_inode_after_path_replacement() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("program");
+        std::fs::copy("/bin/true", &path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        std::fs::rename(&path, directory.path().join("old")).unwrap();
+        std::fs::write(&path, b"not an executable").unwrap();
+        let empty = std::ffi::CString::new("").unwrap();
+        let arg = std::ffi::CString::new("fixture").unwrap();
+        let argv = [arg.as_ptr(), std::ptr::null()];
+        let envp = [std::ptr::null()];
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            let _ = super::exec_binary_descriptor(
+                file.as_raw_fd(),
+                empty.as_ptr(),
+                argv.as_ptr(),
+                envp.as_ptr(),
+            );
+            unsafe { libc::_exit(127) };
+        }
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(libc::WIFEXITED(status));
+        assert_eq!(libc::WEXITSTATUS(status), 0);
+    }
+
+    #[test]
+    fn fixture_process_receives_fd_and_executes_that_inode() {
+        use std::os::fd::{AsRawFd, OwnedFd};
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixDatagram;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("program");
+        std::fs::copy("/bin/true", &path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let file: OwnedFd = std::fs::File::open(&path).unwrap().into();
+        std::fs::rename(&path, directory.path().join("old")).unwrap();
+        std::fs::write(&path, b"invalid replacement").unwrap();
+        let (sender, receiver) = UnixDatagram::pair().unwrap();
+        let binding = [42; 32];
+        let empty = std::ffi::CString::new("").unwrap();
+        let arg = std::ffi::CString::new("fixture").unwrap();
+        let argv = [arg.as_ptr(), std::ptr::null()];
+        let envp = [std::ptr::null()];
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            drop(sender);
+            drop(file);
+            let fd = match niralis_session::capability_transport::receive(&receiver, &binding) {
+                Ok(fd) => fd,
+                Err(_) => unsafe { libc::_exit(126) },
+            };
+            let _ = super::exec_binary_descriptor(
+                fd.as_raw_fd(),
+                empty.as_ptr(),
+                argv.as_ptr(),
+                envp.as_ptr(),
+            );
+            unsafe { libc::_exit(127) };
+        }
+        drop(receiver);
+        niralis_session::capability_transport::send(&sender, &file, &binding).unwrap();
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(libc::WIFEXITED(status));
+        assert_eq!(libc::WEXITSTATUS(status), 0);
     }
 
     #[test]

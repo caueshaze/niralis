@@ -1,4 +1,3 @@
-
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionChildEnvelope<T> {
     pub version: u32,
@@ -22,6 +21,10 @@ pub struct FinalExecFailure {
 /// sealed anonymous file descriptor immediately before execing the probe.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionProbeHandoff {
+    /// A measured fs-verity digest, distinct from the content SHA-256.
+    /// No serialized integer is authority to access an executable descriptor.
+    #[serde(default)]
+    pub expected_verity: Option<[u8; 32]>,
     pub exec_plan: SessionExecPlan,
     pub environment: crate::SessionEnvironment,
     pub selinux_exec_context: Option<PamSelinuxExecContext>,

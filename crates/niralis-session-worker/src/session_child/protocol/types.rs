@@ -6,10 +6,10 @@ use crate::selinux::PamSelinuxExecContext;
 use crate::SessionEnvironment;
 use niralis_session::SessionExecPlan;
 
-/// Version 10 carries a sealed, server-constructed SessionEnvironment from
-/// worker through child to the trusted exec probe.
-pub const SESSION_CHILD_PROTOCOL_VERSION: u32 = 10;
-pub const SESSION_EXEC_PROBE_VERSION: u32 = 3;
+/// Version 11 reserves an explicit verity measurement in the sealed probe handoff.
+/// Version 10 peers must not be mixed with this child/probe deployment.
+pub const SESSION_CHILD_PROTOCOL_VERSION: u32 = 11;
+pub const SESSION_EXEC_PROBE_VERSION: u32 = 4;
 pub const MAX_SESSION_CHILD_MESSAGE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
