@@ -99,10 +99,25 @@ impl SupervisorLoopState {
             .iter()
             .position(|entry| entry.record.seat == seat && entry.record.lifecycle_id == worker_id)
         else {
-            let _ = self
-                .admission
-                .cancel(AdmissionRollbackLease::Pending(lease));
+            // A missing lifecycle record is not proof that the worker or its
+            // descendants are gone. Leave the pending admission blocked and
+            // retain its unique authority for later reconciliation.
+            self.retained_reservations
+                .push(AdmissionRollbackLease::Pending(lease));
             return Err(SessionError::SessionSeatUnavailable);
+        };
+        // Keep the record owned by the supervisor until the worker has
+        // actually been observed and reaped. A failed reap is indeterminate.
+        let status = match worker_exit_status
+            .map(Ok)
+            .unwrap_or_else(|| reap_pending_worker(&self.pending[index].child))
+        {
+            Ok(status) => status,
+            Err(error) => {
+                self.retained_reservations
+                    .push(AdmissionRollbackLease::Pending(lease));
+                return Err(error);
+            }
         };
         let mut entry = self.pending.swap_remove(index);
         if let PendingReleaseState::RecoveryRequired(reason) = &entry.release {
@@ -111,9 +126,6 @@ impl SupervisorLoopState {
                 worker_id, "pre-Started release verification requires supervisor recovery"
             );
         }
-        let status = worker_exit_status
-            .map(Ok)
-            .unwrap_or_else(|| reap_pending_worker(&entry.child))?;
         let expected_cleanup_verified = expected_clean
             && if entry.record.payload_identity().is_none() {
                 true
