@@ -92,6 +92,9 @@ impl WorkerAttempt {
         let _address = &endpoint.name;
         let peer = endpoint.wait_exact(session_pid, expected_uid, deadline, cancel)?;
         revalidate()?;
+        // These checks can only reject; the full deployment/containment proof
+        // and production authorization remain unavailable below.
+        verify_effective_selinux_probe_preconditions(session_pid)?;
         // Revalidation against persisted scope and process identity is not yet
         // available. This gate fails closed before any descriptor is sent.
         let authorization = require_live_scope_transfer_authorization()?;
