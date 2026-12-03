@@ -104,6 +104,68 @@ impl PreparedSelinuxExec {
     }
 }
 
+// The profile probe context is derived solely from the current trusted child
+// context; it is never taken from the environment or from PAM's final context.
+fn profile_probe_context(current: &str) -> Result<String, SelinuxError> {
+    if current.len() > MAX_SELINUX_CONTEXT_BYTES || current.bytes().any(|b| b.is_ascii_control()) {
+        return Err(SelinuxError::InvalidContext);
+    }
+    let parts: Vec<_> = current.splitn(4, ':').collect();
+    if parts.len() != 4 || parts.iter().any(|p| p.is_empty()) || parts[2] != "niralis_t" {
+        return Err(SelinuxError::InvalidContext);
+    }
+    Ok(format!("{}:{}:niralis_i1c_probe_t:{}", parts[0], parts[1], parts[3]))
+}
+
+fn profile_selinux_library() -> Result<Library, SelinuxError> {
+    let library = load()?;
+    unsafe {
+        if !enabled(&library)? { return Err(SelinuxError::Unavailable); }
+        let enforce = library.get::<unsafe extern "C" fn() -> libc::c_int>(b"security_getenforce\0")
+            .map_err(|_| SelinuxError::Unavailable)?;
+        if enforce() != 1 { return Err(SelinuxError::QueryFailed); }
+    }
+    Ok(library)
+}
+
+// Apply only immediately before exec of the fixed probe. The profile gate is
+// still closed elsewhere; this never modifies PAM's retained final context.
+pub(crate) fn set_profile_probe_exec_context() -> Result<(), SelinuxError> {
+    let library = profile_selinux_library()?;
+    unsafe {
+        let getcon = library.get::<unsafe extern "C" fn(*mut *mut libc::c_char) -> libc::c_int>(b"getcon\0").map_err(|_| SelinuxError::Unavailable)?;
+        let getexec = library.get::<unsafe extern "C" fn(*mut *mut libc::c_char) -> libc::c_int>(b"getexeccon\0").map_err(|_| SelinuxError::Unavailable)?;
+        let check = library.get::<unsafe extern "C" fn(*const libc::c_char) -> libc::c_int>(b"security_check_context\0").map_err(|_| SelinuxError::Unavailable)?;
+        let set = library.get::<unsafe extern "C" fn(*const libc::c_char) -> libc::c_int>(b"setexeccon\0").map_err(|_| SelinuxError::Unavailable)?;
+        if read_context(*getexec)?.is_some() { return Err(SelinuxError::InvalidContext); }
+        let current = read_context(*getcon)?.ok_or(SelinuxError::QueryFailed)?;
+        let target = profile_probe_context(&current)?;
+        let target_c = CString::new(target.as_bytes()).map_err(|_| SelinuxError::InvalidContext)?;
+        if check(target_c.as_ptr()) != 0 || set(target_c.as_ptr()) != 0 { return Err(SelinuxError::ApplyFailed); }
+        if read_context(*getexec).ok().flatten().as_deref() != Some(target.as_str()) {
+            let _ = set(std::ptr::null());
+            return Err(SelinuxError::ApplyFailed);
+        }
+    }
+    Ok(())
+}
+
+// Called by the profile probe after exec, before readiness. No pathname or
+// inherited metadata substitutes for the kernel-reported process label.
+pub fn verify_profile_probe_exec_context() -> Result<(), SelinuxError> {
+    let library = profile_selinux_library()?;
+    unsafe {
+        let getcon = library.get::<unsafe extern "C" fn(*mut *mut libc::c_char) -> libc::c_int>(b"getcon\0").map_err(|_| SelinuxError::Unavailable)?;
+        let current = read_context(*getcon)?.ok_or(SelinuxError::QueryFailed)?;
+        let parts: Vec<_> = current.splitn(4, ':').collect();
+        if current.len() > MAX_SELINUX_CONTEXT_BYTES || current.bytes().any(|b| b.is_ascii_control())
+            || parts.len() != 4 || parts.iter().any(|p| p.is_empty()) || parts[2] != "niralis_i1c_probe_t" {
+            return Err(SelinuxError::InvalidContext);
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Default)]
 pub struct LinuxSelinuxContextManager;
 
@@ -229,6 +291,14 @@ unsafe fn read_context_with_pid(
 #[cfg(test)]
 mod tests {
     use super::{PamSelinuxExecContext, SelinuxError};
+
+    #[test]
+    fn profile_context_preserves_user_role_range_and_rejects_wrong_source() {
+        assert_eq!(super::profile_probe_context("system_u:system_r:niralis_t:s0:c1,c2").unwrap(), "system_u:system_r:niralis_i1c_probe_t:s0:c1,c2");
+        for bad in ["a:b:unconfined_t:s0", "a::niralis_t:s0", "a:b:niralis_t", "a:b:niralis_t:s0\n"] {
+            assert!(super::profile_probe_context(bad).is_err());
+        }
+    }
 
     #[test]
     fn prepared_selinux_resolves_symbol_without_applying_context() {

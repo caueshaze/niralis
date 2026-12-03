@@ -11,6 +11,10 @@ fn main() {
     };
     // Enter the reduced-inspection state as early as the validated handoff
     // identifies profile mode, before Ready and before any capability.
+    if handoff.exec_plan.is_trusted_profile()
+        && niralis_session_worker::verify_profile_probe_exec_context().is_err() {
+        std::process::exit(1);
+    }
     if handoff.exec_plan.is_trusted_profile() && restrict_profile_dumpability().is_err() {
         std::process::exit(1);
     }
