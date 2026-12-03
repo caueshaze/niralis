@@ -47,6 +47,18 @@ impl WorkerSupervisor {
             .map_err(|_| SessionError::WorkerIoFailed)?
     }
 
+    fn revalidate_prepared_scope(
+        &self, seat: &str, worker_id: &str, worker_pid: u32, session_pid: u32,
+        identity: crate::PayloadScopeIdentity, registration_nonce: String,
+    ) -> Result<(), SessionError> {
+        let (result, receiver) = mpsc::channel();
+        self.sender.send(WorkerSupervisorMessage::RevalidatePreparedScope {
+            seat: seat.to_owned(), worker_id: worker_id.to_owned(), worker_pid, session_pid,
+            identity, registration_nonce, result,
+        }).map_err(|_| SessionError::WorkerIoFailed)?;
+        receiver.recv_timeout(Duration::from_secs(1)).map_err(|_| SessionError::WorkerIoFailed)?
+    }
+
     fn mark_payload_registered(
         &self,
         seat: &str,

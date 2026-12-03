@@ -84,12 +84,14 @@ impl WorkerAttempt {
         expected_uid: u32,
         deadline: Instant,
         cancel: &crate::AttemptCancelState,
+        revalidate: impl FnOnce() -> Result<(), SessionError>,
     ) -> Result<(), SessionError> {
         let Some(endpoint) = self.direct_probe.as_ref() else {
             return Ok(());
         };
         let _address = &endpoint.name;
         let peer = endpoint.wait_exact(session_pid, expected_uid, deadline, cancel)?;
+        revalidate()?;
         // Revalidation against persisted scope and process identity is not yet
         // available. This gate fails closed before any descriptor is sent.
         let authorization = require_live_scope_transfer_authorization()?;

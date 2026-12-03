@@ -95,6 +95,11 @@ enum WorkerSupervisorMessage {
         registration_nonce: String,
         result: mpsc::Sender<Result<(), SessionError>>,
     },
+    RevalidatePreparedScope {
+        seat: String, worker_id: String, worker_pid: u32, session_pid: u32,
+        identity: crate::PayloadScopeIdentity, registration_nonce: String,
+        result: mpsc::Sender<Result<(), SessionError>>,
+    },
     MarkPayloadRegistered {
         seat: String,
         worker_id: String,
