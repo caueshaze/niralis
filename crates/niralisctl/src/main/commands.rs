@@ -12,7 +12,7 @@ use niralis_protocol::{
 };
 use niralis_session::{
     RecoveryAdminEnvelope, RecoveryAdminRequest, RecoveryAdminResponse,
-    MAX_RECOVERY_ADMIN_PACKET_BYTES, RECOVERY_ADMIN_PROTOCOL_VERSION,
+    MAX_RECOVERY_ADMIN_PACKET_BYTES, RECOVERY_ADMIN_PROTOCOL_VERSION, PROFILE_RECOVERY_PROTOCOL_VERSION,
 };
 use thiserror::Error;
 
@@ -49,6 +49,13 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum RecoveryCommand {
+    QueryProfile {
+        #[arg(long)] seat: String,
+        #[arg(long)] lifecycle: String,
+        #[arg(long)] attempt: u64,
+        #[arg(long)] generation: u64,
+        #[arg(long)] json: bool,
+    },
     InspectVt {
         #[arg(long)]
         seat: String,
@@ -107,6 +114,9 @@ fn run() -> Result<(), CliError> {
             return Err(CliError::RecoveryRequiresRoot);
         }
         let (request, json) = match command {
+            RecoveryCommand::QueryProfile { seat, lifecycle, attempt, generation, json } => (
+                RecoveryAdminRequest::QueryProfile { binding: niralis_session::profile_supervisor_candidate::AttemptBinding { seat, lifecycle, attempt, generation } }, json
+            ),
             RecoveryCommand::InspectVt {
                 seat,
                 record_id,
@@ -199,8 +209,9 @@ fn send_recovery_request_on_socket(
     socket: &OwnedFd,
     request: &RecoveryAdminRequest,
 ) -> Result<RecoveryAdminResponse, CliError> {
+    let version = if matches!(request, RecoveryAdminRequest::QueryProfile { .. }) { PROFILE_RECOVERY_PROTOCOL_VERSION } else { RECOVERY_ADMIN_PROTOCOL_VERSION };
     let request = serde_json::to_vec(&RecoveryAdminEnvelope {
-        version: RECOVERY_ADMIN_PROTOCOL_VERSION,
+        version,
         message: request,
     })?;
     if request.len() > MAX_RECOVERY_ADMIN_PACKET_BYTES {
@@ -233,7 +244,7 @@ fn send_recovery_request_on_socket(
     }
     let envelope: RecoveryAdminEnvelope<RecoveryAdminResponse> =
         serde_json::from_slice(&buffer[..received as usize])?;
-    if envelope.version != RECOVERY_ADMIN_PROTOCOL_VERSION {
+    if envelope.version != version {
         return Err(CliError::RecoveryProtocol(
             "unsupported response version".to_owned(),
         ));

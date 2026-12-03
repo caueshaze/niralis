@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const RECOVERY_ADMIN_PROTOCOL_VERSION: u16 = 2;
+pub const PROFILE_RECOVERY_PROTOCOL_VERSION: u16 = 3;
 pub const MAX_RECOVERY_ADMIN_PACKET_BYTES: usize = 16 * 1024;
 pub const MAX_VT_BUSY_HOLDERS: usize = 32;
 pub const MAX_VT_INSPECTION_FAILURES: usize = 32;
@@ -121,6 +122,7 @@ pub enum RecoveryOperationState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecoveryAdminRequest {
+    QueryProfile { binding: crate::profile_supervisor_candidate::AttemptBinding },
     InspectVt {
         seat: String,
         record_id: String,
@@ -135,6 +137,7 @@ pub enum RecoveryAdminRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecoveryAdminResponse {
+    ProfileRetention { outcome: crate::profile_supervisor_candidate::ProfileReservationOutcome },
     Inspection(Box<RecoveryVtInspection>),
     RetryAccepted {
         record_id: String,

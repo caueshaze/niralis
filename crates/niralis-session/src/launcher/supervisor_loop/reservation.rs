@@ -37,10 +37,20 @@ impl SupervisorLoopState {
     }
     pub(super) fn query_profile_request(&mut self, binding: &crate::profile_supervisor_candidate::AttemptBinding) -> crate::profile_supervisor_candidate::ProfileReservationOutcome {
         use crate::profile_supervisor_candidate::ProfileReservationOutcome as Outcome;
+        let Some(ledger) = self.ledger.as_ref() else { return Outcome::Indeterminate; };
+        let Ok(ledger) = ledger.lock() else { return Outcome::Indeterminate; };
+        if ledger.startup_quarantined() || ledger.record_set_classification().global_quarantine { return Outcome::Indeterminate; }
+        let Some(store) = self.precommit_store.as_ref() else { return Outcome::Indeterminate; };
+        let Ok(store) = store.lock() else { return Outcome::Indeterminate; };
+        let disk = store.query_profile_retention(binding);
         if let Some((prior, outcome)) = self.profile_requests.get(&binding.lifecycle) {
-            return if prior == binding { *outcome } else { Outcome::Unavailable };
+            if prior != binding { return Outcome::Unavailable; }
+            return match outcome {
+                Outcome::Reserved if disk == Outcome::Retained => Outcome::Reserved,
+                _ => Outcome::Indeterminate,
+            };
         }
-        self.precommit_store.as_ref().and_then(|store| store.lock().ok()).map_or(Outcome::Indeterminate, |store| store.query_profile_retention(binding))
+        disk
     }
     pub(super) fn prune_transfers(&mut self) {
         self.reservation_transfers

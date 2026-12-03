@@ -137,7 +137,7 @@ pub fn fixture_rejects_rights_without_leak() -> io::Result<()> {
 
 /// A single authenticated request from the bound child; cannot be cloned or
 /// constructed by callers, and never conveys an executable descriptor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProfileReservationOutcome { Reserved, Retained, Unavailable, Indeterminate }
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ProfileOperation { Reserve, Query }
