@@ -15,6 +15,7 @@ impl SupervisorLoopState {
         let worker_id = lease.lifecycle_id().to_owned();
         let seat = lease.seat().to_owned();
         let seat_generation = lease.generation();
+        let capability_attempt = lease.capability_attempt();
         if worker_pid == 0
             || launcher_pid != std::process::id()
             || self
@@ -34,6 +35,7 @@ impl SupervisorLoopState {
             }
         };
         self.pending.push(PendingWorkerLifecycle {
+            capability_attempt,
             record: SupervisorSessionRecoveryRecord::worker_spawned(
                 worker_id,
                 seat,
@@ -70,6 +72,11 @@ impl SupervisorLoopState {
                     && entry.record.worker_pid == worker_pid
             })
             .ok_or(SessionError::WorkerProtocolFailed)?;
+        // A mock supervisor may intentionally run without a ledger. Its
+        // successful no-op persistence must never authorize a capability.
+        if self.pending[entry_index].capability_attempt && ledger.is_none() {
+            return Err(SessionError::PersistentRecoveryUnavailable);
+        }
         let (launcher_pid, previous_vt, requested_username, session_name) = {
             let entry = &mut self.pending[entry_index];
             if entry.terminal_before_started

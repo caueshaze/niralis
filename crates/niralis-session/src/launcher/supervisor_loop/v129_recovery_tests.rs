@@ -556,3 +556,43 @@ fn capability_reservation_requires_durable_store_and_survives_restart_unsent() {
         .reserve_seat("seat0".into(), "traditional-competitor".into())
         .is_err());
 }
+
+#[test]
+fn capability_scope_cannot_be_confirmed_without_ledger() {
+    let (mut state, _lease, child) = tracked_cleanup_fixture();
+    state.pending[0].capability_attempt = true;
+    let identity = crate::PayloadScopeIdentity {
+        unit_name: "niralis-payload-0123456789abcdef0123456789abcdef.scope".into(),
+        invocation_id: "0123456789abcdef0123456789abcdef".into(),
+        expected_uid: 1000,
+        logind_session_id: crate::LogindSessionId::new("c1".into()).unwrap(),
+    };
+    let pid = child.lock().unwrap().id();
+    assert_eq!(
+        state.record_prepared_scope(
+            "seat0".into(),
+            "tracked".into(),
+            pid,
+            std::process::id(),
+            identity,
+            "nonce".into()
+        ),
+        Err(SessionError::PersistentRecoveryUnavailable)
+    );
+    assert!(matches!(
+        state.pending[0].record.state,
+        SupervisorRecoveryState::WorkerSpawned { .. }
+    ));
+    assert!(state
+        .admission
+        .reserve(
+            "seat0",
+            "other".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 }
+        )
+        .is_err());
+    let mut child = child.lock().unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+}

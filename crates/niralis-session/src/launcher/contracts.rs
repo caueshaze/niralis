@@ -231,6 +231,7 @@ struct SupervisedWorker {
 }
 
 struct PendingWorkerLifecycle {
+    capability_attempt: bool,
     record: SupervisorSessionRecoveryRecord,
     child: Arc<Mutex<Child>>,
     release: PendingReleaseState,
