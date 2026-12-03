@@ -2,9 +2,9 @@ use niralis_session_worker::{
     FinalExecFailure, LinuxPostDropAuditor, LinuxSelinuxContextManager, PostDropAuditor,
     SelinuxContextManager, SessionChildCommit, SessionChildCredentialProof, SessionChildEnvelope,
     SessionChildIsolationProof, SessionChildResponse, SessionChildTerminalProof,
-    SessionChildUnixCredentials, SessionChildUnixPath, SessionProbeHandoff,
-    SessionProcessIdentityProof, SessionRuntimeEnvironmentProof, SESSION_CHILD_PROTOCOL_VERSION,
-    SESSION_EXEC_PROBE_VERSION,
+    SessionChildUnixCredentials, SessionChildUnixPath, SessionProbeCapabilityConfirmation,
+    SessionProbeHandoff, SessionProcessIdentityProof, SessionRuntimeEnvironmentProof,
+    SESSION_CHILD_PROTOCOL_VERSION, SESSION_EXEC_PROBE_VERSION,
 };
 use std::io::{Read, Write};
 use std::os::fd::FromRawFd;

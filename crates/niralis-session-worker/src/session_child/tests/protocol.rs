@@ -120,7 +120,7 @@ fn request(uid: u32) -> Vec<u8> {
 
 #[test]
 fn protocol_round_trip_preserves_probe_and_ready() {
-    assert_eq!(SESSION_CHILD_PROTOCOL_VERSION, 11);
+    assert_eq!(SESSION_CHILD_PROTOCOL_VERSION, 12);
     let request = SessionChildEnvelope {
         version: SESSION_CHILD_PROTOCOL_VERSION,
         message: SessionChildRequest::ApplyCredentials {
@@ -153,6 +153,8 @@ fn protocol_round_trip_preserves_probe_and_ready() {
 fn sealed_probe_handoff_round_trips_with_versioned_contract() {
     let handoff = SessionProbeHandoff {
         expected_verity: None,
+        capability_binding: None,
+        capability_launcher_pid: None,
         exec_plan: runtime().exec_plan,
         environment: valid_environment(),
         selinux_exec_context: None,
@@ -161,8 +163,8 @@ fn sealed_probe_handoff_round_trips_with_versioned_contract() {
     let decoded: SessionProbeHandoff =
         serde_json::from_slice(&encoded).expect("handoff should deserialize");
     assert_eq!(decoded, handoff);
-    assert_eq!(SESSION_CHILD_PROTOCOL_VERSION, 11);
-    assert_eq!(SESSION_EXEC_PROBE_VERSION, 4);
+    assert_eq!(SESSION_CHILD_PROTOCOL_VERSION, 12);
+    assert_eq!(SESSION_EXEC_PROBE_VERSION, 5);
 }
 
 #[test]
@@ -170,7 +172,7 @@ fn child_rejects_the_previous_private_protocol_version() {
     let mut payload = request(1000);
     let mut request: SessionChildEnvelope<SessionChildRequest> =
         serde_json::from_slice(&payload[..payload.len() - 1]).expect("request should parse");
-    request.version = 10;
+    request.version = 11;
     payload = serde_json::to_vec(&request).expect("request should serialize");
     payload.push(b'\n');
     let mut output = Vec::new();

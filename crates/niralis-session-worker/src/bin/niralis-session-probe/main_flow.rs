@@ -220,6 +220,46 @@ fn main() {
         std::process::exit(1);
     }
 
+    // Ready above proves only the initial post-drop state. For a profile the
+    // second phase must complete before this probe reads CommitExec.
+    let requirements = capability_requirements(
+        handoff.exec_plan.is_trusted_profile(),
+        handoff.expected_verity,
+        handoff.capability_binding,
+        handoff.capability_launcher_pid,
+    )
+    .unwrap_or_else(|_| std::process::exit(1));
+    let verified_capability = match requirements {
+        None => None,
+        Some((measure, binding, launcher_pid)) => {
+            // The future child handoff must supply a live datagram FD. Do not
+            // take ownership of an invalid or unrelated descriptor.
+            let mut socket_type: libc::c_int = 0;
+            let mut socket_type_len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+            let flags = unsafe { libc::fcntl(7, libc::F_GETFD) };
+            if flags < 0
+                || unsafe {
+                    libc::getsockopt(
+                        7,
+                        libc::SOL_SOCKET,
+                        libc::SO_TYPE,
+                        (&mut socket_type as *mut libc::c_int).cast(),
+                        &mut socket_type_len,
+                    )
+                } != 0
+                || socket_type != libc::SOCK_DGRAM
+                || unsafe { libc::fcntl(7, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0
+            {
+                std::process::exit(1);
+            }
+            let socket = unsafe { std::os::unix::net::UnixDatagram::from_raw_fd(7) };
+            match receive_verified_capability(socket, launcher_pid, binding, measure) {
+                Ok(verified) => Some(verified),
+                Err(_) => std::process::exit(1),
+            }
+        }
+    };
+
     if !read_commit() {
         std::process::exit(1);
     }
@@ -237,6 +277,7 @@ fn main() {
         &handoff.exec_plan,
         &handoff.environment,
         handoff.expected_verity,
+        verified_capability,
     ) {
         write_final_exec_failure(stage);
         std::process::exit(1);

@@ -58,8 +58,8 @@ pub use session_child::{
     SessionChildIsolationProof, SessionChildReport, SessionChildResponse, SessionChildRunner,
     SessionChildRunnerFactory, SessionChildRuntimeContext, SessionChildTerminalContext,
     SessionChildTerminalProof, SessionChildUnixCredentials, SessionChildUnixPath,
-    SessionProbeHandoff, SessionProcessIdentityProof, SessionRuntimeEnvironmentProof,
-    SESSION_CHILD_PROTOCOL_VERSION, SESSION_EXEC_PROBE_VERSION,
+    SessionProbeCapabilityConfirmation, SessionProbeHandoff, SessionProcessIdentityProof,
+    SessionRuntimeEnvironmentProof, SESSION_CHILD_PROTOCOL_VERSION, SESSION_EXEC_PROBE_VERSION,
 };
 pub use session_environment::{SessionEnvironment, SessionEnvironmentError};
 pub use smoke::{authorize_real_graphical_smoke, RealGraphicalSmokeGuardError};
