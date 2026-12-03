@@ -217,7 +217,7 @@ impl SupervisorLoopState {
             crate::launcher::recovery::PersistedProcessIdentity::OriginalStillAlive { .. } => {},
             _ => return Err(SessionError::WorkerProtocolFailed),
         }
-        payload.boundary.verify_direct_peer_lifecycle(session_pid)
+        payload.boundary.verify_direct_peer_lifecycle(session_pid, payload.target_gid, durable.leader_executable.ok_or(SessionError::WorkerProtocolFailed)?)
             .map_err(|_| SessionError::WorkerProtocolFailed)?;
         Ok(())
     }

@@ -13,7 +13,7 @@ pub(crate) trait LivePayloadBoundary: Send + fmt::Debug {
     }
     fn leader_pid(&self) -> u32;
     /// Revalidate the pinned lifecycle and live leader. Fixtures default to refusal.
-    fn verify_direct_peer_lifecycle(&self, _pid: u32) -> Result<(), SupervisorRecoveryError> {
+    fn verify_direct_peer_lifecycle(&self, _pid: u32, _expected_gid: u32, _expected_executable: (u64, u64)) -> Result<(), SupervisorRecoveryError> {
         Err(SupervisorRecoveryError::InvalidPayloadIdentity)
     }
     fn recover_live_emergency(
@@ -42,7 +42,7 @@ impl LivePayloadBoundary for LinuxLivePayloadBoundary {
         self.leader.pid
     }
 
-    fn verify_direct_peer_lifecycle(&self, pid: u32) -> Result<(), SupervisorRecoveryError> {
+    fn verify_direct_peer_lifecycle(&self, pid: u32, expected_gid: u32, expected_executable: (u64, u64)) -> Result<(), SupervisorRecoveryError> {
         let pidfd_is_live = || {
             let mut pollfd = libc::pollfd {
                 fd: self.leader.pidfd.as_raw_fd(), events: libc::POLLIN, revents: 0,
@@ -58,11 +58,12 @@ impl LivePayloadBoundary for LinuxLivePayloadBoundary {
         if read_pid_cgroup(pid)? != self.pin.control_group() {
             return Err(SupervisorRecoveryError::InvalidPayloadIdentity);
         }
-        let (uid, _) = read_process_credentials(pid)?;
-        if uid != self.pin.identity().expected_uid || !pidfd_is_live() {
-            return Err(SupervisorRecoveryError::InvalidPayloadIdentity);
-        }
+        verify_probe_status(pid, self.pin.identity().expected_uid, expected_gid)?;
+        verify_probe_executable_metadata(pid, expected_executable)?;
+        if !pidfd_is_live() { return Err(SupervisorRecoveryError::InvalidPayloadIdentity); }
         self.pin.revalidate(false)?;
+        verify_probe_status(pid, self.pin.identity().expected_uid, expected_gid)?;
+        verify_probe_executable_metadata(pid, expected_executable)?;
         if !pidfd_is_live() {
             return Err(SupervisorRecoveryError::InvalidPayloadIdentity);
         }
