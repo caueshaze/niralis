@@ -91,6 +91,34 @@ pub fn fixture_wrong_sender_is_rejected() -> io::Result<()> {
     Ok(())
 }
 
+/// Run in an isolated test process so FD-table comparison is not racy with
+/// other test threads. A rejected SCM_RIGHTS message must not leak its FD.
+pub fn fixture_rejects_rights_without_leak() -> io::Result<()> {
+    let (receiver, sender) = UnixDatagram::pair()?;
+    enable_credentials(&receiver)?;
+    let file = std::fs::File::open("/dev/null")?;
+    let count_fds = || -> io::Result<usize> { Ok(std::fs::read_dir("/proc/self/fd")?.count()) };
+    let before = count_fds()?;
+    let mut byte = [42u8; 1];
+    let mut iov = libc::iovec { iov_base: byte.as_mut_ptr().cast(), iov_len: 1 };
+    let mut control = [0u64; 8];
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov; msg.msg_iovlen = 1;
+    msg.msg_control = control.as_mut_ptr().cast();
+    msg.msg_controllen = unsafe { libc::CMSG_SPACE(std::mem::size_of::<libc::c_int>() as u32) as usize };
+    unsafe {
+        let c = libc::CMSG_FIRSTHDR(&msg);
+        if c.is_null() { return Err(denied()); }
+        (*c).cmsg_level = libc::SOL_SOCKET; (*c).cmsg_type = libc::SCM_RIGHTS;
+        (*c).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<libc::c_int>() as u32) as usize;
+        std::ptr::write_unaligned(libc::CMSG_DATA(c).cast::<libc::c_int>(), file.as_raw_fd());
+        if libc::sendmsg(sender.as_raw_fd(), &msg, 0) != 1 { return Err(denied()); }
+    }
+    if receive(&receiver, std::process::id(), unsafe { libc::geteuid() }, unsafe { libc::getegid() }).is_ok()
+        || count_fds()? != before { return Err(denied()); }
+    Ok(())
+}
+
 pub struct Candidate { child: Child, socket: UnixDatagram }
 impl Drop for Candidate { fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); } }
 impl Candidate {
@@ -135,17 +163,25 @@ fn strict_status_ok(status: &str, uid: u32, gid: u32) -> bool {
 #[cfg(feature = "supervisor-test-fixtures")]
 pub fn fixture_status_is_separated(status: &str, uid: u32, gid: u32) -> bool { strict_status_ok(status, uid, gid) }
 
-/// The candidate has no mutable commands. This is not called by production
-/// admission, and even success cannot authorize transfer or profile ACK.
+/// The candidate has no mutable commands and is fixture-only. Do not call
+/// this after capturing an executable: fork inherits descriptors until the
+/// child closes them, before exec. It is not connected to profile admission,
+/// and even success cannot authorize transfer or profile ACK.
 #[cfg(feature = "supervisor-test-fixtures")]
 pub fn spawn_fixture(path: &Path, binding: AttemptBinding) -> io::Result<Candidate> {
     spawn(path, binding, unsafe { libc::geteuid() }, unsafe { libc::getegid() }, false)
+}
+/// Only trusted-profile attempts may start this opt-in fixture. Traditional
+/// attempts do not examine or execute the supplied path.
+pub fn spawn_for_profile_fixture(path: Option<&Path>, profile: bool, binding: AttemptBinding) -> io::Result<Option<Candidate>> {
+    if !profile { return Ok(None); }
+    path.map(|p| spawn_fixture(p, binding)).transpose()
 }
 /// Strict fixture candidate: distinct DAC identity and effective enforcing
 /// SELinux supervisor domain are mandatory. Never grants admission authority.
 #[cfg(feature = "supervisor-test-fixtures")]
 pub fn spawn_confined_candidate(path: &Path, binding: AttemptBinding, uid: u32, gid: u32) -> io::Result<Candidate> {
-    if uid == 0 || uid == unsafe { libc::geteuid() } || gid == unsafe { libc::getegid() } { return Err(denied()); }
+    if uid == 0 || gid == 0 || uid == unsafe { libc::geteuid() } || gid == unsafe { libc::getegid() } { return Err(denied()); }
     spawn(path, binding, uid, gid, true)
 }
 
@@ -160,7 +196,11 @@ fn require_supervisor_domain(pid: u32) -> io::Result<()> {
         let free = lib.get::<unsafe extern "C" fn(*mut libc::c_char)>(b"freecon\0").map_err(|_| denied())?;
         if enabled() != 1 || enforce() != 1 { return Err(denied()); }
         let mut raw = std::ptr::null_mut();
-        if get(pid as libc::pid_t, &mut raw) != 0 || raw.is_null() { return Err(denied()); }
+        let status = get(pid as libc::pid_t, &mut raw);
+        if status != 0 || raw.is_null() {
+            if !raw.is_null() { free(raw); }
+            return Err(denied());
+        }
         let bytes = CStr::from_ptr(raw).to_bytes();
         let good = bytes.len() <= 4096 && std::str::from_utf8(bytes).ok().is_some_and(|label| {
             let f: Vec<_> = label.splitn(4, ':').collect();
@@ -173,8 +213,8 @@ fn require_supervisor_domain(pid: u32) -> io::Result<()> {
 }
 
 #[cfg(feature = "supervisor-test-fixtures")]
-fn spawn(path: &Path, binding: AttemptBinding, uid: u32, gid: u32, strict: bool) -> io::Result<Candidate> {
-    if !path.is_absolute() || !binding.valid() { return Err(denied()); }
+fn prestart(path: &Path, uid: u32, gid: u32, strict: bool) -> io::Result<UnboundCandidate> {
+    if !path.is_absolute() { return Err(denied()); }
     let (parent, child_socket) = UnixDatagram::pair()?;
     enable_credentials(&parent)?; enable_credentials(&child_socket)?;
     parent.set_read_timeout(Some(Duration::from_secs(3)))?;
@@ -191,13 +231,27 @@ fn spawn(path: &Path, binding: AttemptBinding, uid: u32, gid: u32, strict: bool)
         if libc::syscall(libc::SYS_close_range, 4u32, u32::MAX, 0u32) != 0 { return Err(io::Error::last_os_error()); }
         Ok(())
     }); }
-    let mut process = command.spawn()?;
+    let process = command.spawn()?;
     drop(child_socket);
-    let result = (|| {
+    Ok(UnboundCandidate { child: Some(process), socket: Some(parent), uid, gid, strict })
+}
+
+pub struct UnboundCandidate { child: Option<Child>, socket: Option<UnixDatagram>, uid: u32, gid: u32, strict: bool }
+impl Drop for UnboundCandidate {
+    fn drop(&mut self) { if let Some(child) = self.child.as_mut() { let _ = child.kill(); let _ = child.wait(); } }
+}
+impl UnboundCandidate {
+    /// Bind only after admission exists; this message contains metadata, no FD.
+    pub fn bind(mut self, binding: AttemptBinding) -> io::Result<Candidate> {
+        if !binding.valid() { return Err(denied()); }
+        let process = self.child.as_mut().ok_or_else(denied)?;
+        let parent = self.socket.as_ref().ok_or_else(denied)?;
+        let uid = self.uid; let gid = self.gid; let strict = self.strict;
+        let result = (|| {
         let mut challenge = [0u8; 32];
         if unsafe { libc::getrandom(challenge.as_mut_ptr().cast(), challenge.len(), 0) } != challenge.len() as isize { return Err(denied()); }
-        send(&parent, &Frame { version: VERSION, kind: "hello".into(), binding: binding.clone(), challenge })?;
-        let frame = receive(&parent, process.id(), uid, gid)?;
+        send(parent, &Frame { version: VERSION, kind: "hello".into(), binding: binding.clone(), challenge })?;
+        let frame = receive(parent, process.id(), uid, gid)?;
         check(&frame, "ready", &binding, &challenge)?;
         if strict {
             let status = std::fs::read_to_string(format!("/proc/{}/status", process.id()))?;
@@ -207,8 +261,20 @@ fn spawn(path: &Path, binding: AttemptBinding, uid: u32, gid: u32, strict: bool)
         if process.try_wait()?.is_some() { return Err(denied()); }
         Ok(())
     })();
-    if let Err(e) = result { let _ = process.kill(); let _ = process.wait(); return Err(e); }
-    Ok(Candidate { child: process, socket: parent })
+        result?;
+        Ok(Candidate { child: self.child.take().ok_or_else(denied)?, socket: self.socket.take().ok_or_else(denied)? })
+    }
+}
+
+/// Fixture must be started before capture; this API cannot prove the caller's
+/// global FD state and is deliberately not connected to production admission.
+pub fn prestart_fixture(path: &Path) -> io::Result<UnboundCandidate> {
+    prestart(path, unsafe { libc::geteuid() }, unsafe { libc::getegid() }, false)
+}
+
+fn spawn(path: &Path, binding: AttemptBinding, uid: u32, gid: u32, strict: bool) -> io::Result<Candidate> {
+    if !binding.valid() { return Err(denied()); }
+    prestart(path, uid, gid, strict)?.bind(binding)
 }
 
 /// Entrypoint for the fixture subprocess. The inherited socket is the only

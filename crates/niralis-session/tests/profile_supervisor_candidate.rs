@@ -75,3 +75,33 @@ fn disconnected_candidate_exits_without_mutating_authority() {
     let child = spawn_fixture(Path::new(env!("CARGO_BIN_EXE_fixture-profile-supervisor-candidate")), binding).unwrap();
     child.disconnect_and_wait().unwrap();
 }
+
+#[test]
+fn fixture_selector_only_spawns_for_profile() {
+    use niralis_session::profile_supervisor_candidate::spawn_for_profile_fixture;
+    let binding = AttemptBinding { seat: "seat0".into(), lifecycle: "fixture-launch".into(), attempt: 47, generation: 5 };
+    assert!(spawn_for_profile_fixture(Some(Path::new("/not/a/real/binary")), false, binding.clone()).unwrap().is_none());
+    assert!(spawn_for_profile_fixture(None, true, binding.clone()).unwrap().is_none());
+    let mut child = spawn_for_profile_fixture(Some(Path::new(env!("CARGO_BIN_EXE_fixture-profile-supervisor-candidate"))), true, binding).unwrap().unwrap();
+    assert!(child.require_alive().is_ok());
+}
+
+#[test]
+fn passed_capability_is_rejected_and_closed_in_isolated_process() {
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_fixture-profile-supervisor-candidate"))
+        .arg("--rights-test").status().unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn prestarted_child_binds_attempt_after_descriptor_is_opened() {
+    use niralis_session::profile_supervisor_candidate::prestart_fixture;
+    let unbound = prestart_fixture(Path::new(env!("CARGO_BIN_EXE_fixture-profile-supervisor-candidate"))).unwrap();
+    // The fixture is already a distinct process before this stand-in FD exists.
+    let fd = tempfile::tempfile().unwrap();
+    let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
+    assert_eq!(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, flags & !libc::FD_CLOEXEC) }, 0);
+    let binding = AttemptBinding { seat: "seat0".into(), lifecycle: "prestarted".into(), attempt: 48, generation: 5 };
+    let mut child = unbound.bind(binding).unwrap();
+    assert!(child.require_alive().is_ok());
+}
