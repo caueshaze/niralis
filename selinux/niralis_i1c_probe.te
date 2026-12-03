@@ -1,8 +1,10 @@
 policy_module(niralis_i1c_probe, 0.1.0)
 
 # INERT, EXPERIMENTAL SOURCE: not part of niralis.pp or the install scripts.
-# No transition, path label, socket access, file access, ptrace, capability,
-# cgroup write, or user-session transition is granted here. The existing
+# No transition, path label, socket/file access, ptrace, capability or cgroup
+# write is explicitly granted here. Refpolicy attributes and the base policy
+# may grant permissions; inspect the linked policy before drawing conclusions.
+# The existing
 # niralis_t policy still covers daemon, launcher, worker and child; it must
 # not be mistaken for separation of those roles. This default-deny type alone
 # cannot run a probe and is not an enforceable deployment boundary.
