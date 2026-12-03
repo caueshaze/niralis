@@ -15,27 +15,11 @@ fn spawn_worker(
     worker_path: &Path,
     worker_environment: &[(String, String)],
     fixture_supervisor_transport: bool,
-    capability_child: Option<&UnixDatagram>,
 ) -> Result<(Child, UnixStream, Option<FixtureSupervisorTransportHandle>), SessionError> {
     const CHILD_SUPERVISOR_FD: libc::c_int = 3;
     let (parent_channel, child_channel) =
         UnixStream::pair().map_err(|_| SessionError::WorkerSpawnFailed)?;
     let child_channel_fd = child_channel.as_raw_fd();
-    // Duplicate the source above the reserved 3/6 targets before pre_exec.
-    let capability_source = capability_child
-        .map(|fd| {
-            let raw = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 20) };
-            if raw < 0 {
-                Err(SessionError::WorkerSpawnFailed)
-            } else {
-                Ok(unsafe { File::from_raw_fd(raw) })
-            }
-        })
-        .transpose()?;
-    let capability_raw = capability_source.as_ref().map(AsRawFd::as_raw_fd);
-    if capability_raw.is_some() && fixture_supervisor_transport {
-        return Err(SessionError::WorkerSpawnFailed);
-    }
     let fixture_transport = if fixture_supervisor_transport {
         Some(create_fixture_supervisor_transport()?)
     } else {
@@ -59,10 +43,6 @@ fn spawn_worker(
             CHILD_SUPERVISOR_FD.to_string(),
         )
         .current_dir("/");
-    command.env_remove(crate::WORKER_CAPABILITY_FD_ENV);
-    if capability_raw.is_some() {
-        command.env(crate::WORKER_CAPABILITY_FD_ENV, "6");
-    }
     if fixture_transport.is_some() {
         command
             .env(crate::FIXTURE_SUPERVISOR_TRANSPORT_ENV, "pipe")
@@ -93,11 +73,6 @@ fn spawn_worker(
                 ) < 0
             {
                 return Err(std::io::Error::last_os_error());
-            }
-            if let Some(fd) = capability_raw {
-                if libc::dup2(fd, 6) < 0 || libc::fcntl(6, libc::F_SETFD, 0) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
             }
             if let (Some(read_fd), Some(write_fd)) = (fixture_child_read_fd, fixture_child_write_fd)
             {

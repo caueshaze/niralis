@@ -13,7 +13,6 @@ pub const MAX_WORKER_MESSAGE_BYTES: usize = 64 * 1024;
 pub const WORKER_CONTROL_PROTOCOL_VERSION: u32 = 9;
 pub const MAX_WORKER_CONTROL_MESSAGE_BYTES: usize = 4096;
 /// Private inherited descriptor used for supervisor lifecycle traffic; stdin remains a one-shot WorkerRequest transport and is expected to reach EOF.
-pub const WORKER_CAPABILITY_FD_ENV: &str = "NIRALIS_WORKER_CAPABILITY_FD";
 pub const WORKER_SUPERVISOR_FD_ENV: &str = "NIRALIS_WORKER_SUPERVISOR_FD";
 pub const FIXTURE_SUPERVISOR_TRANSPORT_ENV: &str = "NIRALIS_FIXTURE_SUPERVISOR_TRANSPORT";
 pub const FIXTURE_SUPERVISOR_READ_FD_ENV: &str = "NIRALIS_FIXTURE_SUPERVISOR_READ_FD";

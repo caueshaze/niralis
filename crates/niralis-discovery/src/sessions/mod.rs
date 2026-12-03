@@ -9,7 +9,7 @@ mod launch;
 mod prepared;
 mod profile;
 mod profile_budget;
-pub use profile_budget::{try_fence_profile_captures, ProfileCaptureFence};
+pub use profile_budget::{try_fence_profile_captures, ProfileCaptureFence, ProfileCaptureTicket};
 mod profile_catalog;
 mod profile_file;
 mod profile_identity;
@@ -92,6 +92,10 @@ pub trait SessionDirectory: Send + Sync {
         }))
     }
 
+    fn uses_bounded_profile_capture_limiter(&self) -> bool {
+        false
+    }
+
     fn acquire_active_launch_permit(
         &self,
         prepared: &PreparedSessionLaunch,
@@ -136,6 +140,10 @@ where
         mode: &LaunchModeSelector,
     ) -> Result<Option<ResolvedSessionLaunch>, DiscoveryError> {
         (**self).resolve_session_launch(id, mode)
+    }
+
+    fn uses_bounded_profile_capture_limiter(&self) -> bool {
+        (**self).uses_bounded_profile_capture_limiter()
     }
 
     fn acquire_active_launch_permit(

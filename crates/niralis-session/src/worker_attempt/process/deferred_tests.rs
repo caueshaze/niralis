@@ -70,7 +70,7 @@ mod deferred_request_tests {
             launcher_pid: std::process::id(),
             transaction: Box::new(tx),
         });
-        let env = vec![(crate::WORKER_CAPABILITY_FD_ENV.to_string(), "6".to_string())];
+        let env = vec![("NIRALIS_WORKER_CAPABILITY_FD".to_string(), "6".to_string())];
         let mut attempt = match WorkerAttempt::spawn(&worker, &env, request, false) {
             Ok(attempt) => attempt,
             Err(SessionError::WorkerSpawnFailed) => {
@@ -86,7 +86,6 @@ mod deferred_request_tests {
             }
             Err(error) => panic!("unexpected profile spawn error: {error:?}"),
         };
-        assert!(attempt.capability_channel.is_none());
         let deadline = Instant::now() + Duration::from_secs(3);
         attempt.wait_writer(deadline).unwrap();
         assert!(attempt.wait_child(deadline).unwrap().unwrap().success());
@@ -148,24 +147,13 @@ mod deferred_request_tests {
     }
 
     #[test]
-    fn spawn_worker_inherits_capability_channel_only_when_requested() {
-        use std::os::unix::net::UnixDatagram;
+    fn spawn_worker_never_inherits_fd6_capability_channel() {
         let root = tempfile::tempdir().unwrap();
         let worker = root.path().join("worker.sh");
-        std::fs::write(&worker, r#"#!/bin/sh
-if [ "${NIRALIS_WORKER_CAPABILITY_FD:-absent}" = 6 ]; then test -S /proc/self/fd/6; else test "${NIRALIS_WORKER_CAPABILITY_FD:-absent}" = absent; fi
-"#).unwrap();
+        std::fs::write(&worker, "#!/bin/sh\ntest ! -e /proc/self/fd/6\n").unwrap();
         std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let (parent, child_socket) = UnixDatagram::pair().unwrap();
-        let (mut child, supervisor, _) =
-            spawn_worker(&worker, &[], false, Some(&child_socket)).unwrap();
+        let (mut child, supervisor, _) = spawn_worker(&worker, &[], false).unwrap();
         assert!(child.wait().unwrap().success());
-        drop(supervisor);
-        drop(parent);
-        drop(child_socket);
-        let env = vec![(crate::WORKER_CAPABILITY_FD_ENV.to_string(), "6".to_string())];
-        let (mut traditional, supervisor, _) = spawn_worker(&worker, &env, false, None).unwrap();
-        assert!(traditional.wait().unwrap().success());
         drop(supervisor);
     }
 }
@@ -205,27 +193,22 @@ mod verified_reap_tests {
         let _ = child.wait();
     }
     #[test]
-    fn sent_capability_requires_real_child_reap_before_recovery() {
+    fn sent_probe_capability_stays_indeterminate_across_cancel() {
         use std::os::fd::OwnedFd;
         use std::os::unix::fs::PermissionsExt;
-        use std::os::unix::net::UnixDatagram;
+        use std::os::unix::net::UnixStream;
         let root = tempfile::tempdir().unwrap();
         let executable = root.path().join("worker.sh");
         std::fs::write(&executable, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let (sender, receiver) = UnixDatagram::pair().unwrap();
-        let (mut child, supervisor, _) =
-            spawn_worker(&executable, &[], false, Some(&receiver)).unwrap();
-        drop(receiver);
+        let (mut child, supervisor, _) = spawn_worker(&executable, &[], false).unwrap();
         let stdout = child.stdout.take().unwrap();
         let (reader, reader_rx, reader_cancel_tx) = spawn_reader(stdout);
         let mut attempt = WorkerAttempt {
             child: Arc::new(Mutex::new(child)),
             retained_by_supervisor: false,
             supervisor_channel: Some(supervisor),
-            capability_channel: Some((sender, [5; 32])),
             direct_probe: None,
-            capability_sent_identity: None,
             fixture_supervisor_transport: None,
             pending_writer: None,
             writer: None,
@@ -245,25 +228,23 @@ mod verified_reap_tests {
         state
             .complete_spawn(3, true, Some(attempt.abort_hook()))
             .unwrap();
-        assert!(attempt.send_profile_capability(&state).is_err());
-        let (socket, binding) = attempt.capability_channel.as_ref().unwrap();
+        let (sender, receiver) = UnixStream::pair().unwrap();
         state
-            .send_executable_to_worker(state.identity(), socket, binding)
+            .send_executable_to_probe(state.identity(), &sender, &[5; 32])
             .unwrap();
-        attempt.capability_sent_identity = Some(state.identity());
+        let _received = crate::capability_transport::receive(&receiver, &[5; 32]).unwrap();
         assert!(state.remote_executable_unconfirmed());
         assert_eq!(state.request_cancel(), crate::CancellationRequest::Accepted);
         assert!(state
             .confirm_recovery(crate::RecoveryOutcome::Completed)
             .is_err());
-        let proof = attempt.reap_capability_receiver(state.identity()).unwrap();
-        state.accept_capability_reap(proof).unwrap();
+        attempt.kill_and_reap();
         attempt.finish();
-        state.begin_recovery().unwrap();
+        assert!(state.confirm_recovery(crate::RecoveryOutcome::Completed).is_err());
         state
-            .confirm_recovery(crate::RecoveryOutcome::Completed)
+            .confirm_recovery(crate::RecoveryOutcome::Indeterminate)
             .unwrap();
-        assert_eq!(state.phase(), crate::AttemptCancelPhase::RecoveryCompleted);
+        assert_eq!(state.phase(), crate::AttemptCancelPhase::RecoveryIndeterminate);
     }
     #[test]
     fn busy_child_lock_is_indeterminate_and_retry_reaps() {

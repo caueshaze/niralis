@@ -73,6 +73,10 @@ pub trait LoginBackend: Send + Sync {
     fn reserve_authenticated_profile(&self, _request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileRequest) -> niralis_session::profile_supervisor_candidate::ProfileReservationOutcome {
         niralis_session::profile_supervisor_candidate::ProfileReservationOutcome::Indeterminate
     }
+    /// Persist capture intent in the single arbiter; closed by default.
+    fn authorize_authenticated_profile_capture(&self, _request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileCaptureIntentRequest) -> Option<niralis_discovery::ProfileCaptureTicket> { None }
+    /// True only when the arbiter verified the proof and freed the seat.
+    fn rollback_authenticated_profile(&self, _request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileRollbackRequest) -> bool { false }
     fn login(
         &self,
         attempt: LoginAttempt,
@@ -112,6 +116,12 @@ where
     }
     fn seal_legacy_profile_admission(&self) -> bool {
         (**self).seal_legacy_profile_admission()
+    }
+    fn authorize_authenticated_profile_capture(&self, request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileCaptureIntentRequest) -> Option<niralis_discovery::ProfileCaptureTicket> {
+        (**self).authorize_authenticated_profile_capture(request)
+    }
+    fn rollback_authenticated_profile(&self, request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileRollbackRequest) -> bool {
+        (**self).rollback_authenticated_profile(request)
     }
 
     fn seat_generation(&self, seat: &str) -> Option<u64> {

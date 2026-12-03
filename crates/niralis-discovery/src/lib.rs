@@ -10,6 +10,6 @@ pub use sessions::{
     ResolvedSessionLaunchSpec, SessionCatalog, SessionCatalogAuthorityId, SessionCatalogGeneration,
     SessionDirectory, SessionDiscoveryConfig, SessionId, SessionSourceTrustPolicy,
     TrustedProfileSelection, TrustedSessionProfile, ValidatedSessionEntry,
-    ValidatedSessionSelection, ProfileCaptureFence, try_fence_profile_captures,
+    ValidatedSessionSelection, ProfileCaptureFence, ProfileCaptureTicket, try_fence_profile_captures,
 };
 pub use users::{NssUserDirectory, UserDirectory, UserDiscoveryConfig};

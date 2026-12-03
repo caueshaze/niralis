@@ -3,7 +3,7 @@ fn controlled_ebusy_updates_real_ledger_without_linux_host_access() {
     let host = host(Err(SupervisorRecoveryError::VtDisallocateBusy), Ok(())); let (mut state, ledger) = state(host.clone());
     assert!(matches!(state.recovery_admin(request()).unwrap(), crate::RecoveryAdminResponse::RetryAccepted { .. }));
     let record = ledger.lock().unwrap().records.get("admin-fixture").unwrap().clone();
-    assert!(matches!(record.operation_ledger.vt_disallocate, DurableOperationState::NotStarted));
+    assert!(matches!(record.operation_ledger.vt_disallocate, DurableVtFinalizationState::NotStarted));
     assert!(matches!(record.vt_recovery_attempts.last().unwrap().state, crate::VtRecoveryAttemptState::Failed { errno } if errno == libc::EBUSY));
     assert_eq!(host.events(), vec![ControlledRecoveryAdminEvent::Boundary, ControlledRecoveryAdminEvent::PersistedVtIdentity, ControlledRecoveryAdminEvent::InspectVt, ControlledRecoveryAdminEvent::DisallocateVtOnce, ControlledRecoveryAdminEvent::InspectVt]);
 }

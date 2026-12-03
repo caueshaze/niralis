@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::os::fd::FromRawFd;
-use std::os::unix::net::{UnixDatagram, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, ChildStdout, ExitStatus};
 use std::sync::mpsc::Receiver;
@@ -18,9 +18,7 @@ pub(crate) struct WorkerAttempt {
     child: Arc<Mutex<Child>>,
     retained_by_supervisor: bool,
     supervisor_channel: Option<UnixStream>,
-    capability_channel: Option<(UnixDatagram, [u8; 32])>,
     direct_probe: Option<DirectProbeListener>,
-    capability_sent_identity: Option<crate::AttemptCancelIdentity>,
     fixture_supervisor_transport: Option<FixtureSupervisorTransportHandle>,
     pending_writer: Option<(ChildStdin, WorkerRequest)>,
     writer: Option<JoinHandle<()>>,
@@ -53,19 +51,13 @@ impl FixtureSupervisorTransportHandle {
 
 impl WorkerAttempt {
     #[cfg(test)]
-    pub(crate) fn fixture_sent_capability(
-        child: Arc<Mutex<Child>>,
-        socket: UnixDatagram,
-        identity: crate::AttemptCancelIdentity,
-    ) -> Self {
+    pub(crate) fn fixture_sent_capability(child: Arc<Mutex<Child>>) -> Self {
         let (reader_cancel_tx, reader_rx) = mpsc::channel();
         Self {
             child,
             retained_by_supervisor: false,
             supervisor_channel: None,
-            capability_channel: Some((socket, [6; 32])),
             direct_probe: None,
-            capability_sent_identity: Some(identity),
             fixture_supervisor_transport: None,
             pending_writer: None,
             writer: None,
@@ -98,6 +90,11 @@ impl WorkerAttempt {
         // These checks can only reject; the full deployment/containment proof
         // and production authorization remain unavailable below.
         verify_effective_selinux_probe_preconditions(session_pid)?;
+        let (probe_uid, probe_gid) = crate::launcher::recovery::read_process_credentials(session_pid)
+            .map_err(|_| SessionError::WorkerRecoveryIncomplete)?;
+        if probe_uid != expected_uid { return Err(SessionError::WorkerRecoveryIncomplete); }
+        crate::launcher::recovery::verify_probe_status(session_pid, probe_uid, probe_gid)
+            .map_err(|_| SessionError::WorkerRecoveryIncomplete)?;
         pinned_probe.require_live()?;
         // Revalidation against persisted scope and process identity is not yet
         // available. This gate fails closed before any descriptor is sent.
@@ -217,14 +214,10 @@ impl WorkerAttempt {
             });
         }
         // The executable stays in the launcher. No executable-capability
-        // channel is installed in the worker while the direct probe transport
-        // and its scope/cleanup proofs remain incomplete.
-        let (mut child, supervisor_channel, fixture_transport) = spawn_worker(
-            worker_path,
-            worker_environment,
-            fixture_supervisor_transport,
-            None,
-        )?;
+        // channel is installed in the worker; direct-to-probe transfer remains
+        // fail-closed until deployment/disposal proofs are complete.
+        let (mut child, supervisor_channel, fixture_transport) =
+            spawn_worker(worker_path, worker_environment, fixture_supervisor_transport)?;
         let stdin = child.stdin.take().ok_or(SessionError::WorkerIoFailed)?;
         let stdout = child.stdout.take().ok_or(SessionError::WorkerIoFailed)?;
         // Do not send the worker request before precommit authority and the
@@ -235,9 +228,7 @@ impl WorkerAttempt {
             child: Arc::new(Mutex::new(child)),
             retained_by_supervisor: false,
             supervisor_channel: Some(supervisor_channel),
-            capability_channel: None,
             direct_probe,
-            capability_sent_identity: None,
             fixture_supervisor_transport: fixture_transport,
             pending_writer: Some((stdin, request)),
             writer: None,
@@ -248,46 +239,15 @@ impl WorkerAttempt {
         })
     }
 
-    /// Production transfer remains closed until retained cleanup and restart
-    /// recovery are demonstrated across the full remote ownership chain.
-    pub(crate) fn send_profile_capability(
-        &mut self,
-        _state: &crate::AttemptCancelState,
-    ) -> Result<(), SessionError> {
-        let _channel = self
-            .capability_channel
-            .as_ref()
-            .ok_or(SessionError::WorkerProtocolFailed)?;
-        Err(SessionError::WorkerRecoveryIncomplete)
-    }
-
-    /// Only the current v16 discard-before-PAM worker may use this proof. Any
-    /// future worker that can pass the FD to a child must extend this proof.
-    pub(crate) fn reap_capability_receiver(
-        &mut self,
-        identity: crate::AttemptCancelIdentity,
-    ) -> Result<CapabilityReapProof, SessionError> {
-        if self.capability_sent_identity != Some(identity) || self.capability_channel.is_none() {
-            return Err(SessionError::WorkerRecoveryIncomplete);
-        }
-        let _status = kill_and_reap_verified(&self.child, Instant::now() + Duration::from_secs(2))?;
-        drop(self.capability_channel.take());
-        self.capability_sent_identity = None;
-        Ok(CapabilityReapProof { identity })
-    }
-
     /// The supervisor retains the Child and transaction. Detach blocking
-    /// reader/writer joins rather than claiming that an unconfirmed child died.
+    /// reader/writer joins rather than claiming that an unconfirmed probe died.
     pub(crate) fn detach_unconfirmed(&mut self) -> RetainedCapabilityWorker {
         self.retained_by_supervisor = true;
-        let had_channel = self.capability_channel.take().is_some();
         drop(self.pending_writer.take());
         drop(self.writer.take());
         drop(self.reader.take());
         RetainedCapabilityWorker {
             child: Arc::clone(&self.child),
-            identity: self.capability_sent_identity.take(),
-            had_channel,
         }
     }
 
@@ -341,35 +301,14 @@ impl Drop for WorkerAttempt {
     }
 }
 
-/// Private evidence issued only after observing the exact Child reaped and
-/// closing the local capability channel. It is not a payload-scope proof.
-pub(crate) struct CapabilityReapProof {
-    identity: crate::AttemptCancelIdentity,
-}
-impl CapabilityReapProof {
-    pub(crate) fn matches(&self, identity: crate::AttemptCancelIdentity) -> bool {
-        self.identity == identity
-    }
-}
-
-/// Holds the exact worker after an indeterminate cleanup. The receiving end was
-/// created solely for the v16 discard-before-PAM worker; later protocols must
-/// extend this to any child that can inherit the capability.
+/// Holds an unconfirmed worker/probe transaction retained by the supervisor.
+/// Reaping the worker does not prove direct-probe FD disposal, so retained
+/// entries remain quarantined until a dedicated probe disposal proof exists.
 pub(crate) struct RetainedCapabilityWorker {
     child: Arc<Mutex<Child>>,
-    identity: Option<crate::AttemptCancelIdentity>,
-    had_channel: bool,
 }
 impl RetainedCapabilityWorker {
-    pub(crate) fn retry_reap(&mut self) -> Result<CapabilityReapProof, SessionError> {
-        let identity = self
-            .identity
-            .ok_or(SessionError::WorkerRecoveryIncomplete)?;
-        if !self.had_channel {
-            return Err(SessionError::WorkerRecoveryIncomplete);
-        }
-        let _status = kill_and_reap_verified(&self.child, Instant::now() + Duration::from_secs(2))?;
-        self.had_channel = false;
-        Ok(CapabilityReapProof { identity })
+    pub(crate) fn child_handle(&self) -> &Arc<Mutex<Child>> {
+        &self.child
     }
 }

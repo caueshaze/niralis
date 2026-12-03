@@ -77,18 +77,28 @@ pub(crate) fn validate_record(record: &PreCommitRuntimeRecord) -> io::Result<()>
         || record
             .worker_executable
             .is_some_and(|(_, inode)| inode == 0)
-        || (record.stage != "reserved"
+        || (record.stage == "reserved"
+            && (record.sequence != 0
+                || record.worker_pid.is_some()
+                || record.worker_starttime.is_some()
+                || record.worker_executable.is_some()))
+        || (record.stage == "capture_intent"
+            && (!record.capability_attempt
+                || record.format_version != PROFILE_REQUEST_FORMAT_VERSION
+                || record.profile_request.is_none()
+                || record.sequence == 0
+                || record.worker_pid.is_some()
+                || record.worker_starttime.is_some()
+                || record.worker_executable.is_some()))
+        || (!matches!(record.stage.as_str(), "reserved" | "capture_intent")
             && (record.worker_pid.is_none()
                 || record.worker_starttime.is_none()
                 || record.worker_executable.is_none()))
-        || (record.stage == "reserved"
-            && (record.worker_pid.is_some()
-                || record.worker_starttime.is_some()
-                || record.worker_executable.is_some()))
         || (record.handoff_committed != (record.stage == "handoff_started"))
         || !matches!(
             record.stage.as_str(),
             "reserved"
+                | "capture_intent"
                 | "worker_attached"
                 | "authentication_inflight"
                 | "authenticated"

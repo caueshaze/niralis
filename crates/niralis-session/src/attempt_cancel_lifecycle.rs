@@ -1,3 +1,13 @@
+fn discard_pending_executable(x: &mut Inner) {
+    if let Some(pending) = x.pending_executable.take() {
+        if !pending.sent && !x.remote_executable_unconfirmed && !x.direct_executable_unconfirmed {
+            x.unsent_executable_disposed_digest = Some(pending.verity_digest);
+        } else {
+            x.unsent_executable_disposed_digest = None;
+        }
+    }
+}
+
 impl AttemptCancelState {
     pub fn authorize_commit(&self) -> Result<(), AttemptCancelError> {
         let mut x = self
@@ -35,7 +45,7 @@ impl AttemptCancelState {
         if terminal(x.phase) || x.phase == AttemptCancelPhase::CommitAuthorized {
             return Err(AttemptCancelError::Terminal);
         }
-        x.pending_executable = None;
+        discard_pending_executable(&mut x);
         x.worker_abort = None;
         x.pam_abort = None;
         x.phase = AttemptCancelPhase::RecoveryInFlight;
@@ -120,7 +130,7 @@ impl AttemptCancelState {
         } else {
             outcome
         };
-        x.pending_executable = None;
+        discard_pending_executable(&mut x);
         x.worker_abort = None;
         x.pam_abort = None;
         x.phase = if is_cancel_active(x.phase) {
@@ -152,7 +162,7 @@ impl AttemptCancelState {
                     (CancellationRequest::AlreadyRequested, None)
                 }
                 _ => {
-                    x.pending_executable = None;
+                    discard_pending_executable(&mut x);
                     x.phase = AttemptCancelPhase::CancelAccepted;
                     (
                         CancellationRequest::Accepted,
@@ -189,7 +199,7 @@ impl AttemptCancelState {
         if x.remote_executable_unconfirmed && outcome == RecoveryOutcome::Completed {
             return Err(AttemptCancelError::InvalidTransition);
         }
-        x.pending_executable = None;
+        discard_pending_executable(&mut x);
         x.worker_abort = None;
         x.pam_abort = None;
         x.phase = outcome_to_phase(if x.remote_executable_unconfirmed {

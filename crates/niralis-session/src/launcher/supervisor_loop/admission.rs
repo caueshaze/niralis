@@ -1250,6 +1250,36 @@ impl AdmissionLease {
         Ok(())
     }
 
+    pub(in crate::launcher) fn record_profile_capture_intent(&mut self) -> Result<(), SessionError> {
+        let Some(attached) = self.precommit_runtime.as_mut() else {
+            return Err(SessionError::PersistentRecoveryUnavailable);
+        };
+        let next = attached
+            .store
+            .lock()
+            .map_err(|_| SessionError::PersistentRecoveryUnavailable)?
+            .record_profile_capture_intent(&attached.binding)
+            .map_err(|_| SessionError::PersistentRecoveryUnavailable)?;
+        attached.binding = next;
+        Ok(())
+    }
+
+    pub(in crate::launcher) fn verify_profile_stage_on_disk(
+        &self,
+        expected_stage: &str,
+        min_sequence: u64,
+    ) -> Result<(), SessionError> {
+        let Some(attached) = self.precommit_runtime.as_ref() else {
+            return Err(SessionError::PersistentRecoveryUnavailable);
+        };
+        attached
+            .store
+            .lock()
+            .map_err(|_| SessionError::PersistentRecoveryUnavailable)?
+            .verify_profile_stage_on_disk(&attached.binding, expected_stage, min_sequence)
+            .map_err(|_| SessionError::PersistentRecoveryUnavailable)
+    }
+
     pub(in crate::launcher) fn update_precommit_runtime(
         &mut self,
         stage: &'static str,

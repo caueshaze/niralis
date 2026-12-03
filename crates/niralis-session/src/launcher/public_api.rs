@@ -9,6 +9,21 @@ impl WorkerSessionLauncher {
         if self.supervisor.sender.send(WorkerSupervisorMessage::ReserveProfile { binding, result }).is_err() { return Outcome::Indeterminate; }
         receiver.recv_timeout(Duration::from_secs(7)).unwrap_or(Outcome::Indeterminate)
     }
+    /// Persist capture intent through the single arbiter; returns the only
+    /// ticket under which resolution and capture may run.
+    pub fn authorize_authenticated_profile_capture(&self, request: crate::profile_supervisor_candidate::AuthenticatedProfileCaptureIntentRequest) -> Result<niralis_discovery::ProfileCaptureTicket, SessionError> {
+        let (result, receiver) = mpsc::channel();
+        let binding = request.into_binding();
+        self.supervisor.sender.send(WorkerSupervisorMessage::AuthorizeProfileCapture { binding, result }).map_err(|_| SessionError::WorkerIoFailed)?;
+        receiver.recv_timeout(Duration::from_secs(7)).map_err(|_| SessionError::WorkerRecoveryIncomplete)?
+    }
+    /// Rollback frees the seat only on `Ok`; any error means retained.
+    pub fn rollback_authenticated_profile(&self, request: crate::profile_supervisor_candidate::AuthenticatedProfileRollbackRequest) -> Result<(), SessionError> {
+        let (result, receiver) = mpsc::channel();
+        let (binding, proof, ticket) = request.into_parts();
+        self.supervisor.sender.send(WorkerSupervisorMessage::RollbackProfile { binding, proof, ticket, result }).map_err(|_| SessionError::WorkerIoFailed)?;
+        receiver.recv_timeout(Duration::from_secs(7)).map_err(|_| SessionError::WorkerRecoveryIncomplete)?
+    }
     /// Query only; missing or unreadable state is indeterminate and never frees a seat.
     pub fn query_authenticated_profile(&self, request: crate::profile_supervisor_candidate::AuthenticatedProfileRequest) -> crate::profile_supervisor_candidate::ProfileReservationOutcome {
         use crate::profile_supervisor_candidate::{ProfileOperation, ProfileReservationOutcome as Outcome};

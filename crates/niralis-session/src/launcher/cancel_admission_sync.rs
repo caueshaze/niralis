@@ -313,41 +313,4 @@ impl WorkerSupervisor {
             .unwrap_or_else(|e| e.into_inner())
             .extend(remaining);
     }
-
-    /// Reconcile previously uncertain outcomes before retrying newly reaped
-    /// pre-PAM workers. No consumed rollback lease is sent twice.
-    fn retry_retained_capability_cleanup(&self) {
-        self.retry_unresolved_cleanup();
-        let entries = {
-            let mut retained = self
-                .retained_capability_cleanup
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            std::mem::take(&mut *retained)
-        };
-        let mut still_retained = Vec::new();
-        for mut entry in entries {
-            let proof = match entry.worker.retry_reap() {
-                Ok(proof) => proof,
-                Err(_) => {
-                    still_retained.push(entry);
-                    continue;
-                }
-            };
-            if entry.cancel.accept_capability_reap(proof).is_err() {
-                still_retained.push(entry);
-                continue;
-            }
-            entry.transaction.consume_failed_conversation();
-            if let Ok(lease) = entry.transaction.pending_lease() {
-                // The identity remains queryable if the reply is lost; a
-                // missing result is never interpreted as successful cleanup.
-                self.tracked_capability_abort(lease);
-            }
-        }
-        self.retained_capability_cleanup
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .extend(still_retained);
-    }
 }
