@@ -16,6 +16,7 @@ fn spawn_worker(
     worker_environment: &[(String, String)],
     fixture_supervisor_transport: bool,
     capability_child: Option<&UnixDatagram>,
+    probe_child: Option<&UnixDatagram>,
 ) -> Result<(Child, UnixStream, Option<FixtureSupervisorTransportHandle>), SessionError> {
     const CHILD_SUPERVISOR_FD: libc::c_int = 3;
     let (parent_channel, child_channel) =
@@ -33,6 +34,19 @@ fn spawn_worker(
         })
         .transpose()?;
     let capability_raw = capability_source.as_ref().map(AsRawFd::as_raw_fd);
+    // Socket only, never the executable. Duplicate above reserved FDs to
+    // avoid collisions with supervisor 3, status 4 and handoff 5.
+    let probe_source = probe_child
+        .map(|fd| {
+            let raw = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 20) };
+            if raw < 0 {
+                Err(SessionError::WorkerSpawnFailed)
+            } else {
+                Ok(unsafe { File::from_raw_fd(raw) })
+            }
+        })
+        .transpose()?;
+    let probe_raw = probe_source.as_ref().map(AsRawFd::as_raw_fd);
     if capability_raw.is_some() && fixture_supervisor_transport {
         return Err(SessionError::WorkerSpawnFailed);
     }
@@ -60,6 +74,10 @@ fn spawn_worker(
         )
         .current_dir("/");
     command.env_remove(crate::WORKER_CAPABILITY_FD_ENV);
+    command.env_remove("NIRALIS_PROBE_DIRECT_SOCKET_FD");
+    if probe_raw.is_some() {
+        command.env("NIRALIS_PROBE_DIRECT_SOCKET_FD", "7");
+    }
     if capability_raw.is_some() {
         command.env(crate::WORKER_CAPABILITY_FD_ENV, "6");
     }
@@ -93,6 +111,11 @@ fn spawn_worker(
                 ) < 0
             {
                 return Err(std::io::Error::last_os_error());
+            }
+            if let Some(fd) = probe_raw {
+                if libc::dup2(fd, 7) < 0 || libc::fcntl(7, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
             }
             if let Some(fd) = capability_raw {
                 if libc::dup2(fd, 6) < 0 || libc::fcntl(6, libc::F_SETFD, 0) < 0 {

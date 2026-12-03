@@ -43,7 +43,7 @@ mod deferred_request_tests {
         use crate::exec_plan_worker_contract_tests::{profile_plan, req_binding, tx_identity};
         let root = tempfile::tempdir().unwrap();
         let worker = root.path().join("worker.sh");
-        std::fs::write(&worker, "#!/bin/sh\ntest \"${NIRALIS_WORKER_CAPABILITY_FD:-absent}\" = absent || exit 1\nIFS= read -r line\n").unwrap();
+        std::fs::write(&worker, "#!/bin/sh\ntest \"${NIRALIS_WORKER_CAPABILITY_FD:-absent}\" = absent || exit 1\ntest \"${NIRALIS_PROBE_DIRECT_SOCKET_FD:-absent}\" = 7 || exit 2\ntest -S /proc/self/fd/7 || exit 3\nIFS= read -r line\n").unwrap();
         std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
         let conn = req_binding();
         let tx = tx_identity();
@@ -73,6 +73,27 @@ mod deferred_request_tests {
         let env = vec![(crate::WORKER_CAPABILITY_FD_ENV.to_string(), "6".to_string())];
         let mut attempt = WorkerAttempt::spawn(&worker, &env, request, false).unwrap();
         assert!(attempt.capability_channel.is_none());
+        assert!(attempt.has_direct_probe_channel());
+        let socket = attempt.direct_probe_channel.as_ref().unwrap();
+        let mut enabled: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        assert_eq!(
+            unsafe {
+                libc::getsockopt(
+                    socket.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_PASSCRED,
+                    (&mut enabled as *mut libc::c_int).cast(),
+                    &mut len,
+                )
+            },
+            0
+        );
+        assert_eq!(enabled, 1);
+        assert_ne!(
+            unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC,
+            0
+        );
         let deadline = Instant::now() + Duration::from_secs(3);
         attempt.wait_writer(deadline).unwrap();
         assert!(attempt.wait_child(deadline).unwrap().unwrap().success());
@@ -89,13 +110,14 @@ if [ "${NIRALIS_WORKER_CAPABILITY_FD:-absent}" = 6 ]; then test -S /proc/self/fd
         std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
         let (parent, child_socket) = UnixDatagram::pair().unwrap();
         let (mut child, supervisor, _) =
-            spawn_worker(&worker, &[], false, Some(&child_socket)).unwrap();
+            spawn_worker(&worker, &[], false, Some(&child_socket), None).unwrap();
         assert!(child.wait().unwrap().success());
         drop(supervisor);
         drop(parent);
         drop(child_socket);
         let env = vec![(crate::WORKER_CAPABILITY_FD_ENV.to_string(), "6".to_string())];
-        let (mut traditional, supervisor, _) = spawn_worker(&worker, &env, false, None).unwrap();
+        let (mut traditional, supervisor, _) =
+            spawn_worker(&worker, &env, false, None, None).unwrap();
         assert!(traditional.wait().unwrap().success());
         drop(supervisor);
     }
@@ -146,7 +168,7 @@ mod verified_reap_tests {
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let (sender, receiver) = UnixDatagram::pair().unwrap();
         let (mut child, supervisor, _) =
-            spawn_worker(&executable, &[], false, Some(&receiver)).unwrap();
+            spawn_worker(&executable, &[], false, Some(&receiver), None).unwrap();
         drop(receiver);
         let stdout = child.stdout.take().unwrap();
         let (reader, reader_rx, reader_cancel_tx) = spawn_reader(stdout);
@@ -155,6 +177,7 @@ mod verified_reap_tests {
             retained_by_supervisor: false,
             supervisor_channel: Some(supervisor),
             capability_channel: Some((sender, [5; 32])),
+            direct_probe_channel: None,
             capability_sent_identity: None,
             fixture_supervisor_transport: None,
             pending_writer: None,
