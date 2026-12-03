@@ -49,6 +49,12 @@ impl ProfileSupervisorCoordinator {
         if request.is_none() { *state = State::Unavailable; }
         request
     }
+    pub(crate) fn complete_authority(&self, outcome: niralis_session::profile_supervisor_candidate::ProfileReservationOutcome) -> bool {
+        let Ok(mut state) = self.state.lock() else { return false; };
+        let done = match &mut *state { State::Bound(candidate) => candidate.complete_authority(outcome).is_ok(), _ => false };
+        if !done { *state = State::Unavailable; }
+        done
+    }
     /// One attempt only. A timeout, death, poisoned lock or duplicate leaves
     /// this coordinator unavailable for the rest of the daemon's lifetime.
     pub(crate) fn bind_once(&self, binding: AttemptBinding) -> bool {
