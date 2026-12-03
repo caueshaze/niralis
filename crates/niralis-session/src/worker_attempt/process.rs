@@ -1,2 +1,3 @@
 include!("process/types.rs");
+include!("process/direct_probe.rs");
 include!("process/spawn.rs");
