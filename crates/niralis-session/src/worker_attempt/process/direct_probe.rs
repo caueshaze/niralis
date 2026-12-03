@@ -105,9 +105,152 @@ fn direct_peer_matches(
     expected_pid != 0 && pid > 0 && pid as u32 == expected_pid && uid == expected_uid
 }
 
+// This witness must ultimately come from revalidating the persisted scope and
+// the live, non-reused process identity. SO_PEERCRED alone cannot create it.
+struct DirectScopeTransferAuthorization(());
+fn require_live_scope_transfer_authorization() -> Result<DirectScopeTransferAuthorization, SessionError> {
+    Err(SessionError::WorkerRecoveryIncomplete)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DirectProbeConfirmation {
+    version: u32,
+    binding: [u8; 32],
+    verity_measure: [u8; 32],
+    probe_pid: u32,
+}
+
+fn transfer_and_confirm_direct_probe(
+    mut stream: UnixStream, _authorization: DirectScopeTransferAuthorization,
+    state: &crate::AttemptCancelState, binding: &[u8; 32], pid: u32,
+    deadline: Instant,
+) -> Result<(), SessionError> {
+    use std::io::Read;
+    let measure = state.send_executable_to_probe(state.identity(), &stream, binding)
+        .map_err(|_| SessionError::WorkerRecoveryIncomplete)?;
+    // A successful send and a valid confirmation still do not prove disposal.
+    stream.set_read_timeout(Some(Duration::from_millis(50)))
+        .map_err(|_| SessionError::WorkerRecoveryIncomplete)?;
+    let mut bytes = Vec::new();
+    let mut buffer = [0u8; 512];
+    loop {
+        if state.is_cancellation_requested() { return Err(SessionError::LoginCancelled); }
+        if Instant::now() >= deadline { return Err(SessionError::WorkerTimedOut); }
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => {
+                if bytes.len() + n > 4096 { return Err(SessionError::WorkerProtocolFailed); }
+                bytes.extend_from_slice(&buffer[..n]);
+            }
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => continue,
+            Err(_) => return Err(SessionError::WorkerRecoveryIncomplete),
+        }
+    }
+    let confirmation: DirectProbeConfirmation = serde_json::from_slice(&bytes)
+        .map_err(|_| SessionError::WorkerProtocolFailed)?;
+    if confirmation.version != 7 || confirmation.binding != *binding
+        || confirmation.verity_measure != measure || confirmation.probe_pid != pid {
+        return Err(SessionError::WorkerProtocolFailed);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod direct_probe_tests {
     use super::*;
+    fn pending_executable() -> crate::AttemptCancelState {
+        let id = crate::AttemptCancelIdentity::new(12, 34).unwrap();
+        let (state, _) = crate::AttemptCancelState::new(id);
+        state.begin_operation(101).unwrap();
+        let fd: std::os::fd::OwnedFd = tempfile::tempfile().unwrap().into();
+        state.complete_executable_capture(101, fd, [9; 32]).unwrap();
+        state.begin_reservation_with_executable(102).unwrap();
+        state.complete_operation(102, true).unwrap();
+        state.begin_spawn(103).unwrap();
+        state.complete_spawn(103, true, Some(std::sync::Arc::new(|| {}))).unwrap();
+        state
+    }
+
+    #[test]
+    fn no_operational_scope_witness_can_be_created_yet() {
+        assert!(require_live_scope_transfer_authorization().is_err());
+    }
+
+    #[test]
+    fn direct_stream_confirms_exact_binding_but_keeps_disposal_indeterminate() {
+        use std::io::Write;
+        let state = pending_executable();
+        let (sender, mut receiver) = UnixStream::pair().unwrap();
+        let pid = std::process::id();
+        let peer = std::thread::spawn(move || {
+            let fd = crate::capability_transport::receive(&receiver, &[3; 32]).unwrap();
+            let confirmation = serde_json::json!({"version":7,"binding":vec![3; 32],"verity_measure":vec![9; 32],"probe_pid":pid});
+            receiver.write_all(&serde_json::to_vec(&confirmation).unwrap()).unwrap();
+            drop(fd);
+        });
+        assert!(transfer_and_confirm_direct_probe(sender, DirectScopeTransferAuthorization(()), &state, &[3; 32], pid, Instant::now() + Duration::from_secs(2)).is_ok());
+        peer.join().unwrap();
+        assert!(state.remote_executable_unconfirmed());
+        assert!(state.authorize_commit().is_err());
+        assert_eq!(state.request_cancel(), crate::CancellationRequest::Accepted);
+        assert!(state.confirm_recovery(crate::RecoveryOutcome::Completed).is_err());
+    }
+
+    #[test]
+    fn failed_direct_send_is_indeterminate_and_never_retried() {
+        let state = pending_executable();
+        let (sender, receiver) = UnixStream::pair().unwrap();
+        drop(receiver);
+        assert!(transfer_and_confirm_direct_probe(sender, DirectScopeTransferAuthorization(()), &state, &[3; 32], 1, Instant::now() + Duration::from_secs(1)).is_err());
+        assert!(state.remote_executable_unconfirmed());
+        let (retry, _receiver) = UnixStream::pair().unwrap();
+        assert!(state.send_executable_to_probe(state.identity(), &retry, &[3; 32]).is_err());
+        assert_eq!(state.request_cancel(), crate::CancellationRequest::Accepted);
+        assert!(state.confirm_recovery(crate::RecoveryOutcome::Completed).is_err());
+    }
+
+    #[test]
+    fn wrong_confirmation_keeps_remote_ownership_unconfirmed() {
+        use std::io::Write;
+        let state = pending_executable();
+        let (sender, mut receiver) = UnixStream::pair().unwrap();
+        let pid = std::process::id();
+        let peer = std::thread::spawn(move || {
+            let fd = crate::capability_transport::receive(&receiver, &[3; 32]).unwrap();
+            let bad = serde_json::json!({"version":7,"binding":vec![4; 32],"verity_measure":vec![9; 32],"probe_pid":pid});
+            receiver.write_all(&serde_json::to_vec(&bad).unwrap()).unwrap();
+            drop(fd);
+        });
+        assert!(transfer_and_confirm_direct_probe(sender, DirectScopeTransferAuthorization(()), &state, &[3; 32], pid, Instant::now() + Duration::from_secs(2)).is_err());
+        peer.join().unwrap();
+        assert!(state.remote_executable_unconfirmed());
+    }
+
+    #[test]
+    fn direct_confirmation_rejects_wrong_version_measure_pid_and_truncation() {
+        use std::io::Write;
+        let pid = std::process::id();
+        let cases = [
+            serde_json::json!({"version":6,"binding":vec![3;32],"verity_measure":vec![9;32],"probe_pid":pid}).to_string(),
+            serde_json::json!({"version":7,"binding":vec![3;32],"verity_measure":vec![8;32],"probe_pid":pid}).to_string(),
+            serde_json::json!({"version":7,"binding":vec![3;32],"verity_measure":vec![9;32],"probe_pid":pid + 1}).to_string(),
+            "{\"version\":7".to_string(),
+        ];
+        for response in cases {
+            let state = pending_executable();
+            let (sender, mut receiver) = UnixStream::pair().unwrap();
+            let peer = std::thread::spawn(move || {
+                let fd = crate::capability_transport::receive(&receiver, &[3;32]).unwrap();
+                receiver.write_all(response.as_bytes()).unwrap();
+                drop(fd);
+            });
+            assert!(transfer_and_confirm_direct_probe(sender, DirectScopeTransferAuthorization(()), &state, &[3;32], pid, Instant::now() + Duration::from_secs(2)).is_err());
+            peer.join().unwrap();
+            assert!(state.remote_executable_unconfirmed());
+        }
+    }
+
     #[test]
     fn connected_socket_checks_kernel_peer_credentials() {
         let (a, _b) = UnixStream::pair().unwrap();
