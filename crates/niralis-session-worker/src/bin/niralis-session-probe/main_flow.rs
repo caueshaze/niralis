@@ -225,8 +225,10 @@ fn main() {
     // Preparation is separate from CommitExec and is consumed even when the
     // later capability requirements fail closed. Traditional sessions never
     // receive this message.
-    if handoff.exec_plan.is_trusted_profile() && !read_prepare_capability() {
-        std::process::exit(1);
+    if handoff.exec_plan.is_trusted_profile() {
+        if close_unexpected_profile_fds().is_err() || !read_prepare_capability() {
+            std::process::exit(1);
+        }
     }
     let requirements = capability_requirements(
         handoff.exec_plan.is_trusted_profile(),
