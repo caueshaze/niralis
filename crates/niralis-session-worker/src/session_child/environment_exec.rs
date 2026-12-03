@@ -188,6 +188,7 @@ fn exec_probe(
         expected_verity: None,
         capability_binding: None,
         capability_launcher_pid: None,
+        capability_address: None,
         exec_plan: runtime.exec_plan.clone(),
         environment: runtime.environment.clone(),
         selinux_exec_context: runtime.selinux_exec_context.clone(),

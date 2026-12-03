@@ -11,27 +11,35 @@ fn read_handoff() -> Result<SessionProbeHandoff, ()> {
     serde_json::from_slice(&bytes).map_err(|_| ())
 }
 
-fn read_commit() -> bool {
-    let mut input = std::io::stdin().lock();
+fn read_control_message(input: &mut impl Read) -> Option<SessionChildCommit> {
     let mut bytes = Vec::new();
     let mut byte = [0_u8; 1];
     while bytes.len() <= 1024 * 1024 {
-        if input.read_exact(&mut byte).is_err() {
-            return false;
-        }
+        input.read_exact(&mut byte).ok()?;
         bytes.push(byte[0]);
         if byte[0] == b'\n' {
             break;
         }
     }
     if bytes.len() > 1024 * 1024 || bytes.last() != Some(&b'\n') {
-        return false;
+        return None;
     }
+    let message: SessionChildEnvelope<SessionChildCommit> =
+        serde_json::from_slice(&bytes[..bytes.len() - 1]).ok()?;
+    (message.version == SESSION_CHILD_PROTOCOL_VERSION).then_some(message.message)
+}
+
+fn read_commit() -> bool {
     matches!(
-        serde_json::from_slice::<SessionChildEnvelope<SessionChildCommit>>(&bytes[..bytes.len() - 1]),
-        Ok(commit)
-            if commit.version == SESSION_CHILD_PROTOCOL_VERSION
-                && matches!(commit.message, SessionChildCommit::Exec)
+        read_control_message(&mut std::io::stdin().lock()),
+        Some(SessionChildCommit::Exec)
+    )
+}
+
+fn read_prepare_capability() -> bool {
+    matches!(
+        read_control_message(&mut std::io::stdin().lock()),
+        Some(SessionChildCommit::PrepareCapability)
     )
 }
 
@@ -154,13 +162,12 @@ fn capability_requirements(
 
 /// Second phase after Ready: authenticate the private peer and measure the
 /// received FD. A confirmation is never sent for a failed verification.
-fn receive_verified_capability(
-    socket: std::os::unix::net::UnixDatagram,
+fn receive_verified_capability<S: std::os::fd::AsRawFd>(
+    socket: S,
     expected_launcher_pid: u32,
     binding: [u8; 32],
     expected_verity: [u8; 32],
 ) -> Result<niralis_discovery::verified_executable::VerifiedExecutable, &'static str> {
-    use std::os::fd::AsRawFd;
     let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
     let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     if expected_launcher_pid == 0
@@ -179,9 +186,22 @@ fn receive_verified_capability(
     {
         return Err("capability_peer");
     }
-    socket
-        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-        .map_err(|_| "capability_timeout")?;
+    let timeout = libc::timeval {
+        tv_sec: 2,
+        tv_usec: 0,
+    };
+    if unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_RCVTIMEO,
+            (&timeout as *const libc::timeval).cast(),
+            std::mem::size_of_val(&timeout) as libc::socklen_t,
+        )
+    } != 0
+    {
+        return Err("capability_timeout");
+    }
     let fd = niralis_session::capability_transport::receive(&socket, &binding)
         .map_err(|_| "capability_receive")?;
     let verified = verify_profile_executable(std::fs::File::from(fd), expected_verity)?;
@@ -192,7 +212,15 @@ fn receive_verified_capability(
         probe_pid: std::process::id(),
     };
     let bytes = serde_json::to_vec(&confirmation).map_err(|_| "capability_confirmation")?;
-    if socket.send(&bytes).map_err(|_| "capability_confirmation")? != bytes.len() {
+    if unsafe {
+        libc::send(
+            socket.as_raw_fd(),
+            bytes.as_ptr().cast(),
+            bytes.len(),
+            libc::MSG_NOSIGNAL,
+        )
+    } != bytes.len() as isize
+    {
         return Err("capability_confirmation");
     }
     Ok(verified)
@@ -317,6 +345,72 @@ mod tests {
                 libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW,
             )
         }
+    }
+
+    #[test]
+    fn prepare_and_commit_are_distinct_versioned_messages() {
+        use niralis_session_worker::{
+            SessionChildCommit, SessionChildEnvelope, SESSION_CHILD_PROTOCOL_VERSION,
+        };
+        let encode = |message| {
+            let mut bytes = serde_json::to_vec(&SessionChildEnvelope {
+                version: SESSION_CHILD_PROTOCOL_VERSION,
+                message,
+            })
+            .unwrap();
+            bytes.push(b'\n');
+            bytes
+        };
+        let mut prepare = std::io::Cursor::new(encode(SessionChildCommit::PrepareCapability));
+        assert_eq!(
+            super::read_control_message(&mut prepare),
+            Some(SessionChildCommit::PrepareCapability)
+        );
+        let mut commit = std::io::Cursor::new(encode(SessionChildCommit::Exec));
+        assert_eq!(
+            super::read_control_message(&mut commit),
+            Some(SessionChildCommit::Exec)
+        );
+        let mut old = std::io::Cursor::new(
+            format!(
+                "{{\"version\":{},\"message\":\"PrepareCapability\"}}\n",
+                SESSION_CHILD_PROTOCOL_VERSION - 1
+            )
+            .into_bytes(),
+        );
+        assert_eq!(super::read_control_message(&mut old), None);
+        assert_eq!(
+            super::read_control_message(&mut std::io::Cursor::new(b"{\"version\":13}")),
+            None
+        );
+    }
+
+    #[test]
+    fn connected_stream_fixture_refuses_fd_without_verity() {
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixStream;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("ordinary-elf");
+        std::fs::copy("/bin/true", &path).unwrap();
+        let file: OwnedFd = std::fs::File::open(path).unwrap().into();
+        let (sender, receiver) = UnixStream::pair().unwrap();
+        let binding = [0x32; 32];
+        niralis_session::capability_transport::send(&sender, &file, &binding).unwrap();
+        let parent_pid = std::process::id();
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            drop(sender);
+            let rejected =
+                super::receive_verified_capability(receiver, parent_pid, binding, [0x21; 32])
+                    .is_err();
+            unsafe { libc::_exit(if rejected { 0 } else { 1 }) };
+        }
+        drop(receiver);
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(libc::WIFEXITED(status));
+        assert_eq!(libc::WEXITSTATUS(status), 0);
     }
 
     #[test]

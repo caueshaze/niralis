@@ -71,7 +71,7 @@ pub fn read_discard_receipt(socket: &UnixDatagram, binding: &[u8; 32]) -> io::Re
 
 /// Transfer a descriptor with a caller-provided, transaction-scoped binding.
 /// The receiver must additionally verify the file and the active authority.
-pub fn send(socket: &UnixDatagram, fd: &OwnedFd, binding: &[u8; 32]) -> io::Result<()> {
+pub fn send<S: AsRawFd>(socket: &S, fd: &OwnedFd, binding: &[u8; 32]) -> io::Result<()> {
     let mut frame = [0u8; FRAME];
     frame[0] = VERSION;
     frame[1..].copy_from_slice(binding);
@@ -111,7 +111,7 @@ pub fn send(socket: &UnixDatagram, fd: &OwnedFd, binding: &[u8; 32]) -> io::Resu
 }
 
 /// Receive precisely one descriptor. Every received descriptor is closed on error.
-pub fn receive(socket: &UnixDatagram, expected: &[u8; 32]) -> io::Result<OwnedFd> {
+pub fn receive<S: AsRawFd>(socket: &S, expected: &[u8; 32]) -> io::Result<OwnedFd> {
     let mut frame = [0u8; FRAME];
     let mut iov = libc::iovec {
         iov_base: frame.as_mut_ptr().cast(),
