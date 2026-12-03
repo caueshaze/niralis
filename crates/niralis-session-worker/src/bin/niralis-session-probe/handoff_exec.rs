@@ -40,6 +40,16 @@ fn read_commit() -> bool {
     )
 }
 
+// FD 5's sealed handoff was consumed by read_handoff and FD 3's terminal
+// proof is complete. Keep only standard FDs and status FD 4 before receiving
+// the executable. This is not a sandbox: new syscalls remain available.
+fn close_unexpected_profile_fds() -> Result<(), ()> {
+    let fd3 = unsafe { libc::syscall(libc::SYS_close_range, 3u32, 3u32, 0u32) };
+    if fd3 != 0 { return Err(()); }
+    let rest = unsafe { libc::syscall(libc::SYS_close_range, 5u32, u32::MAX, 0u32) };
+    if rest == 0 { Ok(()) } else { Err(()) }
+}
+
 fn read_prepare_capability() -> bool {
     matches!(
         read_control_message(&mut std::io::stdin().lock()),
@@ -260,6 +270,14 @@ fn exec_binary_descriptor(
     }
 }
 
+fn require_executable_cloexec(fd: libc::c_int) -> Result<(), &'static str> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags < 0 || flags & libc::FD_CLOEXEC == 0 {
+        return Err("executable_cloexec");
+    }
+    Ok(())
+}
+
 fn exec_verified_executable(
     verified: niralis_discovery::verified_executable::VerifiedExecutable,
     plan: &niralis_session::SessionExecPlan,
@@ -267,9 +285,7 @@ fn exec_verified_executable(
 ) -> Result<(), &'static str> {
     use std::os::fd::AsRawFd;
     let file = verified.into_file();
-    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
-        return Err("executable_cloexec");
-    }
+    require_executable_cloexec(file.as_raw_fd())?;
     let empty = std::ffi::CString::new("").map_err(|_| "executable_name")?;
     let args = plan
         .argv
@@ -480,6 +496,108 @@ mod tests {
                 "must not confirm refused FD"
             );
         }
+    }
+
+    #[test]
+    fn profile_closes_unexpected_inherited_fds_in_isolated_process() {
+        use std::os::fd::AsRawFd;
+        let socket = std::os::unix::net::UnixDatagram::pair().unwrap();
+        let fd = unsafe { libc::fcntl(socket.0.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 128) };
+        assert!(fd >= 128);
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            let mapped = unsafe { libc::dup2(fd, 3) } == 3;
+            let closed = mapped && super::close_unexpected_profile_fds().is_ok()
+                && unsafe { libc::fcntl(3, libc::F_GETFD) } == -1
+                && unsafe { libc::fcntl(fd, libc::F_GETFD) } == -1;
+            unsafe { libc::_exit(if closed { 0 } else { 1 }) };
+        }
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        unsafe { libc::close(fd) };
+        assert!(libc::WIFEXITED(status));
+        assert_eq!(libc::WEXITSTATUS(status), 0);
+    }
+
+    #[test]
+    fn failed_probe_measurement_closes_received_executable_in_child() {
+        use std::os::fd::{AsRawFd, OwnedFd};
+        use std::os::unix::net::UnixStream;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ordinary-elf");
+        std::fs::copy("/bin/true", &path).unwrap();
+        let file: OwnedFd = std::fs::File::open(path).unwrap().into();
+        let mut expected = unsafe { std::mem::zeroed::<libc::stat>() };
+        assert_eq!(unsafe { libc::fstat(file.as_raw_fd(), &mut expected) }, 0);
+        let (sender, receiver) = UnixStream::pair().unwrap();
+        niralis_session::capability_transport::send(&sender, &file, &[51; 32]).unwrap();
+        let parent_pid = std::process::id();
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            drop(sender);
+            drop(file);
+            let rejected = super::receive_verified_capability(receiver, parent_pid, [51; 32], [52; 32]).is_err();
+            let mut leaked = false;
+            for candidate in 0..1024 {
+                let mut actual = unsafe { std::mem::zeroed::<libc::stat>() };
+                if unsafe { libc::fstat(candidate, &mut actual) } == 0
+                    && actual.st_dev == expected.st_dev && actual.st_ino == expected.st_ino {
+                    leaked = true;
+                }
+            }
+            unsafe { libc::_exit(if rejected && !leaked { 0 } else { 1 }) };
+        }
+        drop(receiver);
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(libc::WIFEXITED(status));
+        assert_eq!(libc::WEXITSTATUS(status), 0);
+    }
+
+    #[test]
+    fn exec_guard_rejects_missing_or_invalid_cloexec() {
+        use std::os::fd::AsRawFd;
+        let file = tempfile::tempfile().unwrap();
+        let fd = file.as_raw_fd();
+        assert!(super::require_executable_cloexec(fd).is_ok());
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            let changed = unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } == 0;
+            let rejected = super::require_executable_cloexec(fd).is_err();
+            unsafe { libc::_exit(if changed && rejected { 0 } else { 1 }) };
+        }
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(libc::WIFEXITED(status));
+        assert_eq!(libc::WEXITSTATUS(status), 0);
+        assert!(super::require_executable_cloexec(-1).is_err());
+    }
+
+    #[test]
+    fn fixture_fd_closes_at_execveat_even_for_dynamic_loader() {
+        use std::os::fd::AsRawFd;
+        let file = std::fs::File::open("/bin/sh").unwrap();
+        let fd = file.as_raw_fd();
+        assert_ne!(unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
+        let empty = std::ffi::CString::new("").unwrap();
+        let shell = std::ffi::CString::new("sh").unwrap();
+        let option = std::ffi::CString::new("-c").unwrap();
+        let script = std::ffi::CString::new(format!("test ! -e /proc/self/fd/{fd}")).unwrap();
+        let argv = [shell.as_ptr(), option.as_ptr(), script.as_ptr(), std::ptr::null()];
+        let envp = [std::ptr::null()];
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            let _ = super::exec_binary_descriptor(fd, empty.as_ptr(), argv.as_ptr(), envp.as_ptr());
+            unsafe { libc::_exit(127) };
+        }
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(libc::WIFEXITED(status));
+        assert_eq!(libc::WEXITSTATUS(status), 0);
     }
 
     #[test]

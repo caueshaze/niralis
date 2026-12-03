@@ -34,6 +34,14 @@ pub struct VerifiedExecutable {
 impl VerifiedExecutable {
     /// Reject unsupported formats and files without a SHA-256 verity measurement.
     pub fn measure(file: File) -> io::Result<Self> {
+        // SCM_RIGHTS receivers must retain close-on-exec from the instant the
+        // descriptor enters the probe. Never silently repair a missing flag:
+        // the preceding window would already be unproved.
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+        if flags < 0 { return Err(io::Error::last_os_error()); }
+        if flags & libc::FD_CLOEXEC == 0 {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "executable descriptor lacks CLOEXEC"));
+        }
         let meta = file.metadata()?;
         if !meta.is_file() || meta.mode() & 0o111 == 0 {
             return Err(io::Error::new(
@@ -83,6 +91,26 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn rejects_non_cloexec_descriptor_before_measurement_and_closes_it() {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let file = tempfile::tempfile().unwrap();
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            let raw = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, 32) };
+            if raw < 0 { unsafe { libc::_exit(1) } }
+            let duplicated = unsafe { File::from_raw_fd(raw) };
+            let rejected = matches!(VerifiedExecutable::measure(duplicated), Err(ref e) if e.kind() == io::ErrorKind::PermissionDenied);
+            let closed = unsafe { libc::fcntl(raw, libc::F_GETFD) } == -1;
+            unsafe { libc::_exit(if rejected && closed { 0 } else { 1 }) }
+        }
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(libc::WIFEXITED(status));
+        assert_eq!(libc::WEXITSTATUS(status), 0);
+    }
 
     #[test]
     fn refuses_unprotected_script_and_elf() {
