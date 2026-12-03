@@ -33,6 +33,9 @@ pub(super) struct SupervisorLoopState {
         std::collections::BTreeMap<admission::PendingCleanupIdentity, Result<(), SessionError>>,
     reservation_transfers: Vec<ReservationTransfer>,
     profile_requests: std::collections::BTreeMap<String, (crate::profile_supervisor_candidate::AttemptBinding, crate::profile_supervisor_candidate::ProfileReservationOutcome)>,
+    // Held across durable reservation and any indeterminate result. This
+    // blocks registration, reload, resolution and verified recapture globally.
+    profile_capture_fences: std::collections::BTreeMap<String, niralis_discovery::ProfileCaptureFence>,
     pending_transfers: Vec<PendingTransfer>,
     quarantined: Vec<SupervisorSessionRecoveryRecord>,
     admission: SeatRegistry,

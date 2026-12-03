@@ -17,6 +17,7 @@ impl SupervisorLoopState {
             cleanup_results: Default::default(),
             reservation_transfers: Vec::new(),
             profile_requests: Default::default(),
+            profile_capture_fences: Default::default(),
             pending_transfers: Vec::new(),
             quarantined: Vec::new(),
             admission,
@@ -59,6 +60,9 @@ impl WorkerSupervisor {
         mut ledger: PersistentRecoveryLedger,
     ) -> Result<Self, SessionError> {
         let precommit_store = Some(open_precommit_store(&ledger)?);
+        // A previous capability record makes its exposure unknown. Close the
+        // discovery fence before returning the backend and before catalog load.
+        let startup_fence = acquire_restart_profile_fence(&precommit_store)?;
         StartupRecoveryCoordinator::new(recovery_provider.as_ref()).reconcile(&mut ledger);
         let snapshot = stable_logind_seat_snapshot().map_err(|error| {
             warn!(
@@ -78,6 +82,7 @@ impl WorkerSupervisor {
                 Some(ledger),
                 precommit_store,
             );
+            if let Some(fence) = startup_fence { state.profile_capture_fences.insert("<startup-quarantine>".into(), fence); }
             state.finish_discovery_reconciliation();
             state.run(receiver)
         });
@@ -165,6 +170,7 @@ impl WorkerSupervisor {
         discover_fixture_seat: bool,
     ) -> Self {
         let precommit_store = Some(open_fixture_precommit_store(&ledger));
+        let startup_fence = acquire_restart_profile_fence(&precommit_store).expect("isolated fixture restart fence");
         StartupRecoveryCoordinator::new(recovery_provider.as_ref()).reconcile(&mut ledger);
         let (sender, receiver) = mpsc::channel();
         let ledger = Arc::new(Mutex::new(ledger));
@@ -175,6 +181,7 @@ impl WorkerSupervisor {
             let mut state = SupervisorLoopState::new(
                 registry, recovery_provider, Arc::new(LinuxRecoveryAdminHost), Some(ledger), precommit_store,
             );
+            if let Some(fence) = startup_fence { state.profile_capture_fences.insert("<startup-quarantine>".into(), fence); }
             if discover_fixture_seat { state.finish_discovery_reconciliation(); }
             state.run(receiver)
         });
@@ -186,6 +193,14 @@ impl WorkerSupervisor {
             unsent_cleanup_authorities: Mutex::new(Vec::new()),
         }
     }
+}
+
+fn acquire_restart_profile_fence(store: &Option<Arc<Mutex<PreCommitRuntimeStore>>>) -> Result<Option<niralis_discovery::ProfileCaptureFence>, SessionError> {
+    let Some(store) = store else { return Err(SessionError::PersistentRecoveryUnavailable); };
+    let store = store.lock().map_err(|_| SessionError::PersistentRecoveryUnavailable)?;
+    if store.startup_quarantined() || store.has_capability_record() {
+        niralis_discovery::try_fence_profile_captures().map(Some).map_err(|_| SessionError::PersistentRecoveryUnavailable)
+    } else { Ok(None) }
 }
 
 fn open_precommit_store(

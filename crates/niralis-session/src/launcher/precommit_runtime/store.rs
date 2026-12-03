@@ -191,6 +191,10 @@ impl PreCommitRuntimeStore {
         Ok(())
     }
 
+    pub(crate) fn has_capability_record(&self) -> bool {
+        self.records.values().any(|record| record.capability_attempt)
+    }
+
     pub(crate) fn startup_quarantined(&self) -> bool {
         self.startup_quarantined
     }

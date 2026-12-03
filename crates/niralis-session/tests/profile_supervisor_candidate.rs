@@ -288,6 +288,7 @@ fn lost_profile_reply_is_idempotent_and_restart_keeps_seat_quarantined() {
     drop(first);
     let mut second = second.bind(binding.clone()).unwrap();
     assert_eq!(launcher.reserve_authenticated_profile(second.request_authority().unwrap()), Outcome::Reserved);
+    assert!(niralis_discovery::try_fence_profile_captures().is_err());
     let mut altered = binding.clone(); altered.attempt += 1;
     let mut changed = changed.bind(altered).unwrap();
     let changed_request = changed.request_authority().unwrap();
@@ -301,6 +302,7 @@ fn lost_profile_reply_is_idempotent_and_restart_keeps_seat_quarantined() {
     let absent = niralis_session::profile_supervisor_candidate::prestart_fixture(exe).unwrap();
     let wrong_operation = niralis_session::profile_supervisor_candidate::prestart_fixture(exe).unwrap();
     let restarted = WorkerSessionLauncher::new_profile_arbiter_fixture(options()).unwrap();
+    assert!(niralis_discovery::try_fence_profile_captures().is_err());
     let mut query = query.bind(binding.clone()).unwrap();
     assert_eq!(restarted.query_authenticated_profile(query.query_authority().unwrap()), Outcome::Retained);
     query.complete_authority(Outcome::Retained).unwrap();
