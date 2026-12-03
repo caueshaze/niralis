@@ -1,1 +1,2 @@
-# Intentionally empty: no installation label or transition is authorized by this experimental source.
+# Experimental only: not included in default policy installation.
+/usr/libexec/niralis-profile-supervisor -- gen_context(system_u:object_r:niralis_i1c_supervisor_exec_t,s0)

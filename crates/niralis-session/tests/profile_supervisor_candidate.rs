@@ -120,3 +120,15 @@ fn prestarted_child_death_refuses_binding() {
     let b = AttemptBinding { seat: "seat0".into(), lifecycle: "dead-prestart".into(), attempt: 49, generation: 5 };
     assert!(pending.bind(b).is_err());
 }
+
+#[test]
+fn startup_refuses_any_open_regular_fd_in_isolated_process() {
+    assert!(std::process::Command::new(env!("CARGO_BIN_EXE_fixture-profile-supervisor-candidate"))
+        .arg("--quiescence-test").status().unwrap().success());
+}
+
+#[test]
+fn startup_refuses_concurrent_threads_in_isolated_process() {
+    assert!(std::process::Command::new(env!("CARGO_BIN_EXE_fixture-profile-supervisor-candidate"))
+        .arg("--thread-test").status().unwrap().success());
+}
