@@ -44,12 +44,12 @@ fn strict_candidate_refuses_shared_credentials_before_spawn() {
 fn version_attempt_and_challenge_mismatch_are_rejected() {
     use niralis_session::profile_supervisor_candidate::fixture_validate_frame;
     let b = AttemptBinding { seat: "seat0".into(), lifecycle: "fixture-identity".into(), attempt: 45, generation: 5 };
-    assert!(fixture_validate_frame(1, "ready", b.clone(), &b, [3;32], &[3;32]).is_ok());
-    assert!(fixture_validate_frame(2, "ready", b.clone(), &b, [3;32], &[3;32]).is_err());
-    assert!(fixture_validate_frame(1, "mutate", b.clone(), &b, [3;32], &[3;32]).is_err());
+    assert!(fixture_validate_frame(2, "ready", b.clone(), &b, [3;32], &[3;32]).is_ok());
+    assert!(fixture_validate_frame(3, "ready", b.clone(), &b, [3;32], &[3;32]).is_err());
+    assert!(fixture_validate_frame(2, "mutate", b.clone(), &b, [3;32], &[3;32]).is_err());
     let mut other = b.clone(); other.attempt += 1;
-    assert!(fixture_validate_frame(1, "ready", other, &b, [3;32], &[3;32]).is_err());
-    assert!(fixture_validate_frame(1, "ready", b.clone(), &b, [4;32], &[3;32]).is_err());
+    assert!(fixture_validate_frame(2, "ready", other, &b, [3;32], &[3;32]).is_err());
+    assert!(fixture_validate_frame(2, "ready", b.clone(), &b, [4;32], &[3;32]).is_err());
 }
 
 #[test]
@@ -131,4 +131,62 @@ fn startup_refuses_any_open_regular_fd_in_isolated_process() {
 fn startup_refuses_concurrent_threads_in_isolated_process() {
     assert!(std::process::Command::new(env!("CARGO_BIN_EXE_fixture-profile-supervisor-candidate"))
         .arg("--thread-test").status().unwrap().success());
+}
+
+#[test]
+fn child_reservation_is_exclusive_and_restart_quarantines_record() {
+    use niralis_session::profile_supervisor_candidate::prestart_authority_fixture;
+    let root = tempfile::tempdir().unwrap();
+    let records = root.path().join("records");
+    let lock = root.path().join("authority.lock");
+    let exe = Path::new(env!("CARGO_BIN_EXE_fixture-profile-supervisor-candidate"));
+    let b = AttemptBinding { seat: "seat0".into(), lifecycle: "exclusive-a".into(), attempt: 61, generation: 7 };
+    let mut first = prestart_authority_fixture(exe, &records, &lock).unwrap().bind(b.clone()).unwrap();
+    first.reserve_fixture(&b).unwrap();
+    let record_path = records.join("exclusive-a.json");
+    let record: serde_json::Value = serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
+    assert_eq!(record["stage"], "reserved");
+    assert_eq!(record["capability_attempt"], true);
+    assert_eq!(record["admission_attempt_id"], 61);
+    let b2 = AttemptBinding { seat: "seat0".into(), lifecycle: "exclusive-b".into(), attempt: 62, generation: 7 };
+    let mut second = prestart_authority_fixture(exe, &records, &lock).unwrap().bind(b2.clone()).unwrap();
+    assert!(second.reserve_fixture(&b2).is_err());
+    assert!(!records.join("exclusive-b.json").exists());
+    first.disconnect();
+    let mut recovered = prestart_authority_fixture(exe, &records, &lock).unwrap().bind(b2.clone()).unwrap();
+    assert!(recovered.reserve_fixture(&b2).is_err());
+    assert!(record_path.exists());
+    assert!(!records.join("exclusive-b.json").exists());
+}
+
+#[test]
+fn child_rejects_mutated_transaction_without_writing() {
+    use niralis_session::profile_supervisor_candidate::prestart_authority_fixture;
+    let root = tempfile::tempdir().unwrap();
+    let records = root.path().join("records");
+    let lock = root.path().join("authority.lock");
+    let exe = Path::new(env!("CARGO_BIN_EXE_fixture-profile-supervisor-candidate"));
+    let b = AttemptBinding { seat: "seat0".into(), lifecycle: "bound-a".into(), attempt: 71, generation: 8 };
+    let mut child = prestart_authority_fixture(exe, &records, &lock).unwrap().bind(b.clone()).unwrap();
+    let mut wrong = b.clone(); wrong.attempt += 1;
+    assert!(child.reserve_fixture(&wrong).is_err());
+    assert!(!records.join("bound-a.json").exists());
+}
+
+#[test]
+fn lost_reservation_response_retains_record_and_restart_refuses() {
+    use niralis_session::profile_supervisor_candidate::{prestart_authority_fixture, prestart_authority_lost_reply_fixture};
+    let root = tempfile::tempdir().unwrap();
+    let records = root.path().join("records"); let lock = root.path().join("authority.lock");
+    let exe = Path::new(env!("CARGO_BIN_EXE_fixture-profile-supervisor-candidate"));
+    let original = AttemptBinding { seat: "seat0".into(), lifecycle: "lost-reply".into(), attempt: 91, generation: 11 };
+    let mut owner = prestart_authority_lost_reply_fixture(exe, &records, &lock).unwrap().bind(original.clone()).unwrap();
+    assert!(owner.reserve_fixture(&original).is_err());
+    assert!(records.join("lost-reply.json").exists());
+    drop(owner);
+    let next = AttemptBinding { seat: "seat0".into(), lifecycle: "after-loss".into(), attempt: 92, generation: 11 };
+    let mut retry = prestart_authority_fixture(exe, &records, &lock).unwrap().bind(next.clone()).unwrap();
+    assert!(retry.reserve_fixture(&next).is_err());
+    assert!(records.join("lost-reply.json").exists());
+    assert!(!records.join("after-loss.json").exists());
 }

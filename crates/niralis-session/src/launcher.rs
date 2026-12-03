@@ -12,6 +12,8 @@ mod seat_execution_tests;
 ))]
 use crate::worker_attempt;
 use precommit_runtime::*;
+#[cfg(feature = "supervisor-test-fixtures")]
+pub(crate) use precommit_runtime::PreCommitRuntimeStore as FixturePreCommitRuntimeStore;
 #[cfg(any(
     feature = "integration-test-control",
     feature = "supervisor-test-fixtures"
