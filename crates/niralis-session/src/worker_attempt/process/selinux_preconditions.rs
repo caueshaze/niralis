@@ -1,6 +1,24 @@
 // Necessary checks against the kernel's effective SELinux state. Even success
 // is not authority to transfer: this does not enumerate all subjects, verify
 // cgroup controls or prove that inherited/new IPC cannot export descriptors.
+#[repr(C)]
+#[derive(Default)]
+struct EffectiveAvDecision {
+    allowed: u32,
+    decided: u32,
+    auditallow: u32,
+    auditdeny: u32,
+    seqno: u32,
+    flags: u32,
+}
+
+// Unknown flags and missing decision bits are not a policy denial proof.
+fn is_enforced_denial(decision: &EffectiveAvDecision, permission: u32) -> bool {
+    permission.is_power_of_two() && decision.flags == 0
+        && decision.decided & permission == permission
+        && decision.allowed & permission == 0
+}
+
 fn verify_effective_selinux_probe_preconditions(pid: u32) -> Result<(), SessionError> {
     use std::ffi::{CStr, CString};
     use std::os::raw::{c_char, c_int, c_void};
@@ -37,6 +55,24 @@ fn verify_effective_selinux_probe_preconditions(pid: u32) -> Result<(), SessionE
             || selinux_context_type(probe.as_bytes()) != Some("niralis_i1c_probe_t") {
             return Err(SessionError::WorkerRecoveryIncomplete);
         }
+        // Global enforcing does not exclude a per-domain permissive rule.
+        // Ask the active kernel policy for the decision and its flags; this
+        // one denial remains only a necessary condition, never authorization.
+        let class_for = lib.get::<unsafe extern "C" fn(*const c_char) -> u16>(b"string_to_security_class\0")
+            .map_err(|_| SessionError::WorkerRecoveryIncomplete)?;
+        let permission_for = lib.get::<unsafe extern "C" fn(u16, *const c_char) -> u32>(b"string_to_av_perm\0")
+            .map_err(|_| SessionError::WorkerRecoveryIncomplete)?;
+        let compute = lib.get::<unsafe extern "C" fn(*const c_char, *const c_char, u16, u32, *mut EffectiveAvDecision) -> c_int>(b"security_compute_av_flags\0")
+            .map_err(|_| SessionError::WorkerRecoveryIncomplete)?;
+        let class = class_for(c"process".as_ptr());
+        if class == 0 { return Err(SessionError::WorkerRecoveryIncomplete); }
+        let permission = permission_for(class, c"ptrace".as_ptr());
+        if !permission.is_power_of_two() { return Err(SessionError::WorkerRecoveryIncomplete); }
+        let mut decision = EffectiveAvDecision::default();
+        if compute(probe.as_ptr(), probe.as_ptr(), class, permission, &mut decision) != 0
+            || !is_enforced_denial(&decision, permission) {
+            return Err(SessionError::WorkerRecoveryIncomplete);
+        }
         let check = lib.get::<unsafe extern "C" fn(*const c_char, *const c_char, *const c_char, *const c_char, *mut c_void) -> c_int>(b"selinux_check_access\0")
             .map_err(|_| SessionError::WorkerRecoveryIncomplete)?;
         let result = check(probe.as_ptr(), probe.as_ptr(), c"process".as_ptr(), c"ptrace".as_ptr(), std::ptr::null_mut());
@@ -66,6 +102,17 @@ mod effective_selinux_preconditions_tests {
         for bad in [b"a:b:c".as_slice(), b"a:b::s0", b"a:b:c:s0\n", b"a:b:c:\0"] {
             assert_eq!(selinux_context_type(bad), None);
         }
+    }
+    #[test]
+    fn permissive_allowed_undecided_and_unknown_flags_are_refused() {
+        let decision = |allowed, decided, flags| EffectiveAvDecision { allowed, decided, flags, ..Default::default() };
+        assert!(is_enforced_denial(&decision(0, 4, 0), 4));
+        assert!(!is_enforced_denial(&decision(4, 4, 0), 4));
+        assert!(!is_enforced_denial(&decision(0, 0, 0), 4));
+        assert!(!is_enforced_denial(&decision(0, 4, 1), 4));
+        assert!(!is_enforced_denial(&decision(0, 4, 2), 4));
+        assert!(!is_enforced_denial(&decision(0, 4, 0), 0));
+        assert!(!is_enforced_denial(&decision(0, 6, 0), 6));
     }
     #[test]
     fn invalid_pid_never_becomes_authority() {
