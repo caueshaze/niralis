@@ -91,3 +91,6 @@ pub trait PamConversationTransport: Send + Sync {
     /// thread after cancellation or timeout before completing recovery.
     fn cancel(&self) {}
 }
+
+#[cfg(feature = "supervisor-test-fixtures")]
+pub mod profile_supervisor_candidate;

@@ -71,3 +71,13 @@ required-features = ["supervisor-test-fixtures"]
 name = "daemon_replacement"
 path = "tests/daemon_replacement.rs"
 required-features = ["supervisor-test-fixtures"]
+
+[[bin]]
+name = "fixture-profile-supervisor-candidate"
+path = "src/bin/fixture-profile-supervisor-candidate.rs"
+required-features = ["supervisor-test-fixtures"]
+
+[[test]]
+name = "profile_supervisor_candidate"
+path = "tests/profile_supervisor_candidate.rs"
+required-features = ["supervisor-test-fixtures"]
