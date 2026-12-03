@@ -6,6 +6,8 @@ pub struct SessionChildEnvelope<T> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SessionChildCommit {
+    /// Probe may establish its private channel; not authorization to exec.
+    PrepareCapability,
     Exec,
     Abort,
 }
@@ -30,6 +32,9 @@ pub struct SessionProbeHandoff {
     pub capability_binding: Option<[u8; 32]>,
     #[serde(default)]
     pub capability_launcher_pid: Option<u32>,
+    /// Abstract AF_UNIX address, bound by the launcher; this is not authority.
+    #[serde(default)]
+    pub capability_address: Option<String>,
     pub exec_plan: SessionExecPlan,
     pub environment: crate::SessionEnvironment,
     pub selinux_exec_context: Option<PamSelinuxExecContext>,

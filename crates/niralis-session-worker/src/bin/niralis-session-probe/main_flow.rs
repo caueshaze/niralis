@@ -230,29 +230,31 @@ fn main() {
     )
     .unwrap_or_else(|_| std::process::exit(1));
     let verified_capability = match requirements {
-        None => None,
+        None if handoff.capability_address.is_none() => None,
+        None => std::process::exit(1),
         Some((measure, binding, launcher_pid)) => {
-            // The future child handoff must supply a live datagram FD. Do not
-            // take ownership of an invalid or unrelated descriptor.
-            let mut socket_type: libc::c_int = 0;
-            let mut socket_type_len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-            let flags = unsafe { libc::fcntl(7, libc::F_GETFD) };
-            if flags < 0
-                || unsafe {
-                    libc::getsockopt(
-                        7,
-                        libc::SOL_SOCKET,
-                        libc::SO_TYPE,
-                        (&mut socket_type as *mut libc::c_int).cast(),
-                        &mut socket_type_len,
-                    )
-                } != 0
-                || socket_type != libc::SOCK_DGRAM
-                || unsafe { libc::fcntl(7, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0
+            // Only the probe creates this endpoint, after an explicit prepare
+            // message. The worker never owns the connected socket.
+            if !read_prepare_capability() {
+                std::process::exit(1);
+            }
+            let name = handoff
+                .capability_address
+                .as_deref()
+                .unwrap_or_else(|| std::process::exit(1));
+            if !name.starts_with("niralis-i1c-")
+                || name.len() != "niralis-i1c-".len() + 64
+                || !name["niralis-i1c-".len()..]
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit())
             {
                 std::process::exit(1);
             }
-            let socket = unsafe { std::os::unix::net::UnixDatagram::from_raw_fd(7) };
+            use std::os::linux::net::SocketAddrExt;
+            let address = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())
+                .unwrap_or_else(|_| std::process::exit(1));
+            let socket = std::os::unix::net::UnixStream::connect_addr(&address)
+                .unwrap_or_else(|_| std::process::exit(1));
             match receive_verified_capability(socket, launcher_pid, binding, measure) {
                 Ok(verified) => Some(verified),
                 Err(_) => std::process::exit(1),
