@@ -84,6 +84,7 @@ impl SessionChildRunner for ProcessSessionChildRunner {
         };
         debug_assert_eq!(pgid, report.process_identity.pgid);
         Ok(Box::new(ProcessPendingExecHandoff {
+            capability_prepare_attempted: false,
             attempt,
             report,
             pidfd: Some(pidfd),

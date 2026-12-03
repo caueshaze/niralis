@@ -34,6 +34,9 @@
                     std::process::id(),
                     &registration_nonce,
                     &login_identity,
+                    authoritative_scope.identity(),
+                    expected_launch_mode == niralis_session::SessionExecPlanMode::TrustedProfile,
+                    pending_handoff.as_mut(),
                     launch_watchdog_deadline,
                 ) {
                     warn!(?error, "payload scope registration acknowledgement failed");

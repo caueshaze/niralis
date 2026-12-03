@@ -8,6 +8,15 @@ impl PendingExecHandoff for ProcessPendingExecHandoff {
         self.pidfd.as_ref().map_or(-1, AsRawFd::as_raw_fd)
     }
 
+    fn prepare_capability(&mut self) -> Result<(), SessionChildError> {
+        if self.capability_prepare_attempted {
+            return Err(SessionChildError::IoFailed);
+        }
+        // A partial write is indeterminate and is never retried.
+        self.capability_prepare_attempted = true;
+        self.attempt.send_prepare_capability()
+    }
+
     fn commit_exec(mut self: Box<Self>) -> Result<SessionChildReport, SessionChildError> {
         let deadline = Instant::now() + SESSION_CHILD_HANDSHAKE_TIMEOUT;
         self.attempt.send_commit(deadline)?;

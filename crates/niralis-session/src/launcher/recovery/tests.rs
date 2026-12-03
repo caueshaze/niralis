@@ -73,7 +73,7 @@ mod supervisor_recovery_tests {
         let registered = source.find("mark_payload_registered").unwrap();
         assert!(prepare < ack && ack < registered);
         assert_eq!(crate::WORKER_PROTOCOL_VERSION, 17);
-        assert_eq!(crate::WORKER_CONTROL_PROTOCOL_VERSION, 8);
+        assert_eq!(crate::WORKER_CONTROL_PROTOCOL_VERSION, 9);
     }
 
     #[test]
@@ -235,4 +235,14 @@ mod supervisor_recovery_tests {
             )
         );
     }
+}
+
+#[test]
+fn prepare_is_after_persisted_scope_and_before_ack() {
+    let source = include_str!("../launch_protocol.rs");
+    let persisted = source.find("self.supervisor.record_prepared_scope(").unwrap();
+    let prepare = source.find("WorkerControlRequest::PrepareProbeCapability").unwrap();
+    let gate = source.find("attempt.gate_direct_probe_after_scope").unwrap();
+    let ack = source.find("WorkerControlRequest::PayloadScopeRegistered").unwrap();
+    assert!(persisted < prepare && prepare < gate && gate < ack);
 }

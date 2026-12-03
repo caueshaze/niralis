@@ -222,6 +222,12 @@ fn main() {
 
     // Ready above proves only the initial post-drop state. For a profile the
     // second phase must complete before this probe reads CommitExec.
+    // Preparation is separate from CommitExec and is consumed even when the
+    // later capability requirements fail closed. Traditional sessions never
+    // receive this message.
+    if handoff.exec_plan.is_trusted_profile() && !read_prepare_capability() {
+        std::process::exit(1);
+    }
     let requirements = capability_requirements(
         handoff.exec_plan.is_trusted_profile(),
         handoff.expected_verity,
@@ -235,9 +241,6 @@ fn main() {
         Some((measure, binding, launcher_pid)) => {
             // Only the probe creates this endpoint, after an explicit prepare
             // message. The worker never owns the connected socket.
-            if !read_prepare_capability() {
-                std::process::exit(1);
-            }
             let name = handoff
                 .capability_address
                 .as_deref()

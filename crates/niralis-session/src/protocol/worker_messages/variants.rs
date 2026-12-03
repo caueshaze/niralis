@@ -61,6 +61,15 @@ pub enum WorkerControlRequest {
         expected_worker_pid: u32,
         secret: WorkerSecret,
     },
+    /// Permission to initiate the probe rendezvous only; not an ACK or CommitExec.
+    PrepareProbeCapability {
+        transaction: ControlTransactionIdentity,
+        worker_id: String,
+        expected_worker_pid: u32,
+        expected_probe_pid: u32,
+        registration_nonce: String,
+        scope_identity: PayloadScopeIdentity,
+    },
     PayloadScopeRegistered {
         transaction: ControlTransactionIdentity,
         worker_id: String,

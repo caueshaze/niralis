@@ -25,8 +25,13 @@ fn await_payload_scope_ack(
     expected_worker_pid: u32,
     registration_nonce: &str,
     transaction: &niralis_session::WorkerTransactionIdentity,
+    scope_identity: &niralis_session::PayloadScopeIdentity,
+    profile: bool,
+    pending_handoff: &mut dyn crate::session_child::PendingExecHandoff,
     deadline: Instant,
 ) -> Result<(), SessionError> {
+    let mut prepared = false;
+    loop {
     let timeout = deadline
         .checked_duration_since(Instant::now())
         .ok_or(SessionError::WorkerTimedOut)?;
@@ -69,21 +74,18 @@ fn await_payload_scope_ack(
         let mut stream = duplicate_supervisor_channel()?;
         match read_control_request(&mut stream) {
             Ok(envelope) if envelope.version == WORKER_CONTROL_PROTOCOL_VERSION => {
-                return match envelope.message {
-                    WorkerControlRequest::PayloadScopeRegistered {
-                        transaction: ack_transaction,
-                        worker_id: ack_worker_id,
-                        expected_worker_pid: ack_pid,
-                        registration_nonce: ack_nonce,
-                    } if ack_worker_id == worker_id
-                        && ack_pid == expected_worker_pid
-                        && ack_nonce == registration_nonce
-                        && ack_transaction.matches_worker(transaction, "scope_registered", 1) =>
-                    {
-                        Ok(())
+                match classify_scope_control(
+                    envelope.message, worker_id, expected_worker_pid,
+                    pending_handoff.report().child_pid, registration_nonce,
+                    transaction, scope_identity, profile, prepared,
+                )? {
+                    ScopeControlStep::Prepare => {
+                        pending_handoff.prepare_capability().map_err(|_| SessionError::WorkerIoFailed)?;
+                        prepared = true;
+                        continue;
                     }
-                    _ => Err(SessionError::WorkerProtocolFailed),
-                };
+                    ScopeControlStep::Ack => return Ok(()),
+                }
             }
             Ok(_) => return Err(SessionError::WorkerProtocolFailed),
             Err(error)
@@ -99,5 +101,33 @@ fn await_payload_scope_ack(
         warn!(stage = "ack", "dedicated supervisor channel disconnected");
         return Err(SessionError::AuthenticatedSessionFailed);
     }
-    Err(SessionError::WorkerIoFailed)
+    return Err(SessionError::WorkerIoFailed);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ScopeControlStep { Prepare, Ack }
+
+#[allow(clippy::too_many_arguments)]
+fn classify_scope_control(
+    message: WorkerControlRequest, worker_id: &str, worker_pid: u32, probe_pid: u32,
+    nonce: &str, transaction: &niralis_session::WorkerTransactionIdentity,
+    scope: &niralis_session::PayloadScopeIdentity, profile: bool, prepared: bool,
+) -> Result<ScopeControlStep, SessionError> {
+    match message {
+        WorkerControlRequest::PrepareProbeCapability {
+            transaction: candidate, worker_id: wid, expected_worker_pid,
+            expected_probe_pid, registration_nonce, scope_identity,
+        } if profile && !prepared && wid == worker_id && expected_worker_pid == worker_pid
+            && expected_probe_pid == probe_pid && registration_nonce == nonce
+            && scope_identity == *scope
+            && candidate.matches_worker(transaction, "prepare_probe_capability", 0)
+            => Ok(ScopeControlStep::Prepare),
+        WorkerControlRequest::PayloadScopeRegistered {
+            transaction: candidate, worker_id: wid, expected_worker_pid, registration_nonce,
+        } if wid == worker_id && expected_worker_pid == worker_pid && registration_nonce == nonce
+            && candidate.matches_worker(transaction, "scope_registered", 1)
+            && (!profile || prepared) => Ok(ScopeControlStep::Ack),
+        _ => Err(SessionError::WorkerProtocolFailed),
+    }
 }

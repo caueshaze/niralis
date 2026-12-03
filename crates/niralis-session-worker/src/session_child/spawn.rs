@@ -125,6 +125,11 @@ impl SessionChildAttempt {
         wait_result(&self.response_rx, deadline)
     }
 
+    fn send_prepare_capability(&mut self) -> Result<(), SessionChildError> {
+        let stdin = self.stdin.as_mut().ok_or(SessionChildError::IoFailed)?;
+        write_prepare_capability(stdin)
+    }
+
     fn send_commit(&mut self, _deadline: Instant) -> Result<(), SessionChildError> {
         let mut stdin = self.stdin.take().ok_or(SessionChildError::IoFailed)?;
         let message = SessionChildEnvelope {
@@ -179,4 +184,14 @@ fn make_status_pipe() -> Result<(OwnedFd, OwnedFd), SessionChildError> {
 enum ExecStatus {
     Success,
     Failure(FinalExecFailure),
+}
+
+fn write_prepare_capability(writer: &mut impl Write) -> Result<(), SessionChildError> {
+    let message = SessionChildEnvelope {
+        version: SESSION_CHILD_PROTOCOL_VERSION,
+        message: SessionChildCommit::PrepareCapability,
+    };
+    serde_json::to_writer(&mut *writer, &message).map_err(|_| SessionChildError::IoFailed)?;
+    writer.write_all(b"\n").map_err(|_| SessionChildError::IoFailed)?;
+    writer.flush().map_err(|_| SessionChildError::IoFailed)
 }

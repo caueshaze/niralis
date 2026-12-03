@@ -3,7 +3,7 @@
             // Once Started is emitted, the session may legitimately live for
             // hours or days and is governed by process supervision instead.
             let launch_watchdog_deadline = Instant::now() + watchdog;
-            let pending_handoff = match child_runner.run_child_until_ready(
+            let mut pending_handoff = match child_runner.run_child_until_ready(
                 SessionChildExpectation {
                     canonical_username: canonical_username.clone(),
                     session_id: session.session.id.clone(),

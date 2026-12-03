@@ -149,6 +149,10 @@ pub trait SessionChildRunner: Send + Sync {
 pub trait PendingExecHandoff: Send {
     fn report(&self) -> &SessionChildReport;
     fn authoritative_pidfd(&self) -> RawFd;
+    /// Prepare is not CommitExec. Default implementations fail closed.
+    fn prepare_capability(&mut self) -> Result<(), SessionChildError> {
+        Err(SessionChildError::IoFailed)
+    }
     fn commit_exec(self: Box<Self>) -> Result<SessionChildReport, SessionChildError>;
     fn abort(self: Box<Self>) -> Result<(), SessionChildError>;
 }
@@ -202,6 +206,7 @@ struct LiveSessionChild {
 }
 
 struct ProcessPendingExecHandoff {
+    capability_prepare_attempted: bool,
     attempt: SessionChildAttempt,
     report: SessionChildReport,
     pidfd: Option<OwnedFd>,
