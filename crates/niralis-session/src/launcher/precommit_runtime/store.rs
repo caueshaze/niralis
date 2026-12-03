@@ -50,17 +50,6 @@ impl PreCommitRuntimeStore {
         })
     }
 
-    /// Profile owner requires the existing exclusive store lock. Unknown or
-    /// pre-existing records remain retained; no operation here publishes free.
-    #[cfg(feature = "supervisor-test-fixtures")]
-    pub(crate) fn reserve_capability_exclusive(&mut self, lifecycle: &str, attempt: u64, seat: &str, generation: u64) -> io::Result<()> {
-        if self.startup_quarantined || !self.records.is_empty() {
-            return Err(io::Error::other("seat retained or recovery uncertain"));
-        }
-        self.create_reserved_with_capability(lifecycle, attempt, seat, generation, true)?;
-        Ok(())
-    }
-
     pub(crate) fn create_reserved(
         &mut self,
         lifecycle_id: &str,
@@ -123,34 +112,6 @@ impl PreCommitRuntimeStore {
             authority: self.binding_for(&record)?,
             record,
         })
-    }
-
-    pub(crate) fn query_profile_retention(&self, binding: &crate::profile_supervisor_candidate::AttemptBinding) -> crate::profile_supervisor_candidate::ProfileReservationOutcome {
-        use crate::profile_supervisor_candidate::ProfileReservationOutcome as Outcome;
-        let Ok((disk, quarantined)) = load_records(&self.directory) else { return Outcome::Indeterminate; };
-        if quarantined { return Outcome::Indeterminate; }
-        let Some(record) = disk.get(&binding.lifecycle) else { return Outcome::Indeterminate; };
-        if self.records.get(&binding.lifecycle) != Some(record) { return Outcome::Indeterminate; }
-        match &record.profile_request {
-            Some(expected) if expected == binding && record.capability_attempt => Outcome::Retained,
-            _ => Outcome::Unavailable,
-        }
-    }
-
-    /// Verify the on-disk, restart-quarantined admission authority before a
-    /// potential transfer. This check does not authorize sending on its own.
-    pub(crate) fn verify_capability_retention(
-        &self, lifecycle: &str, seat: &str, generation: u64, attempt_id: u64, worker_pid: u32,
-    ) -> io::Result<()> {
-        let (disk, quarantined) = load_records(&self.directory)?;
-        let record = disk.get(lifecycle).ok_or_else(|| io::Error::other("missing precommit record"))?;
-        if quarantined || self.records.get(lifecycle) != Some(record)
-            || !record.capability_attempt || record.handoff_committed
-            || record.seat != seat || record.seat_generation != generation
-            || record.admission_attempt_id != attempt_id || record.worker_pid != Some(worker_pid)
-            || record.boot_id != recovery::current_boot_id()?
-        { return Err(io::Error::other("precommit capability authority mismatch")); }
-        Ok(())
     }
 
     pub(crate) fn update_stage(
@@ -309,3 +270,5 @@ impl PreCommitRuntimeStore {
         Ok(())
     }
 }
+
+include!("store_profile.rs");

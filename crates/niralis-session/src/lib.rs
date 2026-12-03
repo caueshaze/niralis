@@ -31,7 +31,8 @@ mod worker_io;
 
 pub use attempt_cancel::{
     next_cancel_operation_id, AttemptCancelError, AttemptCancelHandle, AttemptCancelIdentity,
-    AttemptCancelPhase, AttemptCancelState, CancellationRequest, RecoveryOutcome,
+    AttemptCancelPhase, AttemptCancelState, CancellationRequest, LocalExecutableDisposalProof,
+    NoExecutableCapturedProof, RecoveryOutcome,
 };
 pub use error::SessionError;
 #[cfg(feature = "supervisor-test-fixtures")]
@@ -63,7 +64,7 @@ pub use protocol::{
     WorkerTransactionIdentity, FIXTURE_SUPERVISOR_READ_FD_ENV, FIXTURE_SUPERVISOR_TRANSPORT_ENV,
     FIXTURE_SUPERVISOR_WRITE_FD_ENV, MAX_WORKER_CONTROL_MESSAGE_BYTES, MAX_WORKER_MESSAGE_BYTES,
     SESSION_EXEC_PLAN_CONTRACT_VERSION, TRUSTED_PROFILE_EXEC_CONTRACT_VERSION,
-    WORKER_CAPABILITY_FD_ENV, WORKER_CONTROL_PROTOCOL_VERSION, WORKER_PROTOCOL_VERSION, WORKER_SUPERVISOR_FD_ENV,
+    WORKER_CONTROL_PROTOCOL_VERSION, WORKER_PROTOCOL_VERSION, WORKER_SUPERVISOR_FD_ENV,
     WORKER_TRANSACTION_STAGE_RESERVED,
 };
 pub use recovery_admin::*;

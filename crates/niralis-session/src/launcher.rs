@@ -1,5 +1,5 @@
 mod precommit_runtime;
-mod recovery;
+pub(crate) mod recovery;
 mod recovery_admin_host;
 mod seat_discovery;
 mod seat_execution;

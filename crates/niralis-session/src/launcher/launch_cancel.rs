@@ -150,23 +150,16 @@ fn kill_and_finish_attempt(attempt: &mut WorkerAttempt) {
     attempt.finish();
 }
 
-/// A sent FD must have a verified worker reap and local channel close before
-/// the supervisor is asked to release the pending lifecycle. On uncertainty,
-/// transfer the unique pending transaction to the supervisor's retention set.
+/// A sent FD cannot be released by reaping only the worker. Unconfirmed
+/// direct-probe transfers remain in the supervisor's retention set.
 fn finish_capability_or_retain(
     attempt: &mut WorkerAttempt,
     pending_guard: &mut Option<PendingSupervisorGuard>,
     cancel: &crate::AttemptCancelState,
 ) -> Result<(), SessionError> {
+    kill_and_finish_attempt(attempt);
     if !cancel.remote_executable_unconfirmed() {
-        kill_and_finish_attempt(attempt);
         return Ok(());
-    }
-    if let Ok(proof) = attempt.reap_capability_receiver(cancel.identity()) {
-        if cancel.accept_capability_reap(proof).is_ok() {
-            attempt.finish();
-            return Ok(());
-        }
     }
     let worker = attempt.detach_unconfirmed();
     if let Some(guard) = pending_guard.take() {

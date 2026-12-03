@@ -264,10 +264,9 @@ fn p4_begin_pending_error_is_not_cleanup_confirmation() {
 }
 
 #[test]
-fn retained_capability_blocks_seat_until_reap_and_supervisor_cleanup() {
-    use std::os::fd::{AsRawFd, OwnedFd};
-    use std::os::unix::net::UnixDatagram;
-    use std::os::unix::process::CommandExt;
+fn retained_probe_capability_keeps_seat_blocked_conservatively() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
     let registry = Arc::new(Mutex::new(
         supervisor_loop::admission::SeatRegistry::default(),
     ));
@@ -289,22 +288,13 @@ fn retained_capability_blocks_seat_until_reap_and_supervisor_cleanup() {
             .unwrap()
             .0
     };
-    let (sender, receiver) = UnixDatagram::pair().unwrap();
-    let inherited = unsafe { libc::fcntl(receiver.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 20) };
-    assert!(inherited >= 20);
-    let mut command = std::process::Command::new("/bin/sleep");
-    command.arg("30");
-    unsafe {
-        command.pre_exec(move || {
-            if libc::dup2(inherited, 6) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let child = Arc::new(Mutex::new(command.spawn().unwrap()));
-    unsafe { libc::close(inherited) };
-    drop(receiver);
+    let child = Arc::new(Mutex::new(
+        std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap(),
+    ));
+    let (sender, receiver) = UnixStream::pair().unwrap();
     let (state, _) =
         crate::AttemptCancelState::new(crate::AttemptCancelIdentity::new(1, 1).unwrap());
     let fd: OwnedFd = tempfile::tempfile().unwrap().into();
@@ -317,10 +307,11 @@ fn retained_capability_blocks_seat_until_reap_and_supervisor_cleanup() {
         .complete_spawn(3, true, Some(Arc::new(|| {})))
         .unwrap();
     state
-        .send_executable_to_worker(state.identity(), &sender, &[6; 32])
+        .send_executable_to_probe(state.identity(), &sender, &[6; 32])
         .unwrap();
+    let _received = crate::capability_transport::receive(&receiver, &[6; 32]).unwrap();
     assert_eq!(state.request_cancel(), crate::CancellationRequest::Accepted);
-    let (tx, rx) = mpsc::channel::<WorkerSupervisorMessage>();
+    let (tx, _rx) = mpsc::channel::<WorkerSupervisorMessage>();
     let supervisor = Arc::new(WorkerSupervisor {
         sender: tx,
         join: Mutex::new(None),
@@ -328,34 +319,18 @@ fn retained_capability_blocks_seat_until_reap_and_supervisor_cleanup() {
         unresolved_cleanup: Mutex::new(Vec::new()),
         unsent_cleanup_authorities: Mutex::new(Vec::new()),
     });
-    let reg_for_thread = Arc::clone(&registry);
-    let responder = std::thread::spawn(move || {
-        if let Ok(WorkerSupervisorMessage::AbortPendingTracked { lease, result }) =
-            rx.recv_timeout(Duration::from_secs(5))
-        {
-            let outcome = reg_for_thread.lock().unwrap().cancel(
-                supervisor_loop::admission::AdmissionRollbackLease::Pending(lease),
-            );
-            result.send(outcome).unwrap();
-        } else {
-            panic!("missing abort after proof");
-        }
-    });
     let mut guard = Some(PendingSupervisorGuard {
         supervisor: Arc::clone(&supervisor),
         transaction: Some(login_transaction::pending_capability_fixture(pending)),
         expected_clean: false,
         worker_exit_status: None,
     });
-    let mut attempt =
-        WorkerAttempt::fixture_sent_capability(Arc::clone(&child), sender, state.identity());
-    let held = child.lock().unwrap();
+    let mut attempt = WorkerAttempt::fixture_sent_capability(Arc::clone(&child));
     let (outcome, result) =
         abort_attempt_and_rollback_pending(&mut attempt, &mut guard, &state, true);
     assert_eq!(outcome, crate::RecoveryOutcome::Indeterminate);
     assert_eq!(result, Err(SessionError::WorkerRecoveryIncomplete));
     assert!(guard.is_none());
-    supervisor.retry_retained_capability_cleanup();
     assert_eq!(
         supervisor.retained_capability_cleanup.lock().unwrap().len(),
         1
@@ -373,22 +348,7 @@ fn retained_capability_blocks_seat_until_reap_and_supervisor_cleanup() {
     assert!(state
         .confirm_recovery(crate::RecoveryOutcome::Completed)
         .is_err());
-    drop(held);
-    supervisor.retry_retained_capability_cleanup();
-    assert!(supervisor
-        .retained_capability_cleanup
-        .lock()
-        .unwrap()
-        .is_empty());
-    assert!(registry
-        .lock()
-        .unwrap()
-        .reserve(
-            "seat0",
-            "after-cleanup".into(),
-            supervisor_loop::admission::RecoveryAdmissionState::Clear,
-            CapturedPreviousVt { number: 1 },
-        )
-        .is_ok());
-    responder.join().unwrap();
+    let _ = supervisor.retained_capability_cleanup.lock().unwrap().clear();
+    let _ = child.lock().unwrap().kill();
+    let _ = child.lock().unwrap().wait();
 }

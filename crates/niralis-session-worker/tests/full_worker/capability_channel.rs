@@ -1,11 +1,10 @@
 #[test]
-fn profile_worker_rejects_without_consuming_queued_capability() {
+fn profile_worker_rejects_trusted_profile_without_worker_capability_fd() {
     use niralis_session::{
         LoginRequestBinding, SerializedFileIdentity, SessionPlanDigestAlgorithm,
         TrustedProfileExecContract, WorkerTransactionIdentity,
         TRUSTED_PROFILE_EXEC_CONTRACT_VERSION,
     };
-    use std::os::unix::net::UnixDatagram;
     let conn = LoginRequestBinding {
         connection_id: "conn-1".into(),
         connection_epoch: 1,
@@ -73,28 +72,20 @@ fn profile_worker_rejects_without_consuming_queued_capability() {
         launcher_pid: std::process::id(),
         transaction: Box::new(tx),
     };
-    let binding = niralis_session::capability_transport::worker_binding(&request).unwrap();
     let (parent_supervisor, child_supervisor) = UnixStream::pair().unwrap();
-    let (parent_capability, child_capability) = UnixDatagram::pair().unwrap();
-    parent_capability
-        .set_read_timeout(Some(Duration::from_secs(3)))
-        .unwrap();
     let supervisor = duplicate_inherited_fd(child_supervisor.as_raw_fd());
-    let capability = duplicate_inherited_fd(child_capability.as_raw_fd());
     drop(child_supervisor);
     let supervisor_fd = supervisor.as_raw_fd();
-    let capability_fd = capability.as_raw_fd();
     let mut command = Command::new(env!("CARGO_BIN_EXE_fixture-full-worker"));
     command
         .arg("cooperative")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .env(niralis_session::WORKER_SUPERVISOR_FD_ENV, "4")
-        .env(niralis_session::WORKER_CAPABILITY_FD_ENV, "6");
+        .env(niralis_session::WORKER_SUPERVISOR_FD_ENV, "4");
     unsafe {
         command.pre_exec(move || {
-            if libc::dup2(supervisor_fd, 4) < 0 || libc::dup2(capability_fd, 6) < 0 {
+            if libc::dup2(supervisor_fd, 4) < 0 {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())
@@ -102,7 +93,6 @@ fn profile_worker_rejects_without_consuming_queued_capability() {
     }
     let mut child = command.spawn().unwrap();
     drop(supervisor);
-    drop(capability);
     let mut stdin = child.stdin.take().unwrap();
     serde_json::to_writer(
         &mut stdin,
@@ -114,14 +104,7 @@ fn profile_worker_rejects_without_consuming_queued_capability() {
     .unwrap();
     stdin.write_all(b"\n").unwrap();
     drop(stdin);
-    let fd: OwnedFd = tempfile::tempfile().unwrap().into();
-    niralis_session::capability_transport::send(&parent_capability, &fd, &binding).unwrap();
-    drop(fd);
     let output = child.wait_with_output().unwrap();
-    // The worker must not receive the queued executable capability.
-    let untouched =
-        niralis_session::capability_transport::receive(&child_capability, &binding).unwrap();
-    drop(untouched);
     drop(parent_supervisor);
     assert!(!output.status.success());
     let response: WorkerEnvelope<WorkerResponse> = serde_json::from_slice(&output.stdout).unwrap();

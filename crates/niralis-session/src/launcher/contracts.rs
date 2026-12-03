@@ -77,6 +77,16 @@ enum WorkerSupervisorMessage {
         binding: crate::profile_supervisor_candidate::AttemptBinding,
         result: mpsc::Sender<crate::profile_supervisor_candidate::ProfileReservationOutcome>,
     },
+    AuthorizeProfileCapture {
+        binding: crate::profile_supervisor_candidate::AttemptBinding,
+        result: mpsc::Sender<Result<niralis_discovery::ProfileCaptureTicket, SessionError>>,
+    },
+    RollbackProfile {
+        binding: crate::profile_supervisor_candidate::AttemptBinding,
+        proof: crate::profile_supervisor_candidate::ProfileRollbackDisposalProof,
+        ticket: Option<niralis_discovery::ProfileCaptureTicket>,
+        result: mpsc::Sender<Result<(), SessionError>>,
+    },
     ReserveSeat {
         capability_attempt: bool,
         seat: String,
@@ -224,9 +234,9 @@ impl std::fmt::Debug for WorkerSupervisor {
 }
 
 struct RetainedCapabilityCleanup {
-    transaction: login_transaction::PendingLaunchTransaction,
-    worker: crate::worker_attempt::RetainedCapabilityWorker,
-    cancel: crate::AttemptCancelState,
+    _transaction: login_transaction::PendingLaunchTransaction,
+    _worker: crate::worker_attempt::RetainedCapabilityWorker,
+    _cancel: crate::AttemptCancelState,
 }
 
 struct SupervisedWorker {

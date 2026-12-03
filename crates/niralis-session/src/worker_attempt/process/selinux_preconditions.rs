@@ -58,7 +58,7 @@ fn verify_effective_selinux_probe_preconditions(pid: u32) -> Result<(), SessionE
         };
         let launcher = read_label(&|out| getcon(out))?;
         let probe = read_label(&|out| getpidcon(pid as libc::pid_t, out))?;
-        if selinux_context_type(launcher.as_bytes()) != Some("niralis_i1c_launcher_t")
+        if selinux_context_type(launcher.as_bytes()) != Some("niralis_t")
             || selinux_context_type(probe.as_bytes()) != Some("niralis_i1c_probe_t") {
             return Err(SessionError::WorkerRecoveryIncomplete);
         }

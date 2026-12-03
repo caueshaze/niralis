@@ -6,21 +6,11 @@ policy_module(niralis_i1c_probe, 0.1.0)
 # analysis and deployment verification are mandatory. No default path label
 # or automatic transition is installed by this module.
 
-type niralis_i1c_daemon_t;
-domain_type(niralis_i1c_daemon_t)
-role system_r types niralis_i1c_daemon_t;
+# Neither domain uses the domain-type macro: the base `domain` attribute would grant
+# fork, dyntransition and ptrace-class permissions that the probe must not hold.
 type niralis_i1c_supervisor_t;
-domain_type(niralis_i1c_supervisor_t)
 role system_r types niralis_i1c_supervisor_t;
-type niralis_i1c_launcher_t;
-domain_type(niralis_i1c_launcher_t)
-role system_r types niralis_i1c_launcher_t;
-type niralis_i1c_worker_t;
-domain_type(niralis_i1c_worker_t)
-role system_r types niralis_i1c_worker_t;
-
 type niralis_i1c_probe_t;
-domain_type(niralis_i1c_probe_t)
 role system_r types niralis_i1c_probe_t;
 
 # OFFLINE CANDIDATE ONLY. The child must explicitly select the probe context
@@ -28,9 +18,12 @@ role system_r types niralis_i1c_probe_t;
 # the existing traditional path remains in niralis_t. This source is not
 # installed; the child selects this pending context only for a trusted profile.
 gen_require(`
-    type niralis_t, niralis_exec_t, tmpfs_t, unconfined_t;
+    type niralis_t, niralis_exec_t, tmpfs_t, unconfined_t, proc_t;
     role system_r, unconfined_r;
 ')
+allow niralis_i1c_probe_t proc_t:filesystem associate;
+allow niralis_i1c_supervisor_t proc_t:filesystem associate;
+allow niralis_i1c_probe_t self:process getattr;
 spec_domtrans_pattern(niralis_t, niralis_exec_t, niralis_i1c_probe_t)
 allow niralis_i1c_probe_t niralis_exec_t:file entrypoint;
 libs_use_ld_so(niralis_i1c_probe_t)

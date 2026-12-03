@@ -64,6 +64,10 @@ impl SessionDirectory for SessionCatalog {
         self.resolve_launch_for_mode(id, mode)
     }
 
+    fn uses_bounded_profile_capture_limiter(&self) -> bool {
+        true
+    }
+
     fn acquire_active_launch_permit(
         &self,
         prepared: &PreparedSessionLaunch,

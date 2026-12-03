@@ -7,6 +7,12 @@ impl SupervisorLoopState {
                 let outcome = self.reserve_profile_request(binding);
                 let _ = result.send(outcome);
             }
+            WorkerSupervisorMessage::AuthorizeProfileCapture { binding, result } => {
+                let _ = result.send(self.authorize_profile_capture(&binding));
+            }
+            WorkerSupervisorMessage::RollbackProfile { binding, proof, ticket, result } => {
+                let _ = result.send(self.rollback_profile_request(&binding, proof, ticket));
+            }
             WorkerSupervisorMessage::QueryProfile { binding, result } => {
                 let outcome = self.query_profile_request(&binding);
                 let _ = result.send(outcome);

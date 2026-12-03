@@ -34,7 +34,7 @@ impl WorkerSessionLauncher {
         attempt_id_hint: u64,
         external_cancel: Option<crate::AttemptCancelState>,
     ) -> Result<(StartedSession, RuntimeSessionId), SessionError> {
-        self.supervisor.retry_retained_capability_cleanup();
+        self.supervisor.retry_unresolved_cleanup();
         let (cancel, _attempt_registration_guard) = validate_and_prepare_attempt_cancel(
             &self.active_attempts,
             &request,
@@ -454,13 +454,8 @@ impl WorkerSessionLauncher {
             ));
         }
         if requires_profile_capability {
-            // v16 worker discards then rejects: always perform verified reap and
-            // rollback here, never enter a path that could commit the profile.
-            let send_result = if writer_result.is_ok() {
-                attempt.send_profile_capability(&cancel)
-            } else {
-                Err(SessionError::WorkerIoFailed)
-            };
+            // Operational profile execution stays fail-closed here: abort the
+            // unstarted attempt cleanly and roll back without sending an FD.
             let cancelled = cancel.is_cancellation_requested();
             let (outcome, recovery) = abort_attempt_and_rollback_pending(
                 &mut attempt,
@@ -471,9 +466,11 @@ impl WorkerSessionLauncher {
             if outcome != crate::RecoveryOutcome::Completed || recovery.is_err() {
                 return Err(SessionError::WorkerRecoveryIncomplete);
             }
-            return Err(send_result
-                .err()
-                .unwrap_or(SessionError::WorkerProtocolFailed));
+            return Err(if writer_result.is_err() {
+                SessionError::WorkerIoFailed
+            } else {
+                SessionError::WorkerRecoveryIncomplete
+            });
         }
         let pam_authority = pending_guard
             .as_mut()

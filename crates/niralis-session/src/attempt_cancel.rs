@@ -91,6 +91,8 @@ struct Inner {
     worker_abort: Option<AbortHook>,
     pam_abort: Option<AbortHook>,
     pending_executable: Option<PendingExecutable>,
+    unsent_executable_disposed_digest: Option<[u8; 32]>,
+    executable_capture_disallowed: bool,
     remote_executable_unconfirmed: bool,
     direct_executable_unconfirmed: bool,
 }
@@ -133,6 +135,8 @@ impl AttemptCancelState {
                 worker_abort: None,
                 pam_abort: None,
                 pending_executable: None,
+                unsent_executable_disposed_digest: None,
+                executable_capture_disallowed: false,
                 remote_executable_unconfirmed: false,
                 direct_executable_unconfirmed: false,
             })),
@@ -203,6 +207,7 @@ fn outcome_to_phase(outcome: RecoveryOutcome) -> AttemptCancelPhase {
 
 include!("attempt_cancel_ops.rs");
 include!("attempt_cancel_lifecycle.rs");
+include!("attempt_cancel_disposal.rs");
 include!("attempt_cancel_registry.rs");
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ use niralis_protocol::NiralisResponse;
 use tracing::{debug, info};
 use zeroize::Zeroizing;
 
+mod profile_flow;
 use super::rate_limit::{is_rate_limited, record_login_failure, reset_rate_limit};
 use super::{DaemonHandler, LaunchBindingContext};
 use crate::login_backend::{next_login_attempt_id, LoginAttempt, LoginBackend, LoginBackendError};
@@ -64,31 +65,12 @@ where
             attempt: state.identity().attempt_id,
             generation,
         };
-        #[cfg(all(test, feature = "supervisor-test-fixtures"))]
-        if handler.profile_supervisor.fixture_authority_enabled() {
-            let op = niralis_session::next_cancel_operation_id();
-            if state.begin_operation(op).is_ok() {
-                let _ = handler.profile_supervisor.bind_once(supervisor_binding);
-                let _ = state.fail_operation_indeterminate(op);
-            }
-            return session_unavailable();
-        }
         if !handler.profile_supervisor.bind_once(supervisor_binding) || !handler.profile_supervisor.still_alive() {
             let _pre_backend = super::login_cancellation::PreBackendGuard(cancel);
             return session_unavailable();
         }
         if handler.profile_supervisor.arbiter_enabled() {
-            let operation = niralis_session::next_cancel_operation_id();
-            if state.begin_operation(operation).is_ok() {
-                if let Some(request) = handler.profile_supervisor.request_authority() {
-                    let outcome = handler.login_backend.reserve_authenticated_profile(request);
-                    let _ = handler.profile_supervisor.complete_authority(outcome);
-                }
-                // No transfer or release proof exists yet, including on a
-                // lost reply or child death; do not publish completion/free.
-                let _ = state.fail_operation_indeterminate(operation);
-            }
-            return session_unavailable();
+            return profile_flow::run_arbiter_profile(handler, &session, &mode, state);
         }
     }
     handle_login_after_supervisor_preflight(handler, username, password, session, mode, connection, conversation)

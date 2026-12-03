@@ -19,10 +19,19 @@ impl AttemptCancelState {
         if x.phase == AttemptCancelPhase::CancelAccepted {
             drop(fd);
             x.operation = None;
-            x.phase = AttemptCancelPhase::RecoveryCompleted;
+            x.phase = if x.effect_active || x.remote_executable_unconfirmed {
+                AttemptCancelPhase::RecoveryInFlight
+            } else {
+                AttemptCancelPhase::RecoveryCompleted
+            };
             return Err(AttemptCancelError::Terminal);
         }
-        if x.phase != AttemptCancelPhase::ReserveInFlight || x.pending_executable.is_some() {
+        if !matches!(
+            x.phase,
+            AttemptCancelPhase::ReserveInFlight | AttemptCancelPhase::AdmittingReserved
+        ) || x.pending_executable.is_some()
+            || x.executable_capture_disallowed
+        {
             return Err(AttemptCancelError::InvalidTransition);
         }
         x.pending_executable = Some(PendingExecutable {
@@ -30,8 +39,13 @@ impl AttemptCancelState {
             verity_digest,
             sent: false,
         });
+        x.unsent_executable_disposed_digest = None;
         x.operation = None;
-        x.phase = AttemptCancelPhase::PreAdmission;
+        x.phase = if x.effect_active {
+            AttemptCancelPhase::AdmittingReserved
+        } else {
+            AttemptCancelPhase::PreAdmission
+        };
         Ok(())
     }
 
@@ -60,52 +74,9 @@ impl AttemptCancelState {
         Ok(())
     }
 
-    /// Queue one descriptor on a dedicated private socket only after a worker
-    /// abort hook is registered. The caller owns the receiver lifecycle and
-    /// must reap/close it. RecoveryCompleted is rejected after send until a
-    /// future integration provides a verified disposal transition. This method
-    /// is not wired into the launcher and cannot authorize commit or execution.
-    pub fn send_executable_to_worker(
-        &self,
-        identity: AttemptCancelIdentity,
-        socket: &std::os::unix::net::UnixDatagram,
-        binding: &[u8; 32],
-    ) -> Result<[u8; 32], AttemptCancelError> {
-        if identity != self.identity {
-            return Err(AttemptCancelError::IdentityMismatch);
-        }
-        let mut x = self
-            .inner
-            .lock()
-            .map_err(|_| AttemptCancelError::Terminal)?;
-        if terminal(x.phase) || is_cancel_active(x.phase) {
-            return Err(AttemptCancelError::Terminal);
-        }
-        if x.phase != AttemptCancelPhase::PayloadPreparationInFlight
-            || x.operation.is_some()
-            || x.worker_abort.is_none()
-            || !x.effect_active
-        {
-            return Err(AttemptCancelError::InvalidTransition);
-        }
-        let pending = x
-            .pending_executable
-            .as_mut()
-            .ok_or(AttemptCancelError::InvalidTransition)?;
-        if pending.sent {
-            return Err(AttemptCancelError::InvalidTransition);
-        }
-        crate::capability_transport::send(socket, &pending.fd, binding)
-            .map_err(|_| AttemptCancelError::InvalidTransition)?;
-        pending.sent = true;
-        let digest = pending.verity_digest;
-        x.remote_executable_unconfirmed = true;
-        Ok(digest)
-    }
-
     /// Direct-stream send: mark remote ownership uncertain before sendmsg,
     /// since a short stream write may already have transferred SCM_RIGHTS.
-    /// Unlike the historical worker channel, worker reap cannot clear this.
+    /// Worker reap alone can never clear remote ownership.
     pub(crate) fn send_executable_to_probe(
         &self,
         identity: AttemptCancelIdentity,
@@ -140,24 +111,6 @@ impl AttemptCancelState {
             .unwrap_or(true)
     }
 
-    pub(crate) fn accept_capability_reap(
-        &self,
-        proof: crate::worker_attempt::CapabilityReapProof,
-    ) -> Result<(), AttemptCancelError> {
-        if !proof.matches(self.identity) {
-            return Err(AttemptCancelError::IdentityMismatch);
-        }
-        let mut x = self
-            .inner
-            .lock()
-            .map_err(|_| AttemptCancelError::Terminal)?;
-        if !x.remote_executable_unconfirmed || x.direct_executable_unconfirmed {
-            return Err(AttemptCancelError::InvalidTransition);
-        }
-        x.remote_executable_unconfirmed = false;
-        Ok(())
-    }
-
     pub fn ensure_pre_admission(&self) -> Result<(), AttemptCancelError> {
         let mut x = self
             .inner
@@ -190,11 +143,17 @@ impl AttemptCancelState {
         if terminal(x.phase) || is_cancel_active(x.phase) {
             return Err(AttemptCancelError::Terminal);
         }
-        if (x.pending_executable.is_some() && x.phase == AttemptCancelPhase::PreAdmission)
+        if (x.pending_executable.is_some()
+            && matches!(
+                x.phase,
+                AttemptCancelPhase::PreAdmission | AttemptCancelPhase::AdmittingReserved
+            ))
             || x.operation.is_some()
             || !matches!(
                 x.phase,
-                AttemptCancelPhase::PreAdmission | AttemptCancelPhase::PayloadPreparationInFlight
+                AttemptCancelPhase::PreAdmission
+                    | AttemptCancelPhase::AdmittingReserved
+                    | AttemptCancelPhase::PayloadPreparationInFlight
             )
         {
             return Err(AttemptCancelError::InvalidTransition);

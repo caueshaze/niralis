@@ -41,6 +41,85 @@ impl SupervisorLoopState {
         if let Some(entry) = self.profile_requests.get_mut(&binding.lifecycle) { entry.1 = outcome; }
         outcome
     }
+    fn profile_lease_index(&self, binding: &crate::profile_supervisor_candidate::AttemptBinding) -> Option<usize> {
+        self.retained_reservations.iter().position(|l| {
+            matches!(l, AdmissionRollbackLease::Reserved(lease) if lease.lifecycle_id() == binding.lifecycle)
+        })
+    }
+    fn profile_binding_is_reserved(&self, binding: &crate::profile_supervisor_candidate::AttemptBinding) -> bool {
+        use crate::profile_supervisor_candidate::ProfileReservationOutcome as Outcome;
+        matches!(self.profile_requests.get(&binding.lifecycle), Some((prior, Outcome::Reserved)) if prior == binding)
+    }
+    /// Persist monotonic intent (reserved/0 -> capture_intent/1) and verify it
+    /// on disk before the only ticket that can start a capture is issued.
+    pub(super) fn authorize_profile_capture(
+        &mut self,
+        binding: &crate::profile_supervisor_candidate::AttemptBinding,
+    ) -> Result<niralis_discovery::ProfileCaptureTicket, SessionError> {
+        if !self.profile_binding_is_reserved(binding) {
+            return Err(SessionError::SessionSeatUnavailable);
+        }
+        let index = self.profile_lease_index(binding).ok_or(SessionError::SessionSeatUnavailable)?;
+        let fence = self.profile_capture_fences.get(&binding.lifecycle).ok_or(SessionError::SessionSeatUnavailable)?;
+        if !fence.is_untainted_pre_capture() {
+            return Err(SessionError::WorkerRecoveryIncomplete);
+        }
+        let AdmissionRollbackLease::Reserved(lease) = &mut self.retained_reservations[index] else {
+            return Err(SessionError::SessionSeatUnavailable);
+        };
+        lease.record_profile_capture_intent()?;
+        lease.verify_profile_stage_on_disk("capture_intent", 1)?;
+        fence.authorize_attempt_capture().map_err(|_| SessionError::WorkerRecoveryIncomplete)
+    }
+    /// Free the seat only when the proof, the fence and the durable stage all
+    /// agree; otherwise the lease, record and fence stay retained.
+    pub(super) fn rollback_profile_request(
+        &mut self,
+        binding: &crate::profile_supervisor_candidate::AttemptBinding,
+        proof: crate::profile_supervisor_candidate::ProfileRollbackDisposalProof,
+        ticket: Option<niralis_discovery::ProfileCaptureTicket>,
+    ) -> Result<(), SessionError> {
+        use crate::profile_supervisor_candidate::ProfileRollbackDisposalProof as Proof;
+        let retained = SessionError::WorkerRecoveryIncomplete;
+        if !self.profile_binding_is_reserved(binding) || proof.attempt_id() != binding.attempt {
+            return Err(retained);
+        }
+        let index = self.profile_lease_index(binding).ok_or(SessionError::SessionSeatUnavailable)?;
+        let fence = self.profile_capture_fences.get(&binding.lifecycle).ok_or(SessionError::SessionSeatUnavailable)?;
+        let AdmissionRollbackLease::Reserved(lease) = &self.retained_reservations[index] else {
+            return Err(retained);
+        };
+        let verified = match (&proof, ticket) {
+            (Proof::PreCaptureUntainted { .. }, None) => {
+                fence.is_untainted_pre_capture() && lease.verify_profile_stage_on_disk("reserved", 0).is_ok()
+            }
+            (Proof::PostIntentNoCapture { .. }, Some(t)) => {
+                fence.close_attempt_capture(t).is_ok()
+                    && fence.is_quiescent_after_clean_intent()
+                    && lease.verify_profile_stage_on_disk("capture_intent", 1).is_ok()
+            }
+            (Proof::InProcessDisposedBeforeTransfer { .. }, Some(t)) => {
+                fence.close_attempt_capture(t).is_ok()
+                    && fence.is_quiescent_after_ticket_close()
+                    && lease.verify_profile_stage_on_disk("capture_intent", 1).is_ok()
+            }
+            _ => false,
+        };
+        if !verified {
+            return Err(retained);
+        }
+        let AdmissionRollbackLease::Reserved(lease) = self.retained_reservations.swap_remove(index) else {
+            return Err(retained);
+        };
+        match self.rollback_or_retain(lease) {
+            crate::RecoveryOutcome::Completed => {
+                self.profile_requests.remove(&binding.lifecycle);
+                self.profile_capture_fences.remove(&binding.lifecycle);
+                Ok(())
+            }
+            _ => Err(retained),
+        }
+    }
     pub(super) fn query_profile_request(&mut self, binding: &crate::profile_supervisor_candidate::AttemptBinding) -> crate::profile_supervisor_candidate::ProfileReservationOutcome {
         use crate::profile_supervisor_candidate::ProfileReservationOutcome as Outcome;
         let Some(ledger) = self.ledger.as_ref() else { return Outcome::Indeterminate; };

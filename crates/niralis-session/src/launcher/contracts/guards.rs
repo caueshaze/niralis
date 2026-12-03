@@ -91,9 +91,9 @@ impl PendingSupervisorGuard {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             retained.push(RetainedCapabilityCleanup {
-                transaction,
-                worker,
-                cancel,
+                _transaction: transaction,
+                _worker: worker,
+                _cancel: cancel,
             });
         }
     }
