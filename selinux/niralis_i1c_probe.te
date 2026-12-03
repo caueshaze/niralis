@@ -1,18 +1,11 @@
 policy_module(niralis_i1c_probe, 0.1.0)
 
-# INERT, EXPERIMENTAL SOURCE: not part of niralis.pp or the install scripts.
-# No transition, path label, socket/file access, ptrace, capability or cgroup
-# write is explicitly granted here. Refpolicy attributes and the base policy
-# may grant permissions; inspect the linked policy before drawing conclusions.
-# The existing
-# niralis_t policy still covers daemon, launcher, worker and child; it must
-# not be mistaken for separation of those roles. This default-deny type alone
-# cannot run a probe and is not an enforceable deployment boundary.
-# Resolve the target policy/MLS, role mapping and least-privilege interfaces,
-# then verify the whole linked policy before authorizing any transfer.
+# EXPERIMENTAL, NON-INSTALLED CANDIDATE. It grants the explicit transitions
+# and narrow operations below but is not a complete runnable or safe boundary.
+# Refpolicy attributes and base modules may add permissions; linked-policy
+# analysis and deployment verification are mandatory. No default path label
+# or automatic transition is installed by this module.
 
-# Reserved, separate types only. No transition or access is granted; the
-# effective linked policy must be audited before these domains can be used.
 type niralis_i1c_daemon_t;
 domain_type(niralis_i1c_daemon_t)
 role system_r types niralis_i1c_daemon_t;
@@ -29,3 +22,34 @@ role system_r types niralis_i1c_worker_t;
 type niralis_i1c_probe_t;
 domain_type(niralis_i1c_probe_t)
 role system_r types niralis_i1c_probe_t;
+
+# OFFLINE CANDIDATE ONLY. The child must explicitly select the probe context
+# for a trusted profile before exec; no default type_transition is added, so
+# the existing traditional path remains in niralis_t. This source is not
+# installed and no code currently selects this pending context.
+gen_require(`
+    type niralis_t, niralis_exec_t, tmpfs_t, unconfined_t;
+    role system_r, unconfined_r;
+')
+spec_domtrans_pattern(niralis_t, niralis_exec_t, niralis_i1c_probe_t)
+allow niralis_i1c_probe_t niralis_exec_t:file entrypoint;
+libs_use_ld_so(niralis_i1c_probe_t)
+libs_use_shared_libs(niralis_i1c_probe_t)
+allow niralis_i1c_probe_t tmpfs_t:file { getattr read };
+
+# Direct profile rendezvous. This does not prove the socket cannot be used by
+# other domains; the linked policy and deployment must establish that fact.
+allow niralis_i1c_probe_t self:unix_stream_socket { create connect read write getattr getopt setopt shutdown };
+allow niralis_i1c_probe_t niralis_t:unix_stream_socket connectto;
+
+# Explicit PAM handoff for the concrete previously observed unconfined_t user
+# domain only. Other PAM targets remain unsupported and must be refused.
+# The pending context must come from PAM after CommitExec, never be synthesized.
+allow niralis_i1c_probe_t self:process setexec;
+corecmd_bin_spec_domtrans(niralis_i1c_probe_t, unconfined_t)
+domain_subj_id_change_exemption(niralis_i1c_probe_t)
+domain_role_change_exemption(niralis_i1c_probe_t)
+role_transition system_r unconfined_t unconfined_r;
+allow unconfined_t niralis_i1c_probe_t:fd use;
+allow unconfined_t niralis_i1c_probe_t:fifo_file rw_file_perms;
+allow unconfined_t niralis_i1c_probe_t:process sigchld;
