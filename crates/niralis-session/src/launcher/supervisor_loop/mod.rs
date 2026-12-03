@@ -32,6 +32,7 @@ pub(super) struct SupervisorLoopState {
     cleanup_results:
         std::collections::BTreeMap<admission::PendingCleanupIdentity, Result<(), SessionError>>,
     reservation_transfers: Vec<ReservationTransfer>,
+    profile_requests: std::collections::BTreeMap<String, (crate::profile_supervisor_candidate::AttemptBinding, crate::profile_supervisor_candidate::ProfileReservationOutcome)>,
     pending_transfers: Vec<PendingTransfer>,
     quarantined: Vec<SupervisorSessionRecoveryRecord>,
     admission: SeatRegistry,

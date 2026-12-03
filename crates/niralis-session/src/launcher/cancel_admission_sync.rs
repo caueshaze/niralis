@@ -20,7 +20,7 @@ impl WorkerSupervisor {
         await_cancel_admission_confirmation(receiver, Duration::from_secs(7))
     }
 
-    fn reserve_seat_outcome(
+    pub(super) fn reserve_seat_outcome(
         &self,
         seat: &str,
         lifecycle_id: &str,

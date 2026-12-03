@@ -44,12 +44,12 @@ fn strict_candidate_refuses_shared_credentials_before_spawn() {
 fn version_attempt_and_challenge_mismatch_are_rejected() {
     use niralis_session::profile_supervisor_candidate::fixture_validate_frame;
     let b = AttemptBinding { seat: "seat0".into(), lifecycle: "fixture-identity".into(), attempt: 45, generation: 5 };
-    assert!(fixture_validate_frame(2, "ready", b.clone(), &b, [3;32], &[3;32]).is_ok());
-    assert!(fixture_validate_frame(3, "ready", b.clone(), &b, [3;32], &[3;32]).is_err());
-    assert!(fixture_validate_frame(2, "mutate", b.clone(), &b, [3;32], &[3;32]).is_err());
+    assert!(fixture_validate_frame(3, "ready", b.clone(), &b, [3;32], &[3;32]).is_ok());
+    assert!(fixture_validate_frame(2, "ready", b.clone(), &b, [3;32], &[3;32]).is_err());
+    assert!(fixture_validate_frame(3, "mutate", b.clone(), &b, [3;32], &[3;32]).is_err());
     let mut other = b.clone(); other.attempt += 1;
-    assert!(fixture_validate_frame(2, "ready", other, &b, [3;32], &[3;32]).is_err());
-    assert!(fixture_validate_frame(2, "ready", b.clone(), &b, [4;32], &[3;32]).is_err());
+    assert!(fixture_validate_frame(3, "ready", other, &b, [3;32], &[3;32]).is_err());
+    assert!(fixture_validate_frame(3, "ready", b.clone(), &b, [4;32], &[3;32]).is_err());
 }
 
 #[test]
@@ -221,4 +221,76 @@ fn concurrent_legacy_start_and_cutover_cannot_both_win() {
         barrier.wait();
         assert_ne!(first.join().unwrap(), second.join().unwrap());
     }
+}
+
+#[test]
+fn authenticated_child_requests_authority_only_once() {
+    let exe = Path::new(env!("CARGO_BIN_EXE_fixture-profile-supervisor-candidate"));
+    let b = AttemptBinding { seat: "seat0".into(), lifecycle: "request-one".into(), attempt: 24, generation: 1 };
+    let mut child = niralis_session::profile_supervisor_candidate::prestart_fixture(exe).unwrap().bind(b).unwrap();
+    assert!(child.request_authority().is_ok());
+    assert!(child.request_authority().is_err());
+}
+
+#[test]
+fn child_request_and_traditional_share_one_persistent_arbiter() {
+    use niralis_session::{PersistentSupervisorFixtureOptions, SupervisorFixtureBoundaryMode, WorkerSessionLauncher};
+    use niralis_session::profile_supervisor_candidate::ProfileReservationOutcome;
+    use std::{path::PathBuf, sync::{Arc, Barrier}, time::Duration};
+    let root = tempfile::tempdir().unwrap();
+    let exe = Path::new(env!("CARGO_BIN_EXE_fixture-profile-supervisor-candidate"));
+    let child = niralis_session::profile_supervisor_candidate::prestart_fixture(exe).unwrap();
+    let launcher = WorkerSessionLauncher::new_profile_arbiter_fixture(PersistentSupervisorFixtureOptions {
+        worker_path: PathBuf::from("/bin/true"), session_child_path: PathBuf::from("/bin/true"), session_probe_path: PathBuf::from("/bin/true"),
+        timeout: Duration::from_secs(1), worker_environment: vec![], recovery_dir: root.path().join("recovery"), recovery_lock: root.path().join("recovery.lock"),
+        mode: SupervisorFixtureBoundaryMode::AlreadyEmpty,
+    }).unwrap();
+    let generation = launcher.seat_generation("seat0").unwrap();
+    let binding = AttemptBinding { seat: "seat0".into(), lifecycle: "real-arbiter".into(), attempt: 33, generation };
+    let mut child = child.bind(binding).unwrap();
+    let request = child.request_authority().unwrap();
+    let barrier = Arc::new(Barrier::new(2));
+    let results = std::thread::scope(|scope| {
+        let l = launcher.clone(); let b = barrier.clone();
+        let profile = scope.spawn(move || { b.wait(); l.reserve_authenticated_profile(request) });
+        let l = launcher.clone(); let b = barrier.clone();
+        let traditional = scope.spawn(move || { b.wait(); l.fixture_reserve_traditional("seat0", "traditional-race") });
+        (profile.join().unwrap(), traditional.join().unwrap())
+    });
+    assert_ne!(results.0 == ProfileReservationOutcome::Reserved, results.1);
+    assert!(root.path().join("admission").read_dir().unwrap().next().is_some());
+    drop(child);
+    assert!(!launcher.fixture_reserve_traditional("seat0", "traditional-after-death"));
+}
+
+#[test]
+fn lost_profile_reply_is_idempotent_and_restart_keeps_seat_quarantined() {
+    use niralis_session::{PersistentSupervisorFixtureOptions, SupervisorFixtureBoundaryMode, WorkerSessionLauncher};
+    use niralis_session::profile_supervisor_candidate::ProfileReservationOutcome as Outcome;
+    use std::{path::PathBuf, time::Duration};
+    let root = tempfile::tempdir().unwrap();
+    let exe = Path::new(env!("CARGO_BIN_EXE_fixture-profile-supervisor-candidate"));
+    let first = niralis_session::profile_supervisor_candidate::prestart_fixture(exe).unwrap();
+    let second = niralis_session::profile_supervisor_candidate::prestart_fixture(exe).unwrap();
+    let changed = niralis_session::profile_supervisor_candidate::prestart_fixture(exe).unwrap();
+    let options = || PersistentSupervisorFixtureOptions {
+        worker_path: PathBuf::from("/bin/true"), session_child_path: PathBuf::from("/bin/true"), session_probe_path: PathBuf::from("/bin/true"),
+        timeout: Duration::from_secs(1), worker_environment: vec![], recovery_dir: root.path().join("recovery"), recovery_lock: root.path().join("recovery.lock"), mode: SupervisorFixtureBoundaryMode::AlreadyEmpty,
+    };
+    let launcher = WorkerSessionLauncher::new_profile_arbiter_fixture(options()).unwrap();
+    let generation = launcher.seat_generation("seat0").unwrap();
+    let binding = AttemptBinding { seat: "seat0".into(), lifecycle: "profile-lost".into(), attempt: 34, generation };
+    let mut first = first.bind(binding.clone()).unwrap();
+    assert!(launcher.fixture_drop_profile_reply(first.request_authority().unwrap()));
+    drop(first);
+    let mut second = second.bind(binding.clone()).unwrap();
+    assert_eq!(launcher.reserve_authenticated_profile(second.request_authority().unwrap()), Outcome::Reserved);
+    let mut altered = binding; altered.attempt += 1;
+    let mut changed = changed.bind(altered).unwrap();
+    assert_eq!(launcher.reserve_authenticated_profile(changed.request_authority().unwrap()), Outcome::Unavailable);
+    assert!(!launcher.fixture_reserve_traditional("seat0", "traditional-before-restart"));
+    drop(changed); drop(second); drop(launcher);
+    let restarted = WorkerSessionLauncher::new_profile_arbiter_fixture(options()).unwrap();
+    assert!(!restarted.fixture_reserve_traditional("seat0", "traditional-after-restart"));
+    assert!(root.path().join("admission/profile-lost.json").exists());
 }

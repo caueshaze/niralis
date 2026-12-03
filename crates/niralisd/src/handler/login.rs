@@ -77,6 +77,18 @@ where
             let _pre_backend = super::login_cancellation::PreBackendGuard(cancel);
             return session_unavailable();
         }
+        if handler.profile_supervisor.arbiter_enabled() {
+            let operation = niralis_session::next_cancel_operation_id();
+            if state.begin_operation(operation).is_ok() {
+                if let Some(request) = handler.profile_supervisor.request_authority() {
+                    let _outcome = handler.login_backend.reserve_authenticated_profile(request);
+                }
+                // No transfer or release proof exists yet, including on a
+                // lost reply or child death; do not publish completion/free.
+                let _ = state.fail_operation_indeterminate(operation);
+            }
+            return session_unavailable();
+        }
     }
     handle_login_after_supervisor_preflight(handler, username, password, session, mode, connection, conversation)
 }

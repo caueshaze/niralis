@@ -16,6 +16,7 @@ impl SupervisorLoopState {
             retained_reservations: Vec::new(),
             cleanup_results: Default::default(),
             reservation_transfers: Vec::new(),
+            profile_requests: Default::default(),
             pending_transfers: Vec::new(),
             quarantined: Vec::new(),
             admission,
@@ -161,20 +162,21 @@ impl WorkerSupervisor {
     pub(in crate::launcher) fn new_with_persistent_ledger_fixture(
         recovery_provider: Arc<dyn SupervisorRecoveryProvider>,
         mut ledger: PersistentRecoveryLedger,
+        discover_fixture_seat: bool,
     ) -> Self {
         let precommit_store = Some(open_fixture_precommit_store(&ledger));
         StartupRecoveryCoordinator::new(recovery_provider.as_ref()).reconcile(&mut ledger);
         let (sender, receiver) = mpsc::channel();
         let ledger = Arc::new(Mutex::new(ledger));
         let join = thread::spawn(move || {
-            SupervisorLoopState::new(
-                SeatRegistry::default(),
-                recovery_provider,
-                Arc::new(LinuxRecoveryAdminHost),
-                Some(ledger),
-                precommit_store,
-            )
-            .run(receiver)
+            let registry = if discover_fixture_seat {
+                SeatRegistry::from_logind_snapshot(crate::launcher::seat_discovery::fixture_snapshot(":1.101", &["seat0"]))
+            } else { SeatRegistry::default() };
+            let mut state = SupervisorLoopState::new(
+                registry, recovery_provider, Arc::new(LinuxRecoveryAdminHost), Some(ledger), precommit_store,
+            );
+            if discover_fixture_seat { state.finish_discovery_reconciliation(); }
+            state.run(receiver)
         });
         Self {
             sender,

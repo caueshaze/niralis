@@ -70,6 +70,9 @@ pub trait LoginBackend: Send + Sync {
     /// Seal legacy profile admission before the child may own it. Failure must
     /// leave the child unable to write; traditional sessions remain unchanged.
     fn seal_legacy_profile_admission(&self) -> bool { false }
+    fn reserve_authenticated_profile(&self, _request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileRequest) -> niralis_session::profile_supervisor_candidate::ProfileReservationOutcome {
+        niralis_session::profile_supervisor_candidate::ProfileReservationOutcome::Indeterminate
+    }
     fn login(
         &self,
         attempt: LoginAttempt,
@@ -113,6 +116,9 @@ where
 
     fn seat_generation(&self, seat: &str) -> Option<u64> {
         (**self).seat_generation(seat)
+    }
+    fn reserve_authenticated_profile(&self, request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileRequest) -> niralis_session::profile_supervisor_candidate::ProfileReservationOutcome {
+        (**self).reserve_authenticated_profile(request)
     }
 
     fn cancel_login(&self, binding: &LoginRequestBinding) -> bool {

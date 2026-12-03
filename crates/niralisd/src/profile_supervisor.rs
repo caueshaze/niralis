@@ -12,10 +12,12 @@ pub struct ProfileSupervisorCoordinator {
     fixture_resolution: bool,
     #[cfg(test)]
     fixture_authority: bool,
+    #[cfg(test)]
+    fixture_arbiter: bool,
 }
 enum State { Unavailable, Prepared(UnboundCandidate), Bound(Candidate) }
 impl ProfileSupervisorCoordinator {
-    pub fn disabled() -> Self { Self { state: Mutex::new(State::Unavailable), #[cfg(test)] fixture_resolution: false, #[cfg(test)] fixture_authority: false } }
+    pub fn disabled() -> Self { Self { state: Mutex::new(State::Unavailable), #[cfg(test)] fixture_resolution: false, #[cfg(test)] fixture_authority: false, #[cfg(test)] fixture_arbiter: false } }
     pub fn bootstrap(config: Option<&ProfileSupervisorConfig>) -> Self {
         let Some(config) = config else { return Self::disabled(); };
         let state = match niralis_session::profile_supervisor_candidate::prestart_confined(&config.executable, config.uid, config.gid) {
@@ -25,16 +27,28 @@ impl ProfileSupervisorCoordinator {
                 State::Unavailable
             },
         };
-        Self { state: Mutex::new(state), #[cfg(test)] fixture_resolution: false, #[cfg(test)] fixture_authority: false }
+        Self { state: Mutex::new(state), #[cfg(test)] fixture_resolution: false, #[cfg(test)] fixture_authority: false, #[cfg(test)] fixture_arbiter: false }
     }
     #[cfg(all(test, feature = "supervisor-test-fixtures"))]
-    pub(crate) fn from_fixture(candidate: UnboundCandidate) -> Self { Self { state: Mutex::new(State::Prepared(candidate)), fixture_resolution: true, fixture_authority: false } }
+    pub(crate) fn from_fixture(candidate: UnboundCandidate) -> Self { Self { state: Mutex::new(State::Prepared(candidate)), fixture_resolution: true, fixture_authority: false, fixture_arbiter: false } }
     #[cfg(all(test, feature = "supervisor-test-fixtures"))]
-    pub(crate) fn from_fixture_closed(candidate: UnboundCandidate) -> Self { Self { state: Mutex::new(State::Prepared(candidate)), fixture_resolution: false, fixture_authority: false } }
+    pub(crate) fn from_fixture_closed(candidate: UnboundCandidate) -> Self { Self { state: Mutex::new(State::Prepared(candidate)), fixture_resolution: false, fixture_authority: false, fixture_arbiter: false } }
     #[cfg(all(test, feature = "supervisor-test-fixtures"))]
-    pub(crate) fn from_authority_fixture(candidate: UnboundCandidate) -> Self { Self { state: Mutex::new(State::Prepared(candidate)), fixture_resolution: false, fixture_authority: true } }
+    pub(crate) fn from_authority_fixture(candidate: UnboundCandidate) -> Self { Self { state: Mutex::new(State::Prepared(candidate)), fixture_resolution: false, fixture_authority: true, fixture_arbiter: false } }
     #[cfg(all(test, feature = "supervisor-test-fixtures"))]
     pub(crate) fn fixture_authority_enabled(&self) -> bool { self.fixture_authority }
+    #[cfg(all(test, feature = "supervisor-test-fixtures"))]
+    pub(crate) fn from_arbiter_fixture(candidate: UnboundCandidate) -> Self { Self { state: Mutex::new(State::Prepared(candidate)), fixture_resolution: true, fixture_authority: false, fixture_arbiter: true } }
+    pub(crate) fn arbiter_enabled(&self) -> bool {
+        #[cfg(test)] { self.fixture_arbiter }
+        #[cfg(not(test))] { false } // deployment and cleanup proofs remain outstanding
+    }
+    pub(crate) fn request_authority(&self) -> Option<niralis_session::profile_supervisor_candidate::AuthenticatedProfileRequest> {
+        let Ok(mut state) = self.state.lock() else { return None; };
+        let request = match &mut *state { State::Bound(candidate) => candidate.request_authority().ok(), _ => None };
+        if request.is_none() { *state = State::Unavailable; }
+        request
+    }
     /// One attempt only. A timeout, death, poisoned lock or duplicate leaves
     /// this coordinator unavailable for the rest of the daemon's lifetime.
     pub(crate) fn bind_once(&self, binding: AttemptBinding) -> bool {

@@ -11,6 +11,30 @@ pub(in crate::launcher) type PendingTransfer = Arc<Mutex<Option<admission::Pendi
 pub(in crate::launcher) type ReservationTransfer = Arc<Mutex<Option<admission::AdmissionLease>>>;
 
 impl SupervisorLoopState {
+    /// Runs on the sole admission loop. It holds the non-clonable seat lease;
+    /// a dropped response cannot release it. Replays are exact and idempotent.
+    pub(super) fn reserve_profile_request(&mut self, binding: crate::profile_supervisor_candidate::AttemptBinding) -> crate::profile_supervisor_candidate::ProfileReservationOutcome {
+        use crate::profile_supervisor_candidate::ProfileReservationOutcome as Outcome;
+        if let Some((prior, outcome)) = self.profile_requests.get(&binding.lifecycle) {
+            return if prior == &binding { *outcome } else { Outcome::Unavailable };
+        }
+        if binding.attempt == 0 || binding.generation == 0 || binding.lifecycle.is_empty()
+            || self.admission.current_generation(&binding.seat) != Some(binding.generation) {
+            return Outcome::Unavailable;
+        }
+        // Publish an indeterminate result before attempting any mutable work.
+        self.profile_requests.insert(binding.lifecycle.clone(), (binding.clone(), Outcome::Indeterminate));
+        let outcome = match self.reserve_seat_with_capability(binding.seat.clone(), binding.lifecycle.clone(), true) {
+            Ok(lease) => {
+                self.retained_reservations.push(AdmissionRollbackLease::Reserved(lease));
+                Outcome::Reserved
+            }
+            Err(ReserveFailure::NoEffects(_)) => Outcome::Unavailable,
+            Err(ReserveFailure::Indeterminate) => Outcome::Indeterminate,
+        };
+        if let Some(entry) = self.profile_requests.get_mut(&binding.lifecycle) { entry.1 = outcome; }
+        outcome
+    }
     pub(super) fn prune_transfers(&mut self) {
         self.reservation_transfers
             .retain(|transfer| transfer.lock().map_or(true, |slot| slot.is_some()));

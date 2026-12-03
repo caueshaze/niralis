@@ -3,6 +3,10 @@ use super::*;
 impl SupervisorLoopState {
     pub(super) fn handle_message(&mut self, message: WorkerSupervisorMessage) {
         match message {
+            WorkerSupervisorMessage::ReserveProfile { binding, result } => {
+                let outcome = self.reserve_profile_request(binding);
+                let _ = result.send(outcome);
+            }
             WorkerSupervisorMessage::ReserveSeat {
                 capability_attempt,
                 seat,

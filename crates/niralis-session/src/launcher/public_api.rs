@@ -1,4 +1,12 @@
 impl WorkerSessionLauncher {
+    /// The child can request an operation; the existing supervisor remains the
+    /// only seat/ledger writer and retains the lease on an absent response.
+    pub fn reserve_authenticated_profile(&self, request: crate::profile_supervisor_candidate::AuthenticatedProfileRequest) -> crate::profile_supervisor_candidate::ProfileReservationOutcome {
+        use crate::profile_supervisor_candidate::ProfileReservationOutcome as Outcome;
+        let (result, receiver) = mpsc::channel();
+        if self.supervisor.sender.send(WorkerSupervisorMessage::ReserveProfile { binding: request.into_binding(), result }).is_err() { return Outcome::Indeterminate; }
+        receiver.recv_timeout(Duration::from_secs(7)).unwrap_or(Outcome::Indeterminate)
+    }
     /// Irreversible local cutover. It fails if any legacy profile attempt has
     /// started, so no in-flight old admission can overlap the new owner.
     pub fn seal_legacy_profile_admission(&self) -> Result<(), SessionError> {
@@ -220,6 +228,7 @@ impl WorkerSessionLauncher {
         self.supervisor = Arc::new(WorkerSupervisor::new_with_persistent_ledger_fixture(
             provider.clone(),
             ledger,
+            false,
         ));
         self.fixture_recovery_provider = Some(provider);
         self.fixture_recovery_directory = Some(Arc::new(directory));
