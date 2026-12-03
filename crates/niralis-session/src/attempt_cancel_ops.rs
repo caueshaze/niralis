@@ -165,6 +165,7 @@ impl AttemptCancelState {
             .map_err(|_| AttemptCancelError::Terminal)?;
         if x.phase == AttemptCancelPhase::CancelAccepted
             && !x.effect_active
+            && !x.remote_executable_unconfirmed
             && x.operation.is_none()
         {
             x.worker_abort = None;
@@ -222,7 +223,7 @@ impl AttemptCancelState {
             x.effect_active = true;
         }
         x.phase = if x.phase == AttemptCancelPhase::CancelAccepted || is_cancel_active(x.phase) {
-            if effect_created || x.effect_active {
+            if effect_created || x.effect_active || x.remote_executable_unconfirmed {
                 AttemptCancelPhase::RecoveryInFlight
             } else {
                 AttemptCancelPhase::RecoveryCompleted
@@ -292,7 +293,7 @@ impl AttemptCancelState {
                 x.worker_abort = worker_abort;
             }
             let fire_abort = if is_cancel_active(x.phase) {
-                x.phase = if effect_created || x.effect_active {
+                x.phase = if effect_created || x.effect_active || x.remote_executable_unconfirmed {
                     AttemptCancelPhase::RecoveryInFlight
                 } else {
                     AttemptCancelPhase::RecoveryCompleted

@@ -324,4 +324,31 @@ mod tests {
         assert_eq!(s.request_cancel(), CancellationRequest::Accepted);
         assert_eq!(s.confirm_recovery(RecoveryOutcome::Completed), Ok(()));
     }
+    #[test]
+    fn remote_reference_stays_indeterminate_even_if_local_effect_disappears() {
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixStream;
+        use std::sync::Arc;
+        let s = state();
+        let fd: OwnedFd = tempfile::tempfile().unwrap().into();
+        s.begin_operation(201).unwrap();
+        s.complete_executable_capture(201, fd, [8; 32]).unwrap();
+        s.begin_reservation_with_executable(202).unwrap();
+        s.complete_operation(202, true).unwrap();
+        s.begin_spawn(203).unwrap();
+        s.complete_spawn(203, true, Some(Arc::new(|| {}))).unwrap();
+        let (sender, receiver) = UnixStream::pair().unwrap();
+        s.send_executable_to_probe(s.identity(), &sender, &[5; 32]).unwrap();
+        let remote = crate::capability_transport::receive(&receiver, &[5; 32]).unwrap();
+        // Simulate loss of local effect evidence; it cannot erase remote risk.
+        s.inner.lock().unwrap().effect_active = false;
+        assert_eq!(s.request_cancel(), CancellationRequest::Accepted);
+        assert!(s.begin_commit().is_err());
+        assert_ne!(s.phase(), AttemptCancelPhase::RecoveryCompleted);
+        assert!(s.confirm_recovery(RecoveryOutcome::Completed).is_err());
+        s.confirm_recovery(RecoveryOutcome::Failed).unwrap();
+        assert_eq!(s.phase(), AttemptCancelPhase::RecoveryIndeterminate);
+        drop(remote);
+    }
+
 }
