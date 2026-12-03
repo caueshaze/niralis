@@ -41,6 +41,7 @@ impl WorkerSessionLauncher {
             )?),
             release_verifier: Arc::new(crate::SystemdPayloadScopeReleaseVerifier),
             active_attempts: Arc::new(crate::attempt_cancel::ActiveAttemptRegistry::default()),
+            legacy_profile_gate: Arc::new(Mutex::new(LegacyProfileAdmissionGate::default())),
             #[cfg(test)]
             test_cancel_hooks: Arc::new(LauncherCancelTestHooks::default()),
             fixture_inherited_supervisor_control: false,
@@ -80,6 +81,7 @@ impl WorkerSessionLauncher {
             supervisor: Arc::new(WorkerSupervisor::new_with_persistent_ledger_fixture(provider, ledger)),
             release_verifier: Arc::new(crate::SystemdPayloadScopeReleaseVerifier),
             active_attempts: Arc::new(crate::attempt_cancel::ActiveAttemptRegistry::default()),
+            legacy_profile_gate: Arc::new(Mutex::new(LegacyProfileAdmissionGate::default())),
             #[cfg(test)]
             test_cancel_hooks: Arc::new(LauncherCancelTestHooks::default()),
             fixture_supervisor_transport: false,

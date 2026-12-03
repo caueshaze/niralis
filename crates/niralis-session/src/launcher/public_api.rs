@@ -1,4 +1,16 @@
 impl WorkerSessionLauncher {
+    /// Irreversible local cutover. It fails if any legacy profile attempt has
+    /// started, so no in-flight old admission can overlap the new owner.
+    pub fn seal_legacy_profile_admission(&self) -> Result<(), SessionError> {
+        let mut gate = self.legacy_profile_gate.lock().map_err(|_| SessionError::WorkerRecoveryIncomplete)?;
+        if gate.seal() { Ok(()) } else { Err(SessionError::WorkerRecoveryIncomplete) }
+    }
+
+    #[cfg(feature = "supervisor-test-fixtures")]
+    pub fn fixture_begin_legacy_profile_admission(&self) -> bool {
+        self.legacy_profile_gate.lock().map(|mut gate| gate.begin()).unwrap_or(false)
+    }
+
     pub fn new(
         worker_path: PathBuf,
         session_child_path: PathBuf,
@@ -21,6 +33,7 @@ impl WorkerSessionLauncher {
             supervisor: Arc::new(WorkerSupervisor::new()),
             release_verifier: Arc::new(crate::SystemdPayloadScopeReleaseVerifier),
             active_attempts: Arc::new(crate::attempt_cancel::ActiveAttemptRegistry::default()),
+            legacy_profile_gate: Arc::new(Mutex::new(LegacyProfileAdmissionGate::default())),
             #[cfg(test)]
             test_cancel_hooks: Arc::new(LauncherCancelTestHooks::default()),
             #[cfg(any(
@@ -72,6 +85,7 @@ impl WorkerSessionLauncher {
             )?),
             release_verifier: Arc::new(crate::SystemdPayloadScopeReleaseVerifier),
             active_attempts: Arc::new(crate::attempt_cancel::ActiveAttemptRegistry::default()),
+            legacy_profile_gate: Arc::new(Mutex::new(LegacyProfileAdmissionGate::default())),
             #[cfg(test)]
             test_cancel_hooks: Arc::new(LauncherCancelTestHooks::default()),
             #[cfg(any(
@@ -151,6 +165,7 @@ impl WorkerSessionLauncher {
             ),
             release_verifier: Arc::new(crate::SystemdPayloadScopeReleaseVerifier),
             active_attempts: Arc::new(crate::attempt_cancel::ActiveAttemptRegistry::default()),
+            legacy_profile_gate: Arc::new(Mutex::new(LegacyProfileAdmissionGate::default())),
             test_cancel_hooks: Arc::new(LauncherCancelTestHooks::default()),
             fixture_supervisor_transport: false,
             fixture_inherited_supervisor_control: false,

@@ -43,6 +43,10 @@ impl PamWorkerLoginBackend {
 }
 
 impl LoginBackend for PamWorkerLoginBackend {
+    fn seal_legacy_profile_admission(&self) -> bool {
+        self.launcher.seal_legacy_profile_admission().is_ok()
+    }
+
     fn login(&self, attempt: LoginAttempt) -> Result<StartedSession, LoginBackendError> {
         let mut registration = self.attempts.register(&attempt)?;
         let launch_plan = attempt.exec_plan()?;

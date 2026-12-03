@@ -67,6 +67,9 @@ pub enum LoginBackendError {
 }
 
 pub trait LoginBackend: Send + Sync {
+    /// Seal legacy profile admission before the child may own it. Failure must
+    /// leave the child unable to write; traditional sessions remain unchanged.
+    fn seal_legacy_profile_admission(&self) -> bool { false }
     fn login(
         &self,
         attempt: LoginAttempt,
@@ -103,6 +106,9 @@ where
 
     fn shutdown_sessions(&self) {
         (**self).shutdown_sessions();
+    }
+    fn seal_legacy_profile_admission(&self) -> bool {
+        (**self).seal_legacy_profile_admission()
     }
 
     fn seat_generation(&self, seat: &str) -> Option<u64> {

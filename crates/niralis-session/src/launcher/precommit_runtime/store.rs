@@ -50,11 +50,10 @@ impl PreCommitRuntimeStore {
         })
     }
 
-    /// Fixture-only vertical slice: the existing exclusive lock owns this
-    /// store. Never infer SeatFree or remove a capability record here.
-    #[cfg(feature = "supervisor-test-fixtures")]
-    pub(crate) fn reserve_capability_fixture(&mut self, lifecycle: &str, attempt: u64, seat: &str, generation: u64) -> io::Result<()> {
-        if self.startup_quarantined || self.records.values().any(|record| record.seat == seat) {
+    /// Profile owner requires the existing exclusive store lock. Unknown or
+    /// pre-existing records remain retained; no operation here publishes free.
+    pub(crate) fn reserve_capability_exclusive(&mut self, lifecycle: &str, attempt: u64, seat: &str, generation: u64) -> io::Result<()> {
+        if self.startup_quarantined || !self.records.is_empty() {
             return Err(io::Error::other("seat retained or recovery uncertain"));
         }
         self.create_reserved_with_capability(lifecycle, attempt, seat, generation, true)?;
