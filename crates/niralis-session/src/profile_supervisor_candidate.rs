@@ -1,0 +1,265 @@
+//! Private, read-only candidate process. It cannot accept or own admission,
+//! lifecycle, recovery, SeatFree or executable capabilities. A successful
+//! handshake is not authority and does not open the production profile gate.
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::net::UnixDatagram;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+use serde::{Deserialize, Serialize};
+
+const VERSION: u32 = 1;
+const MAX_PACKET: usize = 4096;
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AttemptBinding { pub seat: String, pub lifecycle: String, pub attempt: u64, pub generation: u64 }
+impl AttemptBinding {
+    fn valid(&self) -> bool {
+        !self.seat.is_empty() && self.seat.len() <= 64 && !self.lifecycle.is_empty() && self.lifecycle.len() <= 128
+            && self.attempt != 0 && self.generation != 0
+            && self.seat.bytes().chain(self.lifecycle.bytes()).all(|b| b.is_ascii_graphic())
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Frame { version: u32, kind: String, binding: AttemptBinding, challenge: [u8; 32] }
+fn denied() -> io::Error { io::Error::other("profile supervisor candidate rejected") }
+fn enable_credentials(s: &UnixDatagram) -> io::Result<()> {
+    let on: libc::c_int = 1;
+    if unsafe { libc::setsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PASSCRED, (&on as *const libc::c_int).cast(), std::mem::size_of_val(&on) as libc::socklen_t) } != 0 { return Err(io::Error::last_os_error()); }
+    Ok(())
+}
+fn send(s: &UnixDatagram, frame: &Frame) -> io::Result<()> {
+    let bytes = serde_json::to_vec(frame).map_err(|_| denied())?;
+    if bytes.len() > MAX_PACKET || s.send(&bytes)? != bytes.len() { return Err(denied()); }
+    Ok(())
+}
+fn receive(s: &UnixDatagram, pid: u32, uid: u32, gid: u32) -> io::Result<Frame> {
+    let mut bytes = [0u8; MAX_PACKET];
+    // u64 alignment is required by cmsghdr on Linux.
+    let mut control = [0u64; 16];
+    let mut iov = libc::iovec { iov_base: bytes.as_mut_ptr().cast(), iov_len: bytes.len() };
+    let mut hdr: libc::msghdr = unsafe { std::mem::zeroed() };
+    hdr.msg_iov = &mut iov; hdr.msg_iovlen = 1;
+    hdr.msg_control = control.as_mut_ptr().cast(); hdr.msg_controllen = std::mem::size_of_val(&control);
+    let n = unsafe { libc::recvmsg(s.as_raw_fd(), &mut hdr, libc::MSG_CMSG_CLOEXEC) };
+    if n <= 0 { return Err(denied()); }
+    let mut cred = None;
+    let mut invalid = hdr.msg_flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0;
+    unsafe {
+        let mut c = libc::CMSG_FIRSTHDR(&hdr);
+        while !c.is_null() {
+            if (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_RIGHTS {
+                // recvmsg installs passed descriptors even on rejection. Close
+                // every delivered descriptor before reporting the violation.
+                let header = libc::CMSG_LEN(0) as usize;
+                let count = (*c).cmsg_len.saturating_sub(header) / std::mem::size_of::<libc::c_int>();
+                let fds = libc::CMSG_DATA(c).cast::<libc::c_int>();
+                for i in 0..count { libc::close(std::ptr::read_unaligned(fds.add(i))); }
+                invalid = true;
+            } else if (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_CREDENTIALS
+                && (*c).cmsg_len == libc::CMSG_LEN(std::mem::size_of::<libc::ucred>() as u32) as usize && cred.is_none() {
+                cred = Some(std::ptr::read_unaligned(libc::CMSG_DATA(c).cast::<libc::ucred>()));
+            } else { invalid = true; }
+            c = libc::CMSG_NXTHDR(&hdr, c);
+        }
+    }
+    if invalid { return Err(denied()); }
+    let c = cred.ok_or_else(denied)?;
+    if c.pid <= 0 || c.pid as u32 != pid || c.uid != uid || c.gid != gid { return Err(denied()); }
+    serde_json::from_slice(&bytes[..n as usize]).map_err(|_| denied())
+}
+fn check(frame: &Frame, kind: &str, binding: &AttemptBinding, challenge: &[u8; 32]) -> io::Result<()> {
+    if frame.version != VERSION || frame.kind != kind || !frame.binding.valid() || &frame.binding != binding || &frame.challenge != challenge { return Err(denied()); }
+    Ok(())
+}
+
+#[cfg(feature = "supervisor-test-fixtures")]
+pub fn fixture_validate_frame(version: u32, kind: &str, received: AttemptBinding, expected: &AttemptBinding, challenge: [u8; 32], expected_challenge: &[u8; 32]) -> io::Result<()> {
+    check(&Frame { version, kind: kind.to_owned(), binding: received, challenge }, "ready", expected, expected_challenge)
+}
+
+#[cfg(feature = "supervisor-test-fixtures")]
+pub fn fixture_wrong_sender_is_rejected() -> io::Result<()> {
+    let (receiver, sender) = UnixDatagram::pair()?;
+    enable_credentials(&receiver)?;
+    let b = AttemptBinding { seat: "seat0".into(), lifecycle: "wrong-peer".into(), attempt: 1, generation: 1 };
+    send(&sender, &Frame { version: VERSION, kind: "hello".into(), binding: b, challenge: [0; 32] })?;
+    if receive(&receiver, std::process::id() + 1, unsafe { libc::geteuid() }, unsafe { libc::getegid() }).is_ok() { return Err(denied()); }
+    Ok(())
+}
+
+pub struct Candidate { child: Child, socket: UnixDatagram }
+impl Drop for Candidate { fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); } }
+impl Candidate {
+    pub fn pid(&self) -> u32 { self.child.id() }
+    /// The sender detects death/disconnection but never infers cleanup or SeatFree.
+    pub fn require_alive(&mut self) -> io::Result<()> {
+        if self.child.try_wait()?.is_some() { return Err(denied()); }
+        Ok(())
+    }
+    pub fn disconnect(mut self) { let _ = self.socket.shutdown(std::net::Shutdown::Both); let _ = self.child.kill(); let _ = self.child.wait(); }
+    /// Fixture-only: observe the child's bounded exit after channel shutdown.
+    pub fn disconnect_and_wait(mut self) -> io::Result<()> {
+        self.socket.shutdown(std::net::Shutdown::Both)?;
+        let end = std::time::Instant::now() + Duration::from_secs(4);
+        loop {
+            if self.child.try_wait()?.is_some() { return Ok(()); }
+            if std::time::Instant::now() >= end { return Err(denied()); }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+// Kernel-observed credentials: all UID/GID variants must agree, with no
+// supplementary groups, retained capabilities or privilege escalation.
+fn strict_status_ok(status: &str, uid: u32, gid: u32) -> bool {
+    let mut seen = std::collections::BTreeMap::new();
+    for line in status.lines() {
+        if let Some((key, value)) = line.split_once(':') {
+            if ["Uid", "Gid", "Groups", "CapInh", "CapPrm", "CapEff", "CapAmb", "NoNewPrivs"].contains(&key)
+                && seen.insert(key, value.trim()).is_some() { return false; }
+        }
+    }
+    let ids = |key: &str, expected: u32| seen.get(key).is_some_and(|s| {
+        let values: Vec<_> = s.split_whitespace().map(str::parse::<u32>).collect();
+        values.len() == 4 && values.iter().all(|v| *v == Ok(expected))
+    });
+    ids("Uid", uid) && ids("Gid", gid) && seen.get("Groups") == Some(&"")
+        && ["CapInh", "CapPrm", "CapEff", "CapAmb"].iter().all(|key| seen.get(key).is_some_and(|v| u64::from_str_radix(v, 16) == Ok(0)))
+        && seen.get("NoNewPrivs") == Some(&"1")
+}
+
+#[cfg(feature = "supervisor-test-fixtures")]
+pub fn fixture_status_is_separated(status: &str, uid: u32, gid: u32) -> bool { strict_status_ok(status, uid, gid) }
+
+/// The candidate has no mutable commands. This is not called by production
+/// admission, and even success cannot authorize transfer or profile ACK.
+#[cfg(feature = "supervisor-test-fixtures")]
+pub fn spawn_fixture(path: &Path, binding: AttemptBinding) -> io::Result<Candidate> {
+    spawn(path, binding, unsafe { libc::geteuid() }, unsafe { libc::getegid() }, false)
+}
+/// Strict fixture candidate: distinct DAC identity and effective enforcing
+/// SELinux supervisor domain are mandatory. Never grants admission authority.
+#[cfg(feature = "supervisor-test-fixtures")]
+pub fn spawn_confined_candidate(path: &Path, binding: AttemptBinding, uid: u32, gid: u32) -> io::Result<Candidate> {
+    if uid == 0 || uid == unsafe { libc::geteuid() } || gid == unsafe { libc::getegid() } { return Err(denied()); }
+    spawn(path, binding, uid, gid, true)
+}
+
+#[cfg(feature = "supervisor-test-fixtures")]
+fn require_supervisor_domain(pid: u32) -> io::Result<()> {
+    use std::ffi::CStr;
+    let lib = unsafe { libloading::Library::new("libselinux.so.1") }.map_err(|_| denied())?;
+    unsafe {
+        let enabled = lib.get::<unsafe extern "C" fn() -> libc::c_int>(b"is_selinux_enabled\0").map_err(|_| denied())?;
+        let enforce = lib.get::<unsafe extern "C" fn() -> libc::c_int>(b"security_getenforce\0").map_err(|_| denied())?;
+        let get = lib.get::<unsafe extern "C" fn(libc::pid_t, *mut *mut libc::c_char) -> libc::c_int>(b"getpidcon\0").map_err(|_| denied())?;
+        let free = lib.get::<unsafe extern "C" fn(*mut libc::c_char)>(b"freecon\0").map_err(|_| denied())?;
+        if enabled() != 1 || enforce() != 1 { return Err(denied()); }
+        let mut raw = std::ptr::null_mut();
+        if get(pid as libc::pid_t, &mut raw) != 0 || raw.is_null() { return Err(denied()); }
+        let bytes = CStr::from_ptr(raw).to_bytes();
+        let good = bytes.len() <= 4096 && std::str::from_utf8(bytes).ok().is_some_and(|label| {
+            let f: Vec<_> = label.splitn(4, ':').collect();
+            f.len() == 4 && f.iter().all(|x| !x.is_empty()) && f[2] == "niralis_i1c_supervisor_t" && !label.bytes().any(|b| b.is_ascii_control())
+        });
+        free(raw);
+        if !good { return Err(denied()); }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "supervisor-test-fixtures")]
+fn spawn(path: &Path, binding: AttemptBinding, uid: u32, gid: u32, strict: bool) -> io::Result<Candidate> {
+    if !path.is_absolute() || !binding.valid() { return Err(denied()); }
+    let (parent, child_socket) = UnixDatagram::pair()?;
+    enable_credentials(&parent)?; enable_credentials(&child_socket)?;
+    parent.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let source = child_socket.as_raw_fd();
+    let mut command = Command::new(path);
+    command.env_clear().stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if strict { command.arg("strict"); }
+    unsafe { command.pre_exec(move || {
+        if strict && (libc::setgroups(0, std::ptr::null()) != 0 || libc::setgid(gid) != 0 || libc::setuid(uid) != 0) {
+            return Err(io::Error::last_os_error());
+        }
+        if libc::dup2(source, 3) < 0 { return Err(io::Error::last_os_error()); }
+        if libc::fcntl(3, libc::F_SETFD, 0) < 0 { return Err(io::Error::last_os_error()); }
+        if libc::syscall(libc::SYS_close_range, 4u32, u32::MAX, 0u32) != 0 { return Err(io::Error::last_os_error()); }
+        Ok(())
+    }); }
+    let mut process = command.spawn()?;
+    drop(child_socket);
+    let result = (|| {
+        let mut challenge = [0u8; 32];
+        if unsafe { libc::getrandom(challenge.as_mut_ptr().cast(), challenge.len(), 0) } != challenge.len() as isize { return Err(denied()); }
+        send(&parent, &Frame { version: VERSION, kind: "hello".into(), binding: binding.clone(), challenge })?;
+        let frame = receive(&parent, process.id(), uid, gid)?;
+        check(&frame, "ready", &binding, &challenge)?;
+        if strict {
+            let status = std::fs::read_to_string(format!("/proc/{}/status", process.id()))?;
+            if status.len() > 65536 || !strict_status_ok(&status, uid, gid) { return Err(denied()); }
+            require_supervisor_domain(process.id())?;
+        }
+        if process.try_wait()?.is_some() { return Err(denied()); }
+        Ok(())
+    })();
+    if let Err(e) = result { let _ = process.kill(); let _ = process.wait(); return Err(e); }
+    Ok(Candidate { child: process, socket: parent })
+}
+
+/// Entrypoint for the fixture subprocess. The inherited socket is the only
+/// non-stdio descriptor; every request other than one hello is rejected.
+#[cfg(feature = "supervisor-test-fixtures")]
+pub fn run_fixture_child() -> io::Result<()> {
+    let socket = unsafe { UnixDatagram::from_raw_fd(3) };
+    if std::env::args().nth(1).as_deref() == Some("strict") {
+        let mut ruid = 0; let mut euid = 0; let mut suid = 0;
+        let mut rgid = 0; let mut egid = 0; let mut sgid = 0;
+        if unsafe { libc::getresuid(&mut ruid, &mut euid, &mut suid) } != 0
+            || unsafe { libc::getresgid(&mut rgid, &mut egid, &mut sgid) } != 0
+            || ruid == 0 || ruid != euid || euid != suid || rgid != egid || egid != sgid
+            || unsafe { libc::getgroups(0, std::ptr::null_mut()) } != 0 { return Err(denied()); }
+        if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 { return Err(denied()); }
+    }
+    socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+    for fd in 4..1024 { if unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0 { return Err(denied()); } }
+    let parent = unsafe { libc::getppid() };
+    if parent <= 1 { return Err(denied()); }
+    let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    if unsafe { libc::getsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut peer as *mut libc::ucred).cast(), &mut len) } != 0
+        || len as usize != std::mem::size_of::<libc::ucred>() || peer.pid != parent { return Err(denied()); }
+    let hello = receive(&socket, parent as u32, peer.uid, peer.gid)?;
+    if hello.version != VERSION || hello.kind != "hello" || !hello.binding.valid() { return Err(denied()); }
+    send(&socket, &Frame { version: VERSION, kind: "ready".into(), binding: hello.binding, challenge: hello.challenge })?;
+    // There are deliberately no mutation commands or authority transfer.
+    let mut byte = [0u8; 1];
+    let _ = socket.recv(&mut byte);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn binding() -> AttemptBinding { AttemptBinding { seat: "seat0".into(), lifecycle: "test".into(), attempt: 7, generation: 2 } }
+    #[test]
+    fn bad_version_kind_attempt_and_challenge_are_rejected() {
+        let b = binding(); let challenge = [7; 32];
+        let mut f = Frame { version: VERSION, kind: "ready".into(), binding: b.clone(), challenge };
+        assert!(check(&f, "ready", &b, &challenge).is_ok());
+        f.version += 1; assert!(check(&f, "ready", &b, &challenge).is_err()); f.version = VERSION;
+        f.kind = "mutate".into(); assert!(check(&f, "ready", &b, &challenge).is_err()); f.kind = "ready".into();
+        f.binding.attempt += 1; assert!(check(&f, "ready", &b, &challenge).is_err()); f.binding = b.clone();
+        f.challenge[0] ^= 1; assert!(check(&f, "ready", &b, &challenge).is_err());
+    }
+    #[test]
+    fn wrong_kernel_credentials_are_rejected() {
+        let (a,b) = UnixDatagram::pair().unwrap(); enable_credentials(&a).unwrap();
+        send(&b, &Frame { version: VERSION, kind: "hello".into(), binding: binding(), challenge: [1;32] }).unwrap();
+        assert!(receive(&a, std::process::id() + 1, unsafe { libc::geteuid() }, unsafe { libc::getegid() }).is_err());
+    }
+}
