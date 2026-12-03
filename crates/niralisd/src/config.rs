@@ -17,7 +17,13 @@ pub struct Config {
     #[serde(default)]
     pub sessions: SessionsConfig,
     pub session: SessionConfig,
+    /// Optional I1.C bootstrap only; does not enable profile execution.
+    #[serde(default)]
+    pub profile_supervisor: Option<ProfileSupervisorConfig>,
 }
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProfileSupervisorConfig { pub executable: PathBuf, pub uid: u32, pub gid: u32 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct DaemonConfig {
@@ -190,6 +196,7 @@ impl Default for Config {
             },
             users: UsersConfig::default(),
             sessions: SessionsConfig::default(),
+            profile_supervisor: None,
             session: SessionConfig {
                 default: "niri".to_owned(),
                 command: "niri-session".to_owned(),
