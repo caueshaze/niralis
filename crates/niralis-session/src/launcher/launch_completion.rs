@@ -43,6 +43,13 @@ impl WorkerSessionLauncher {
         )?;
         let requires_pending_lifecycle = matches!(&request, WorkerRequest::PamSession(_));
         let requires_profile_capability = matches!(&request, WorkerRequest::PamSession(pam) if pam.expected_launch_mode == crate::SessionExecPlanMode::TrustedProfile);
+        if requires_profile_capability {
+            let allowed = self.legacy_profile_gate.lock().map(|mut gate| gate.begin()).unwrap_or(false);
+            if !allowed {
+                let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Completed);
+                return Err(SessionError::WorkerRecoveryIncomplete);
+            }
+        }
         let requested_seat = match &request {
             WorkerRequest::PamSession(request) => match request
                 .connection

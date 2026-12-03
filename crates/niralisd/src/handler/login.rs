@@ -58,7 +58,9 @@ where
         };
         let supervisor_binding = niralis_session::profile_supervisor_candidate::AttemptBinding {
             seat: binding.seat.clone(),
-            lifecycle: format!("{}:{}:{}", binding.connection_id, binding.connection_epoch, binding.request_id),
+            lifecycle: niralis_session::profile_supervisor_candidate::authority_lifecycle(
+                &binding.connection_id, binding.connection_epoch, binding.request_id, state.identity().attempt_id,
+            ),
             attempt: state.identity().attempt_id,
             generation,
         };

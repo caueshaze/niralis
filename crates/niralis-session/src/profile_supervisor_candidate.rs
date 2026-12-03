@@ -22,6 +22,21 @@ impl AttemptBinding {
             && self.seat.bytes().chain(self.lifecycle.bytes()).all(|b| b.is_ascii_graphic())
     }
 }
+/// Stable, non-secret on-disk-safe lifecycle name bound to the entire
+/// connection and attempt. Domain separation prevents cross-protocol reuse.
+pub fn authority_lifecycle(connection: &str, epoch: u64, request: u64, attempt: u64) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"niralis:i1c:profile-authority:v1\0");
+    hash.update((connection.len() as u64).to_be_bytes());
+    hash.update(connection.as_bytes());
+    hash.update(epoch.to_be_bytes()); hash.update(request.to_be_bytes()); hash.update(attempt.to_be_bytes());
+    let bytes = hash.finalize();
+    let mut name = String::from("i1c-");
+    for byte in bytes { use std::fmt::Write; let _ = write!(name, "{byte:02x}"); }
+    name
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Frame { version: u32, kind: String, binding: AttemptBinding, challenge: [u8; 32] }
@@ -126,8 +141,7 @@ impl Candidate {
     pub fn pid(&self) -> u32 { self.child.id() }
     /// Fixture-only: request a single durable reservation; an error or lost
     /// response is indeterminate and never releases the seat or ledger.
-    #[cfg(feature = "supervisor-test-fixtures")]
-    pub fn reserve_fixture(&mut self, binding: &AttemptBinding) -> io::Result<()> {
+    pub fn reserve_profile(&mut self, binding: &AttemptBinding) -> io::Result<()> {
         self.require_alive()?;
         let mut challenge = [0u8; 32];
         if unsafe { libc::getrandom(challenge.as_mut_ptr().cast(), challenge.len(), 0) } != challenge.len() as isize { return Err(denied()); }
@@ -142,6 +156,8 @@ impl Candidate {
         if self.child.try_wait()?.is_some() { return Err(denied()); }
         Ok(())
     }
+    #[cfg(feature = "supervisor-test-fixtures")]
+    pub fn reserve_fixture(&mut self, binding: &AttemptBinding) -> io::Result<()> { self.reserve_profile(binding) }
     pub fn disconnect(mut self) { let _ = self.socket.shutdown(std::net::Shutdown::Both); let _ = self.child.kill(); let _ = self.child.wait(); }
     /// Fixture-only: observe the child's bounded exit after channel shutdown.
     pub fn disconnect_and_wait(mut self) -> io::Result<()> {
@@ -454,20 +470,28 @@ fn run_child(strict: bool) -> io::Result<()> {
     let hello = receive(&socket, parent as u32, peer.uid, peer.gid)?;
     if hello.version != VERSION || hello.kind != "hello" || !hello.binding.valid() { return Err(denied()); }
     send(&socket, &Frame { version: VERSION, kind: "ready".into(), binding: hello.binding.clone(), challenge: hello.challenge })?;
+    // Strict production uses the existing shared precommit store. If the old
+    // owner holds its lock, or any record is unresolved, this fails closed.
+    // Fixture paths are accepted only by the feature-gated non-strict child.
+    let mut storage: Option<(std::path::PathBuf, std::path::PathBuf, bool)> = if strict {
+        Some((crate::launcher::PROFILE_RECORD_DIR.into(), crate::launcher::PROFILE_RECORD_LOCK.into(), false))
+    } else { None };
     #[cfg(feature = "supervisor-test-fixtures")]
     if !strict && std::env::args().nth(1).as_deref() == Some("--authority") {
         let directory = std::env::args_os().nth(2).ok_or_else(denied)?;
         let lock = std::env::args_os().nth(3).ok_or_else(denied)?;
         let extra = std::env::args().nth(4);
         if extra.as_deref().is_some_and(|x| x != "--lose-reply") || std::env::args_os().nth(5).is_some() { return Err(denied()); }
-        let mut store = crate::launcher::FixturePreCommitRuntimeStore::open(directory, lock)?;
-        store.reconcile_startup(None);
+        storage = Some((directory.into(), lock.into(), extra.as_deref() == Some("--lose-reply")));
+    }
+    if let Some((directory, lock, lose_reply)) = storage {
+        let mut store = crate::launcher::ProfilePreCommitRuntimeStore::open(directory, lock)?;
         let request = receive(&socket, parent as u32, peer.uid, peer.gid)?;
         check(&request, "reserve", &hello.binding, &request.challenge)?;
-        store.reserve_capability_fixture(&hello.binding.lifecycle, hello.binding.attempt, &hello.binding.seat, hello.binding.generation)?;
-        if extra.as_deref() == Some("--lose-reply") { return Err(denied()); }
+        store.reserve_capability_exclusive(&hello.binding.lifecycle, hello.binding.attempt, &hello.binding.seat, hello.binding.generation)?;
+        if lose_reply { return Err(denied()); }
         send(&socket, &Frame { version: VERSION, kind: "reserved".into(), binding: hello.binding, challenge: request.challenge })?;
-        // Hold the exclusive lock while alive; no operation can publish free.
+        // Keep lock and durable record. No release/SeatFree command exists.
         let mut byte = [0u8; 1];
         let _ = socket.recv(&mut byte);
         return Ok(());

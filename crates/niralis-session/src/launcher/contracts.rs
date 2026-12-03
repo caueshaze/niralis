@@ -17,6 +17,19 @@ use crate::{
     WorkerRequest, WorkerResponse, WorkerSecret,
 };
 
+#[derive(Debug, Default)]
+struct LegacyProfileAdmissionGate { sealed: bool, ever_started: bool }
+impl LegacyProfileAdmissionGate {
+    fn seal(&mut self) -> bool {
+        if self.ever_started { return false; }
+        self.sealed = true; true
+    }
+    fn begin(&mut self) -> bool {
+        if self.sealed { return false; }
+        self.ever_started = true; true
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct WorkerSessionLauncher {
     worker_path: PathBuf,
@@ -27,6 +40,7 @@ pub struct WorkerSessionLauncher {
     supervisor: Arc<WorkerSupervisor>,
     release_verifier: Arc<dyn crate::PayloadScopeReleaseVerifier>,
     active_attempts: Arc<crate::attempt_cancel::ActiveAttemptRegistry>,
+    legacy_profile_gate: Arc<Mutex<LegacyProfileAdmissionGate>>,
     #[cfg(test)]
     test_cancel_hooks: Arc<LauncherCancelTestHooks>,
     #[cfg(any(

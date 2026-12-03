@@ -190,3 +190,35 @@ fn lost_reservation_response_retains_record_and_restart_refuses() {
     assert!(records.join("lost-reply.json").exists());
     assert!(!records.join("after-loss.json").exists());
 }
+
+#[test]
+fn legacy_cutover_is_shared_irreversible_and_fails_if_already_used() {
+    use niralis_session::WorkerSessionLauncher;
+    use std::path::PathBuf;
+    use std::time::Duration;
+    let make = || WorkerSessionLauncher::new(PathBuf::from("/bin/true"), PathBuf::from("/bin/true"), PathBuf::from("/bin/true"), Duration::from_secs(1), vec![]).unwrap();
+    let old = make(); let clone = old.clone();
+    old.seal_legacy_profile_admission().unwrap();
+    assert!(!clone.fixture_begin_legacy_profile_admission());
+    assert!(clone.seal_legacy_profile_admission().is_ok());
+    let used = make();
+    assert!(used.fixture_begin_legacy_profile_admission());
+    assert!(used.seal_legacy_profile_admission().is_err());
+}
+
+#[test]
+fn concurrent_legacy_start_and_cutover_cannot_both_win() {
+    use niralis_session::WorkerSessionLauncher;
+    use std::path::PathBuf;
+    use std::time::Duration;
+    for _ in 0..16 {
+        let launcher = WorkerSessionLauncher::new(PathBuf::from("/bin/true"), PathBuf::from("/bin/true"), PathBuf::from("/bin/true"), Duration::from_secs(1), vec![]).unwrap();
+        let a = launcher.clone(); let b = launcher.clone();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+        let x = barrier.clone(); let y = barrier.clone();
+        let first = std::thread::spawn(move || { x.wait(); a.seal_legacy_profile_admission().is_ok() });
+        let second = std::thread::spawn(move || { y.wait(); b.fixture_begin_legacy_profile_admission() });
+        barrier.wait();
+        assert_ne!(first.join().unwrap(), second.join().unwrap());
+    }
+}
