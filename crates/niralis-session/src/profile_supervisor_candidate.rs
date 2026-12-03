@@ -10,7 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const MAX_PACKET: usize = 4096;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -135,10 +135,31 @@ pub fn fixture_rejects_rights_without_leak() -> io::Result<()> {
     Ok(())
 }
 
-pub struct Candidate { child: Child, socket: UnixDatagram, binding: AttemptBinding, uid: u32, gid: u32 }
+/// A single authenticated request from the bound child; cannot be cloned or
+/// constructed by callers, and never conveys an executable descriptor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileReservationOutcome { Reserved, Unavailable, Indeterminate }
+pub struct AuthenticatedProfileRequest { binding: AttemptBinding }
+impl AuthenticatedProfileRequest {
+    pub(crate) fn into_binding(self) -> AttemptBinding { self.binding }
+}
+pub struct Candidate { child: Child, socket: UnixDatagram, binding: AttemptBinding, uid: u32, gid: u32, authority_requested: bool }
 impl Drop for Candidate { fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); } }
 impl Candidate {
     pub fn pid(&self) -> u32 { self.child.id() }
+    /// Solicit exactly one operation from this child, bound to the preflight
+    /// identity and the transaction. Neither a reply nor this token reserves.
+    pub fn request_authority(&mut self) -> io::Result<AuthenticatedProfileRequest> {
+        if std::mem::replace(&mut self.authority_requested, true) { return Err(denied()); }
+        self.require_alive()?;
+        let mut challenge = [0u8; 32];
+        if unsafe { libc::getrandom(challenge.as_mut_ptr().cast(), challenge.len(), 0) } != challenge.len() as isize { return Err(denied()); }
+        send(&self.socket, &Frame { version: VERSION, kind: "request-authority".into(), binding: self.binding.clone(), challenge })?;
+        let reply = receive(&self.socket, self.child.id(), self.uid, self.gid)?;
+        check(&reply, "reserve-request", &self.binding, &challenge)?;
+        self.require_alive()?;
+        Ok(AuthenticatedProfileRequest { binding: self.binding.clone() })
+    }
     /// Request a single durable reservation; an error or lost
     /// response is indeterminate and never releases the seat or ledger.
     pub fn reserve_profile(&mut self, binding: &AttemptBinding) -> io::Result<()> {
@@ -392,7 +413,7 @@ impl UnboundCandidate {
         Ok(())
     })();
         result?;
-        Ok(Candidate { child: self.child.take().ok_or_else(denied)?, socket: self.socket.take().ok_or_else(denied)?, binding, uid, gid })
+        Ok(Candidate { child: self.child.take().ok_or_else(denied)?, socket: self.socket.take().ok_or_else(denied)?, binding, uid, gid, authority_requested: false })
     }
 }
 
@@ -490,7 +511,11 @@ fn run_child(strict: bool) -> io::Result<()> {
         let _ = socket.recv(&mut byte);
         return Ok(());
     }
-    // The production candidate has no mutable operations.
+    // This child may request, but cannot execute, a transaction. Only the
+    // daemon's existing arbiter is permitted to change seat or ledger state.
+    let request = receive(&socket, parent as u32, peer.uid, peer.gid)?;
+    check(&request, "request-authority", &hello.binding, &request.challenge)?;
+    send(&socket, &Frame { version: VERSION, kind: "reserve-request".into(), binding: hello.binding, challenge: request.challenge })?;
     let mut byte = [0u8; 1];
     let _ = socket.recv(&mut byte);
     Ok(())

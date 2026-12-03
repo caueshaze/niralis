@@ -10,6 +10,16 @@ pub struct PersistentSupervisorFixtureOptions {
 }
 
 impl WorkerSessionLauncher {
+    /// Deliver the authenticated request and deliberately discard its response.
+    pub fn fixture_drop_profile_reply(&self, request: crate::profile_supervisor_candidate::AuthenticatedProfileRequest) -> bool {
+        let (result, receiver) = mpsc::channel();
+        drop(receiver);
+        self.supervisor.sender.send(WorkerSupervisorMessage::ReserveProfile { binding: request.into_binding(), result }).is_ok()
+    }
+    /// Race the ordinary reservation path without involving a profile FD.
+    pub fn fixture_reserve_traditional(&self, seat: &str, lifecycle: &str) -> bool {
+        matches!(self.supervisor.reserve_seat_outcome(seat, lifecycle, false), SupervisorCallOutcome::Completed(_))
+    }
     /// Starts the normal persistent launcher against a fixture-only physical
     /// smoke ledger. The caller must complete the PreviousBoot preflight
     /// before invoking this constructor.
@@ -54,6 +64,13 @@ impl WorkerSessionLauncher {
     pub fn new_persistent_supervisor_fixture_for_test(
         options: PersistentSupervisorFixtureOptions,
     ) -> Result<Self, SessionError> {
+        Self::new_persistent_supervisor_fixture_with_seat(options, false)
+    }
+    /// Isolated integration harness: injects a synthetic logind snapshot, not a production fallback.
+    pub fn new_profile_arbiter_fixture(options: PersistentSupervisorFixtureOptions) -> Result<Self, SessionError> {
+        Self::new_persistent_supervisor_fixture_with_seat(options, true)
+    }
+    fn new_persistent_supervisor_fixture_with_seat(options: PersistentSupervisorFixtureOptions, discover_fixture_seat: bool) -> Result<Self, SessionError> {
         let PersistentSupervisorFixtureOptions {
             worker_path,
             session_child_path,
@@ -78,7 +95,7 @@ impl WorkerSessionLauncher {
             session_probe_path,
             timeout,
             worker_environment,
-            supervisor: Arc::new(WorkerSupervisor::new_with_persistent_ledger_fixture(provider, ledger)),
+            supervisor: Arc::new(WorkerSupervisor::new_with_persistent_ledger_fixture(provider, ledger, discover_fixture_seat)),
             release_verifier: Arc::new(crate::SystemdPayloadScopeReleaseVerifier),
             active_attempts: Arc::new(crate::attempt_cancel::ActiveAttemptRegistry::default()),
             legacy_profile_gate: Arc::new(Mutex::new(LegacyProfileAdmissionGate::default())),

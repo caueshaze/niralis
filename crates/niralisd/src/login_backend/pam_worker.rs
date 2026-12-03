@@ -94,6 +94,9 @@ impl LoginBackend for PamWorkerLoginBackend {
         self.launcher.shutdown_sessions();
     }
 
+    fn reserve_authenticated_profile(&self, request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileRequest) -> niralis_session::profile_supervisor_candidate::ProfileReservationOutcome {
+        self.launcher.reserve_authenticated_profile(request)
+    }
     fn seat_generation(&self, seat: &str) -> Option<u64> {
         self.launcher.seat_generation(seat)
     }
