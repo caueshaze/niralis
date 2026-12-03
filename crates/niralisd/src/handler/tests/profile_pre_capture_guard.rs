@@ -71,6 +71,7 @@ fn injected_prestarted_process_reaches_real_entry_once_under_concurrency() {
     let executable = std::env::var_os("NIRALIS_I1C_FIXTURE_BIN").expect("fixture path is supplied explicitly by test runner");
     // This occurs before constructing the directory and before any test capture.
     let child = niralis_session::profile_supervisor_candidate::prestart_fixture(std::path::Path::new(&executable)).unwrap();
+    let child_pid = child.pid().unwrap();
     let coordinator = crate::profile_supervisor::ProfileSupervisorCoordinator::from_fixture(child);
     let resolves = Arc::new(AtomicUsize::new(0));
     let handler = DaemonHandler::new_with_profile_supervisor(Config::default(), Backend, StubUserDirectory::default(), CountingDirectory(resolves.clone()), coordinator);
@@ -91,4 +92,62 @@ fn injected_prestarted_process_reaches_real_entry_once_under_concurrency() {
     // directory returns None; no profile executable or authority is delivered.
     assert_eq!(resolves.load(Ordering::SeqCst), 1);
     for binding in &bindings { super::super::transactions::finish(&handler.transactions, binding, false); }
+    assert_eq!(unsafe { libc::kill(child_pid as i32, libc::SIGKILL) }, 0);
+    let retry = LoginRequestBinding { connection_id: "retry-after-death".into(), connection_epoch: 2, request_id: 99, seat: "seat0".into() };
+    super::super::transactions::begin(&handler.transactions, &retry).unwrap();
+    assert_eq!(handle_login_with_mode_and_binding(&handler, "test".into(), "pw".into(), "session".into(),
+        LaunchModeSelector::TrustedProfile { profile_id: "profile".into() }, Some(retry.clone()), None), session_unavailable());
+    super::super::transactions::finish(&handler.transactions, &retry, false);
+    assert_eq!(resolves.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(feature = "supervisor-test-fixtures")]
+#[test]
+fn dead_prestarted_supervisor_blocks_real_entry_without_replacement() {
+    use crate::login_backend::{LoginAttempt, LoginBackend};
+    use niralis_session::StartedSession;
+    struct Backend;
+    impl LoginBackend for Backend {
+        fn login(&self, _: LoginAttempt) -> Result<StartedSession, LoginBackendError> { Err(LoginBackendError::InfrastructureFailed) }
+        fn seat_generation(&self, _: &str) -> Option<u64> { Some(9) }
+    }
+    let executable = std::env::var_os("NIRALIS_I1C_FIXTURE_BIN").expect("fixture path supplied by test runner");
+    let child = niralis_session::profile_supervisor_candidate::prestart_fixture(std::path::Path::new(&executable)).unwrap();
+    assert_eq!(unsafe { libc::kill(child.pid().unwrap() as i32, libc::SIGKILL) }, 0);
+    let coordinator = crate::profile_supervisor::ProfileSupervisorCoordinator::from_fixture(child);
+    let resolves = Arc::new(AtomicUsize::new(0));
+    let handler = DaemonHandler::new_with_profile_supervisor(Config::default(), Backend, StubUserDirectory::default(), CountingDirectory(resolves.clone()), coordinator);
+    let authority = super::profile_support::test_authority();
+    let binding = super::profile_support::binding_from(&authority);
+    for _ in 0..2 {
+        super::super::transactions::begin(&handler.transactions, &binding).unwrap();
+        assert_eq!(handle_login_with_mode_and_binding(&handler, "test".into(), "pw".into(), "session".into(),
+            LaunchModeSelector::TrustedProfile { profile_id: "profile".into() }, Some(binding.clone()), None), session_unavailable());
+        super::super::transactions::finish(&handler.transactions, &binding, false);
+    }
+    assert_eq!(resolves.load(Ordering::SeqCst), 0);
+}
+
+#[cfg(feature = "supervisor-test-fixtures")]
+#[test]
+fn authenticated_child_alone_does_not_open_production_gate() {
+    use crate::login_backend::{LoginAttempt, LoginBackend};
+    use niralis_session::StartedSession;
+    struct Backend;
+    impl LoginBackend for Backend {
+        fn login(&self, _: LoginAttempt) -> Result<StartedSession, LoginBackendError> { Err(LoginBackendError::InfrastructureFailed) }
+        fn seat_generation(&self, _: &str) -> Option<u64> { Some(9) }
+    }
+    let executable = std::env::var_os("NIRALIS_I1C_FIXTURE_BIN").expect("fixture path supplied by test runner");
+    let child = niralis_session::profile_supervisor_candidate::prestart_fixture(std::path::Path::new(&executable)).unwrap();
+    let coordinator = crate::profile_supervisor::ProfileSupervisorCoordinator::from_fixture_closed(child);
+    let resolves = Arc::new(AtomicUsize::new(0));
+    let handler = DaemonHandler::new_with_profile_supervisor(Config::default(), Backend, StubUserDirectory::default(), CountingDirectory(resolves.clone()), coordinator);
+    let authority = super::profile_support::test_authority();
+    let binding = super::profile_support::binding_from(&authority);
+    super::super::transactions::begin(&handler.transactions, &binding).unwrap();
+    assert_eq!(handle_login_with_mode_and_binding(&handler, "test".into(), "pw".into(), "session".into(),
+        LaunchModeSelector::TrustedProfile { profile_id: "profile".into() }, Some(binding.clone()), None), session_unavailable());
+    super::super::transactions::finish(&handler.transactions, &binding, false);
+    assert_eq!(resolves.load(Ordering::SeqCst), 0);
 }

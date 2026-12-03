@@ -14,11 +14,16 @@ class I1CPolicySourceTests(unittest.TestCase):
         default_contexts = (ROOT / "selinux/niralis.fc").read_text()
         for role in ("daemon", "supervisor", "launcher", "worker", "probe"):
             self.assertIn(f"type niralis_i1c_{role}_t;", policy)
-        self.assertFalse(re.search(r"^\s*(type_transition|domain_auto_trans|domain_auto_transition_pattern)\b", policy, re.M))
+        self.assertFalse(re.search(r"^\s*(type_transition|domain_auto_trans)\b", policy, re.M))
+        transitions = re.findall(r"^\s*domain_auto_transition_pattern\([^\n]+", policy, re.M)
+        self.assertEqual(len(transitions), 1)
+        self.assertIn("niralis_i1c_supervisor_exec_t", transitions[0])
         self.assertIn("spec_domtrans_pattern(niralis_t, niralis_exec_t, niralis_i1c_probe_t)", policy)
         self.assertIn("corecmd_bin_spec_domtrans(niralis_i1c_probe_t, unconfined_t)", policy)
         self.assertNotIn("userdom_transition_login_userdomain(niralis_i1c_probe_t)", policy)
-        self.assertFalse(any(line.strip() and not line.lstrip().startswith("#") for line in contexts.splitlines()))
+        context_lines = [line for line in contexts.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+        self.assertEqual(len(context_lines), 1)
+        self.assertIn("/usr/libexec/niralis-profile-supervisor", context_lines[0])
         self.assertNotIn("niralis_i1c_probe_t", default_contexts)
         self.assertRegex(make, r"(?m)^all: \$\(POLICY\)\.pp$")
         self.assertIn("niralis_i1c_probe.pp:", make)

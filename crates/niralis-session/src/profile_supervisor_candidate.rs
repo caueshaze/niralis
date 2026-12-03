@@ -187,6 +187,59 @@ pub fn spawn_confined_candidate(path: &Path, binding: AttemptBinding, uid: u32, 
     spawn(path, binding, uid, gid, true)
 }
 
+// A supervisor must never be forked while any regular-file descriptor exists
+// in the daemon: it might be an executable capability even when CLOEXEC is
+// set or its current mode is not executable. This conservative bootstrap
+// requires a single thread and blocks catchable signals until fork completes.
+struct StartupQuiescence { previous: libc::sigset_t }
+impl Drop for StartupQuiescence {
+    fn drop(&mut self) { unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &self.previous, std::ptr::null_mut()); } }
+}
+fn exactly_one_thread() -> io::Result<bool> {
+    let mut count = 0usize;
+    for entry in std::fs::read_dir("/proc/self/task")? {
+        let _ = entry?;
+        count = count.checked_add(1).ok_or_else(denied)?;
+    }
+    Ok(count == 1)
+}
+fn startup_quiescence() -> io::Result<StartupQuiescence> {
+    unsafe {
+        let mut all: libc::sigset_t = std::mem::zeroed();
+        let mut previous: libc::sigset_t = std::mem::zeroed();
+        if libc::sigfillset(&mut all) != 0 || libc::pthread_sigmask(libc::SIG_SETMASK, &all, &mut previous) != 0 { return Err(denied()); }
+        let guard = StartupQuiescence { previous };
+        if !exactly_one_thread()? { return Err(denied()); }
+        for entry in std::fs::read_dir("/proc/self/fd")? {
+            let fd: libc::c_int = entry?.file_name().to_str().ok_or_else(denied)?.parse().map_err(|_| denied())?;
+            let mut stat: libc::stat = std::mem::zeroed();
+            if libc::fstat(fd, &mut stat) != 0 { return Err(denied()); }
+            if stat.st_mode & libc::S_IFMT == libc::S_IFREG { return Err(denied()); }
+        }
+        if !exactly_one_thread()? { return Err(denied()); }
+        Ok(guard)
+    }
+}
+
+#[cfg(feature = "supervisor-test-fixtures")]
+pub fn fixture_quiescence_rejects_open_regular_file() -> io::Result<()> {
+    let _open = std::fs::File::open("/proc/self/exe")?;
+    if startup_quiescence().is_ok() { return Err(denied()); }
+    Ok(())
+}
+
+#[cfg(feature = "supervisor-test-fixtures")]
+pub fn fixture_quiescence_rejects_other_threads() -> io::Result<()> {
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || { let _ = ready_tx.send(()); let _ = stop_rx.recv(); });
+    ready_rx.recv().map_err(|_| denied())?;
+    let rejected = !exactly_one_thread()? && startup_quiescence().is_err();
+    let _ = stop_tx.send(());
+    worker.join().map_err(|_| denied())?;
+    if rejected { Ok(()) } else { Err(denied()) }
+}
+
 /// Strict startup only, before discovery or any executable capture. A failed
 /// bootstrap is terminal for this daemon lifetime; no unsafe re-spawn.
 pub fn prestart_confined(path: &Path, uid: u32, gid: u32) -> io::Result<UnboundCandidate> {
@@ -205,6 +258,7 @@ pub fn prestart_confined(path: &Path, uid: u32, gid: u32) -> io::Result<UnboundC
         executable = false;
         part = node.parent();
     }
+    let _quiescence = startup_quiescence()?;
     prestart(path, uid, gid, true, false)
 }
 
@@ -340,6 +394,11 @@ pub fn run_fixture_child() -> io::Result<()> {
 fn run_child(strict: bool) -> io::Result<()> {
     let socket = unsafe { UnixDatagram::from_raw_fd(3) };
     if strict {
+        // The parent blocked signals across fork. Restore ordinary delivery in
+        // this separate process after exec, before arming parent-death handling.
+        let mut empty: libc::sigset_t = unsafe { std::mem::zeroed() };
+        if unsafe { libc::sigemptyset(&mut empty) } != 0
+            || unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut()) } != 0 { return Err(denied()); }
         let mut ruid = 0; let mut euid = 0; let mut suid = 0;
         let mut rgid = 0; let mut egid = 0; let mut sgid = 0;
         if unsafe { libc::getresuid(&mut ruid, &mut euid, &mut suid) } != 0

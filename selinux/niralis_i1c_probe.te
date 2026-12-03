@@ -53,3 +53,15 @@ role_transition system_r unconfined_t unconfined_r;
 allow unconfined_t niralis_i1c_probe_t:fd use;
 allow unconfined_t niralis_i1c_probe_t:fifo_file rw_file_perms;
 allow unconfined_t niralis_i1c_probe_t:process sigchld;
+
+# Candidate supervisor executable has its own label. The transition applies
+# only to this dedicated binary, never to the traditional child or probe.
+# This is not installed, and the linked policy must still be audited.
+type niralis_i1c_supervisor_exec_t;
+files_type(niralis_i1c_supervisor_exec_t)
+domain_auto_transition_pattern(niralis_t, niralis_i1c_supervisor_exec_t, niralis_i1c_supervisor_t)
+allow niralis_i1c_supervisor_t niralis_i1c_supervisor_exec_t:file entrypoint;
+libs_use_ld_so(niralis_i1c_supervisor_t)
+libs_use_shared_libs(niralis_i1c_supervisor_t)
+allow niralis_i1c_supervisor_t niralis_t:fd use;
+allow niralis_i1c_supervisor_t niralis_t:unix_dgram_socket { read write getattr getopt setopt };
