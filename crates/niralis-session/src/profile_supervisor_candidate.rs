@@ -10,7 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const MAX_PACKET: usize = 4096;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -120,10 +120,23 @@ pub fn fixture_rejects_rights_without_leak() -> io::Result<()> {
     Ok(())
 }
 
-pub struct Candidate { child: Child, socket: UnixDatagram }
+pub struct Candidate { child: Child, socket: UnixDatagram, binding: AttemptBinding, uid: u32, gid: u32 }
 impl Drop for Candidate { fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); } }
 impl Candidate {
     pub fn pid(&self) -> u32 { self.child.id() }
+    /// Fixture-only: request a single durable reservation; an error or lost
+    /// response is indeterminate and never releases the seat or ledger.
+    #[cfg(feature = "supervisor-test-fixtures")]
+    pub fn reserve_fixture(&mut self, binding: &AttemptBinding) -> io::Result<()> {
+        self.require_alive()?;
+        let mut challenge = [0u8; 32];
+        if unsafe { libc::getrandom(challenge.as_mut_ptr().cast(), challenge.len(), 0) } != challenge.len() as isize { return Err(denied()); }
+        send(&self.socket, &Frame { version: VERSION, kind: "reserve".into(), binding: binding.clone(), challenge })?;
+        let reply = receive(&self.socket, self.child.id(), self.uid, self.gid)?;
+        check(&reply, "reserved", &self.binding, &challenge)?;
+        self.require_alive()
+    }
+
     /// The sender detects death/disconnection but never infers cleanup or SeatFree.
     pub fn require_alive(&mut self) -> io::Result<()> {
         if self.child.try_wait()?.is_some() { return Err(denied()); }
@@ -259,7 +272,7 @@ pub fn prestart_confined(path: &Path, uid: u32, gid: u32) -> io::Result<UnboundC
         part = node.parent();
     }
     let _quiescence = startup_quiescence()?;
-    prestart(path, uid, gid, true, false)
+    prestart(path, uid, gid, true, false, None, false)
 }
 
 fn require_supervisor_domain(pid: u32) -> io::Result<()> {
@@ -288,7 +301,7 @@ fn require_supervisor_domain(pid: u32) -> io::Result<()> {
     Ok(())
 }
 
-fn prestart(path: &Path, uid: u32, gid: u32, strict: bool, wrong_version: bool) -> io::Result<UnboundCandidate> {
+fn prestart(path: &Path, uid: u32, gid: u32, strict: bool, wrong_version: bool, fixture_store: Option<(&Path, &Path)>, lose_reply: bool) -> io::Result<UnboundCandidate> {
     if !path.is_absolute() { return Err(denied()); }
     let (parent, child_socket) = UnixDatagram::pair()?;
     enable_credentials(&parent)?; enable_credentials(&child_socket)?;
@@ -297,6 +310,10 @@ fn prestart(path: &Path, uid: u32, gid: u32, strict: bool, wrong_version: bool) 
     let mut command = Command::new(path);
     command.env_clear().stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     if strict { command.arg("strict"); }
+    if let Some((directory, lock)) = fixture_store {
+        command.arg("--authority").arg(directory).arg(lock);
+        if lose_reply { command.arg("--lose-reply"); }
+    } else if lose_reply { return Err(denied()); }
     unsafe { command.pre_exec(move || {
         if strict && (libc::setgroups(0, std::ptr::null()) != 0 || libc::setgid(gid) != 0 || libc::setuid(uid) != 0) {
             return Err(io::Error::last_os_error());
@@ -359,7 +376,7 @@ impl UnboundCandidate {
         Ok(())
     })();
         result?;
-        Ok(Candidate { child: self.child.take().ok_or_else(denied)?, socket: self.socket.take().ok_or_else(denied)? })
+        Ok(Candidate { child: self.child.take().ok_or_else(denied)?, socket: self.socket.take().ok_or_else(denied)?, binding, uid, gid })
     }
 }
 
@@ -367,19 +384,32 @@ impl UnboundCandidate {
 /// global FD state and is deliberately not connected to production admission.
 #[cfg(feature = "supervisor-test-fixtures")]
 pub fn prestart_fixture(path: &Path) -> io::Result<UnboundCandidate> {
-    prestart(path, unsafe { libc::geteuid() }, unsafe { libc::getegid() }, false, false)
+    prestart(path, unsafe { libc::geteuid() }, unsafe { libc::getegid() }, false, false, None, false)
 }
 
 /// Exercise a protocol-version mismatch using the actual fixture child.
 #[cfg(feature = "supervisor-test-fixtures")]
 pub fn prestart_wrong_version_fixture(path: &Path) -> io::Result<UnboundCandidate> {
-    prestart(path, unsafe { libc::geteuid() }, unsafe { libc::getegid() }, false, true)
+    prestart(path, unsafe { libc::geteuid() }, unsafe { libc::getegid() }, false, true, None, false)
 }
 
 #[cfg(feature = "supervisor-test-fixtures")]
 fn spawn(path: &Path, binding: AttemptBinding, uid: u32, gid: u32, strict: bool) -> io::Result<Candidate> {
     if !binding.valid() { return Err(denied()); }
-    prestart(path, uid, gid, strict, false)?.bind(binding)
+    prestart(path, uid, gid, strict, false, None, false)?.bind(binding)
+}
+
+/// Fixture only: store paths must be isolated from every real daemon store.
+#[cfg(feature = "supervisor-test-fixtures")]
+pub fn prestart_authority_fixture(path: &Path, directory: &Path, lock: &Path) -> io::Result<UnboundCandidate> {
+    if !directory.is_absolute() || !lock.is_absolute() { return Err(denied()); }
+    prestart(path, unsafe { libc::geteuid() }, unsafe { libc::getegid() }, false, false, Some((directory, lock)), false)
+}
+
+#[cfg(feature = "supervisor-test-fixtures")]
+pub fn prestart_authority_lost_reply_fixture(path: &Path, directory: &Path, lock: &Path) -> io::Result<UnboundCandidate> {
+    if !directory.is_absolute() || !lock.is_absolute() { return Err(denied()); }
+    prestart(path, unsafe { libc::geteuid() }, unsafe { libc::getegid() }, false, false, Some((directory, lock)), true)
 }
 
 /// Entrypoint for the fixture subprocess. The inherited socket is the only
@@ -423,8 +453,26 @@ fn run_child(strict: bool) -> io::Result<()> {
     if strict { socket.set_read_timeout(None)?; }
     let hello = receive(&socket, parent as u32, peer.uid, peer.gid)?;
     if hello.version != VERSION || hello.kind != "hello" || !hello.binding.valid() { return Err(denied()); }
-    send(&socket, &Frame { version: VERSION, kind: "ready".into(), binding: hello.binding, challenge: hello.challenge })?;
-    // There are deliberately no mutation commands or authority transfer.
+    send(&socket, &Frame { version: VERSION, kind: "ready".into(), binding: hello.binding.clone(), challenge: hello.challenge })?;
+    #[cfg(feature = "supervisor-test-fixtures")]
+    if !strict && std::env::args().nth(1).as_deref() == Some("--authority") {
+        let directory = std::env::args_os().nth(2).ok_or_else(denied)?;
+        let lock = std::env::args_os().nth(3).ok_or_else(denied)?;
+        let extra = std::env::args().nth(4);
+        if extra.as_deref().is_some_and(|x| x != "--lose-reply") || std::env::args_os().nth(5).is_some() { return Err(denied()); }
+        let mut store = crate::launcher::FixturePreCommitRuntimeStore::open(directory, lock)?;
+        store.reconcile_startup(None);
+        let request = receive(&socket, parent as u32, peer.uid, peer.gid)?;
+        check(&request, "reserve", &hello.binding, &request.challenge)?;
+        store.reserve_capability_fixture(&hello.binding.lifecycle, hello.binding.attempt, &hello.binding.seat, hello.binding.generation)?;
+        if extra.as_deref() == Some("--lose-reply") { return Err(denied()); }
+        send(&socket, &Frame { version: VERSION, kind: "reserved".into(), binding: hello.binding, challenge: request.challenge })?;
+        // Hold the exclusive lock while alive; no operation can publish free.
+        let mut byte = [0u8; 1];
+        let _ = socket.recv(&mut byte);
+        return Ok(());
+    }
+    // The production candidate has no mutable operations.
     let mut byte = [0u8; 1];
     let _ = socket.recv(&mut byte);
     Ok(())
