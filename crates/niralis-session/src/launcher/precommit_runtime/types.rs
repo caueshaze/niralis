@@ -42,6 +42,10 @@ impl PreCommitRuntimeBinding {
     pub(crate) fn lifecycle_id(&self) -> &str {
         &self.authority.lifecycle_id
     }
+
+    pub(crate) fn capability_attempt(&self) -> bool {
+        self.record.capability_attempt
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

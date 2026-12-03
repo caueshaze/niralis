@@ -1232,6 +1232,12 @@ impl AdmissionLease {
         self.attempt_id
     }
 
+    pub(in crate::launcher) fn capability_attempt(&self) -> bool {
+        self.precommit_runtime
+            .as_ref()
+            .is_some_and(|attached| attached.binding.capability_attempt())
+    }
+
     pub(in crate::launcher) fn attach_precommit_runtime(
         &mut self,
         binding: PreCommitRuntimeBinding,
