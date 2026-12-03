@@ -173,6 +173,14 @@ fn install_runtime_environment(
 
 const PROBE_HANDOFF_FD: libc::c_int = 5;
 
+fn select_probe_context_for_profile(
+    profile: bool, pam_context_present: bool, apply: impl FnOnce() -> Result<(), ()>,
+) -> Result<(), ()> {
+    if !profile { return Ok(()); }
+    if !pam_context_present { return Err(()); }
+    apply()
+}
+
 fn exec_probe(
     runtime: &SessionChildRuntimeContext,
     username: &str,
@@ -245,6 +253,29 @@ fn exec_probe(
             .arg("--terminal-minor")
             .arg(terminal.device_minor.to_string());
     }
+    select_probe_context_for_profile(
+        runtime.exec_plan.is_trusted_profile(), runtime.selinux_exec_context.is_some(),
+        || crate::selinux::set_profile_probe_exec_context().map_err(|_| ()),
+    )?;
     let _ = std::os::unix::process::CommandExt::exec(&mut command);
     Err(())
+}
+
+#[cfg(test)]
+mod profile_probe_context_tests {
+    use super::select_probe_context_for_profile;
+    use std::cell::Cell;
+    #[test]
+    fn traditional_never_selects_probe_context_and_profile_requires_pam() {
+        let calls = Cell::new(0);
+        assert!(select_probe_context_for_profile(false, false, || { calls.set(calls.get()+1); Err(()) }).is_ok());
+        assert_eq!(calls.get(), 0);
+        assert!(select_probe_context_for_profile(true, false, || { calls.set(calls.get()+1); Ok(()) }).is_err());
+        assert_eq!(calls.get(), 0);
+        assert!(select_probe_context_for_profile(true, true, || { calls.set(calls.get()+1); Err(()) }).is_err());
+        assert_eq!(calls.get(), 1);
+        let pam = crate::selinux::PamSelinuxExecContext::new("user_u:user_r:user_t:s0:c1,c2".to_string()).unwrap();
+        assert!(select_probe_context_for_profile(true, true, || Ok(())).is_ok());
+        assert_eq!(pam.as_str(), "user_u:user_r:user_t:s0:c1,c2");
+    }
 }

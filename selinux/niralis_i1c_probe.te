@@ -26,7 +26,7 @@ role system_r types niralis_i1c_probe_t;
 # OFFLINE CANDIDATE ONLY. The child must explicitly select the probe context
 # for a trusted profile before exec; no default type_transition is added, so
 # the existing traditional path remains in niralis_t. This source is not
-# installed and no code currently selects this pending context.
+# installed; the child selects this pending context only for a trusted profile.
 gen_require(`
     type niralis_t, niralis_exec_t, tmpfs_t, unconfined_t;
     role system_r, unconfined_r;
