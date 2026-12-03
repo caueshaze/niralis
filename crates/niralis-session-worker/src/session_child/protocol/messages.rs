@@ -22,7 +22,10 @@ pub struct FinalExecFailure {
 /// This never crosses the worker/child JSON protocol: it is serialized into a
 /// sealed anonymous file descriptor immediately before execing the probe.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SessionProbeHandoff {
+    pub version: u32,
+    pub probe_rendezvous: Option<niralis_session::ProbeRendezvous>,
     /// A measured fs-verity digest, distinct from the content SHA-256.
     /// No serialized integer is authority to access an executable descriptor.
     #[serde(default)]
@@ -38,6 +41,19 @@ pub struct SessionProbeHandoff {
     pub exec_plan: SessionExecPlan,
     pub environment: crate::SessionEnvironment,
     pub selinux_exec_context: Option<PamSelinuxExecContext>,
+}
+
+impl SessionProbeHandoff {
+    pub fn valid_contract(&self) -> bool {
+        if self.version != SESSION_EXEC_PROBE_VERSION { return false; }
+        match &self.probe_rendezvous {
+            None => self.capability_binding.is_none() && self.capability_launcher_pid.is_none()
+                && self.capability_address.is_none(),
+            Some(r) => r.validate() && self.capability_binding == Some(r.binding)
+                && self.capability_launcher_pid == Some(r.launcher_pid)
+                && self.capability_address.as_deref() == Some(r.address.as_str()),
+        }
+    }
 }
 
 /// Second probe phase, emitted only after the received FD was verity-measured.

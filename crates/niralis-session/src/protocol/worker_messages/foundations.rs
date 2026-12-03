@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::{LogindSessionId, SessionRequest, StartedSession, WorkerSecret};
 
 /// Version 16 reserves a dedicated capability channel for trusted profiles.
-pub const WORKER_PROTOCOL_VERSION: u32 = 16;
+pub const WORKER_PROTOCOL_VERSION: u32 = 17;
 pub const MAX_WORKER_MESSAGE_BYTES: usize = 64 * 1024;
 /// Version 8 transfers final VT disallocation to the supervisor after the
 /// worker has durably prepared and relinquished its target-terminal handle.

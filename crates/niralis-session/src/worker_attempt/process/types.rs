@@ -175,7 +175,7 @@ impl WorkerAttempt {
     pub(crate) fn spawn(
         worker_path: &Path,
         worker_environment: &[(String, String)],
-        request: WorkerRequest,
+        mut request: WorkerRequest,
         fixture_supervisor_transport: bool,
     ) -> Result<Self, SessionError> {
         let direct_probe = match &request {
@@ -188,6 +188,15 @@ impl WorkerAttempt {
             }
             _ => None,
         };
+        if let (Some(endpoint), WorkerRequest::PamSession(pam)) = (&direct_probe, &mut request) {
+            pam.probe_rendezvous = Some(crate::ProbeRendezvous {
+                version: 1,
+                address: endpoint.name.clone(),
+                binding: endpoint.binding,
+                launcher_pid: std::process::id(),
+                attempt_id: pam.transaction.admission_attempt_id,
+            });
+        }
         // The executable stays in the launcher. No executable-capability
         // channel is installed in the worker while the direct probe transport
         // and its scope/cleanup proofs remain incomplete.

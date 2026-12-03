@@ -49,7 +49,7 @@ mod deferred_request_tests {
         let tx = tx_identity();
         let mut plan = profile_plan();
         plan.bind_worker_transaction(&tx, Some(&conn)).unwrap();
-        let request = WorkerRequest::PamSession(crate::WorkerPamSessionRequest {
+        let request = WorkerRequest::PamSession(crate::WorkerPamSessionRequest { probe_rendezvous: None,
             request: crate::SessionRequest {
                 username: "fixture".into(),
                 session: SessionInfo {

@@ -36,7 +36,7 @@ fn proof() -> super::protocol::SessionChildIsolationProof {
     })
 }
 fn runtime() -> SessionChildRuntimeContext {
-    SessionChildRuntimeContext {
+    SessionChildRuntimeContext { probe_rendezvous: None,
         home: SessionChildUnixPath {
             bytes: b"/home/test".to_vec(),
         },
@@ -120,7 +120,12 @@ fn request(uid: u32) -> Vec<u8> {
 
 #[test]
 fn protocol_round_trip_preserves_probe_and_ready() {
-    assert_eq!(SESSION_CHILD_PROTOCOL_VERSION, 13);
+    assert_eq!(SESSION_CHILD_PROTOCOL_VERSION, 14);
+    let mut context = runtime();
+    context.probe_rendezvous = Some(niralis_session::ProbeRendezvous {
+        version: 1, address: format!("niralis-i1c-{}", "ab".repeat(32)),
+        binding: [7; 32], launcher_pid: 42, attempt_id: 99,
+    });
     let request = SessionChildEnvelope {
         version: SESSION_CHILD_PROTOCOL_VERSION,
         message: SessionChildRequest::ApplyCredentials {
@@ -131,7 +136,7 @@ fn protocol_round_trip_preserves_probe_and_ready() {
                 gid: 1000,
                 supplementary_gids: vec![10, 20],
             },
-            runtime: runtime(),
+            runtime: context,
             terminal: None,
         },
     };
@@ -151,11 +156,17 @@ fn protocol_round_trip_preserves_probe_and_ready() {
 
 #[test]
 fn sealed_probe_handoff_round_trips_with_versioned_contract() {
+    let rendezvous = niralis_session::ProbeRendezvous {
+        version: 1, address: format!("niralis-i1c-{}", "ab".repeat(32)),
+        binding: [7; 32], launcher_pid: 42, attempt_id: 99,
+    };
     let handoff = SessionProbeHandoff {
+        version: SESSION_EXEC_PROBE_VERSION,
+        probe_rendezvous: Some(rendezvous.clone()),
         expected_verity: None,
-        capability_binding: None,
-        capability_launcher_pid: None,
-        capability_address: None,
+        capability_binding: Some(rendezvous.binding),
+        capability_launcher_pid: Some(rendezvous.launcher_pid),
+        capability_address: Some(rendezvous.address.clone()),
         exec_plan: runtime().exec_plan,
         environment: valid_environment(),
         selinux_exec_context: None,
@@ -164,8 +175,21 @@ fn sealed_probe_handoff_round_trips_with_versioned_contract() {
     let decoded: SessionProbeHandoff =
         serde_json::from_slice(&encoded).expect("handoff should deserialize");
     assert_eq!(decoded, handoff);
-    assert_eq!(SESSION_CHILD_PROTOCOL_VERSION, 13);
-    assert_eq!(SESSION_EXEC_PROBE_VERSION, 6);
+    assert!(decoded.valid_contract());
+    let mut wrong_version = decoded.clone();
+    wrong_version.version -= 1;
+    assert!(!wrong_version.valid_contract());
+    let mut wrong_attempt_schema = decoded.clone();
+    wrong_attempt_schema.probe_rendezvous.as_mut().unwrap().attempt_id = 0;
+    assert!(!wrong_attempt_schema.valid_contract());
+    let mut wrong_binding = decoded.clone();
+    wrong_binding.capability_binding = Some([8; 32]);
+    assert!(!wrong_binding.valid_contract());
+    let mut invalid_json: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+    invalid_json["probe_rendezvous"]["extra"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<SessionProbeHandoff>(invalid_json).is_err());
+    assert_eq!(SESSION_CHILD_PROTOCOL_VERSION, 14);
+    assert_eq!(SESSION_EXEC_PROBE_VERSION, 7);
 }
 
 #[test]
@@ -173,7 +197,7 @@ fn child_rejects_the_previous_private_protocol_version() {
     let mut payload = request(1000);
     let mut request: SessionChildEnvelope<SessionChildRequest> =
         serde_json::from_slice(&payload[..payload.len() - 1]).expect("request should parse");
-    request.version = 12;
+    request.version = SESSION_CHILD_PROTOCOL_VERSION - 1;
     payload = serde_json::to_vec(&request).expect("request should serialize");
     payload.push(b'\n');
     let mut output = Vec::new();
