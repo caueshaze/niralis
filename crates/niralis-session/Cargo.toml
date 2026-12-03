@@ -81,3 +81,7 @@ required-features = ["supervisor-test-fixtures"]
 name = "profile_supervisor_candidate"
 path = "tests/profile_supervisor_candidate.rs"
 required-features = ["supervisor-test-fixtures"]
+
+[[bin]]
+name = "niralis-profile-supervisor"
+path = "src/bin/niralis-profile-supervisor.rs"

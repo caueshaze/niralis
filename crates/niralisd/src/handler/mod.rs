@@ -28,6 +28,7 @@ pub struct DaemonHandler<L, U, D> {
     session_directory: D,
     rate_limiter: std::sync::Mutex<LoginRateLimiter>,
     transactions: transactions::TransactionTable,
+    profile_supervisor: crate::profile_supervisor::ProfileSupervisorCoordinator,
     #[cfg(test)]
     pre_consume_hook: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
@@ -40,6 +41,12 @@ where
     U: UserDirectory,
     D: SessionDirectory,
 {
+    pub fn new_with_profile_supervisor(config: Config, login_backend: L, user_directory: U, session_directory: D, profile_supervisor: crate::profile_supervisor::ProfileSupervisorCoordinator) -> Self {
+        let mut handler = Self::new(config, login_backend, user_directory, session_directory);
+        handler.profile_supervisor = profile_supervisor;
+        handler
+    }
+
     pub fn new(config: Config, login_backend: L, user_directory: U, session_directory: D) -> Self {
         let rate_limiter = LoginRateLimiter::new(
             config.auth.max_attempts,
@@ -53,6 +60,7 @@ where
             session_directory,
             rate_limiter: std::sync::Mutex::new(rate_limiter),
             transactions: transactions::TransactionTable::new(),
+            profile_supervisor: crate::profile_supervisor::ProfileSupervisorCoordinator::disabled(),
             #[cfg(test)]
             pre_consume_hook: std::sync::Mutex::new(None),
             #[cfg(test)]

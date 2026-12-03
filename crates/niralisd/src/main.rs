@@ -34,14 +34,14 @@ fn run() -> MainResult<()> {
     init_logging(&config.daemon.log_level)?;
     info!(config = %cli.config.display(), "starting niralisd");
 
+    // Bootstrap before any catalog discovery, profile registration or server
+    // request; failure leaves profile unavailable for this daemon lifetime.
+    let profile_supervisor = niralisd::profile_supervisor::ProfileSupervisorCoordinator::bootstrap(config.profile_supervisor.as_ref());
     let login_backend = build_login_backend(&config)?;
     let user_directory = build_user_directory(&config);
     let session_directory = build_session_directory(&config)?;
-    let handler = DaemonHandler::new(
-        config.clone(),
-        login_backend,
-        user_directory,
-        session_directory,
+    let handler = DaemonHandler::new_with_profile_supervisor(
+        config.clone(), login_backend, user_directory, session_directory, profile_supervisor,
     );
     niralisd::server::run(&config, handler)?;
 

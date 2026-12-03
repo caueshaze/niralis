@@ -57,3 +57,38 @@ fn real_entry_blocks_concurrent_profile_requests_before_any_resolution() {
     let _ = handle_login_with_mode_and_binding(&handler, "test".into(), "pw".into(), "session".into(), LaunchModeSelector::Traditional, None, None);
     assert_eq!(resolves.load(Ordering::SeqCst), 1);
 }
+
+#[cfg(feature = "supervisor-test-fixtures")]
+#[test]
+fn injected_prestarted_process_reaches_real_entry_once_under_concurrency() {
+    use crate::login_backend::{LoginAttempt, LoginBackend};
+    use niralis_session::{LoginRequestBinding, StartedSession};
+    struct Backend;
+    impl LoginBackend for Backend {
+        fn login(&self, _: LoginAttempt) -> Result<StartedSession, LoginBackendError> { Err(LoginBackendError::InfrastructureFailed) }
+        fn seat_generation(&self, _: &str) -> Option<u64> { Some(9) }
+    }
+    let executable = std::env::var_os("NIRALIS_I1C_FIXTURE_BIN").expect("fixture path is supplied explicitly by test runner");
+    // This occurs before constructing the directory and before any test capture.
+    let child = niralis_session::profile_supervisor_candidate::prestart_fixture(std::path::Path::new(&executable)).unwrap();
+    let coordinator = crate::profile_supervisor::ProfileSupervisorCoordinator::from_fixture(child);
+    let resolves = Arc::new(AtomicUsize::new(0));
+    let handler = DaemonHandler::new_with_profile_supervisor(Config::default(), Backend, StubUserDirectory::default(), CountingDirectory(resolves.clone()), coordinator);
+    let bindings: Vec<_> = (1..=8).map(|i| LoginRequestBinding {
+        connection_id: format!("fixture-{i}"), connection_epoch: 1, request_id: i, seat: "seat0".into(),
+    }).collect();
+    for binding in &bindings { super::super::transactions::begin(&handler.transactions, binding).unwrap(); }
+    std::thread::scope(|scope| {
+        for binding in &bindings {
+            let h = &handler;
+            scope.spawn(move || {
+                assert_eq!(handle_login_with_mode_and_binding(h, "test".into(), "pw".into(), "session".into(),
+                    LaunchModeSelector::TrustedProfile { profile_id: "profile".into() }, Some(binding.clone()), None), session_unavailable());
+            });
+        }
+    });
+    // Exactly one transaction bound the process and reached resolution. The
+    // directory returns None; no profile executable or authority is delivered.
+    assert_eq!(resolves.load(Ordering::SeqCst), 1);
+    for binding in &bindings { super::super::transactions::finish(&handler.transactions, binding, false); }
+}

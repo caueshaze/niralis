@@ -93,6 +93,7 @@ pub fn fixture_wrong_sender_is_rejected() -> io::Result<()> {
 
 /// Run in an isolated test process so FD-table comparison is not racy with
 /// other test threads. A rejected SCM_RIGHTS message must not leak its FD.
+#[cfg(feature = "supervisor-test-fixtures")]
 pub fn fixture_rejects_rights_without_leak() -> io::Result<()> {
     let (receiver, sender) = UnixDatagram::pair()?;
     enable_credentials(&receiver)?;
@@ -173,6 +174,7 @@ pub fn spawn_fixture(path: &Path, binding: AttemptBinding) -> io::Result<Candida
 }
 /// Only trusted-profile attempts may start this opt-in fixture. Traditional
 /// attempts do not examine or execute the supplied path.
+#[cfg(feature = "supervisor-test-fixtures")]
 pub fn spawn_for_profile_fixture(path: Option<&Path>, profile: bool, binding: AttemptBinding) -> io::Result<Option<Candidate>> {
     if !profile { return Ok(None); }
     path.map(|p| spawn_fixture(p, binding)).transpose()
@@ -185,7 +187,27 @@ pub fn spawn_confined_candidate(path: &Path, binding: AttemptBinding, uid: u32, 
     spawn(path, binding, uid, gid, true)
 }
 
-#[cfg(feature = "supervisor-test-fixtures")]
+/// Strict startup only, before discovery or any executable capture. A failed
+/// bootstrap is terminal for this daemon lifetime; no unsafe re-spawn.
+pub fn prestart_confined(path: &Path, uid: u32, gid: u32) -> io::Result<UnboundCandidate> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::os::unix::fs::MetadataExt;
+    static ATTEMPTED: AtomicBool = AtomicBool::new(false);
+    if ATTEMPTED.swap(true, Ordering::SeqCst) { return Err(denied()); }
+    if uid == 0 || gid == 0 || uid == unsafe { libc::geteuid() } || gid == unsafe { libc::getegid() } || !path.is_absolute() { return Err(denied()); }
+    let mut part = Some(path);
+    let mut executable = true;
+    while let Some(node) = part {
+        let m = std::fs::symlink_metadata(node)?;
+        if m.file_type().is_symlink() || m.uid() != 0 || m.mode() & 0o022 != 0
+            || (executable && (!m.is_file() || m.mode() & 0o111 == 0))
+            || (!executable && !m.is_dir()) { return Err(denied()); }
+        executable = false;
+        part = node.parent();
+    }
+    prestart(path, uid, gid, true, false)
+}
+
 fn require_supervisor_domain(pid: u32) -> io::Result<()> {
     use std::ffi::CStr;
     let lib = unsafe { libloading::Library::new("libselinux.so.1") }.map_err(|_| denied())?;
@@ -212,7 +234,6 @@ fn require_supervisor_domain(pid: u32) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "supervisor-test-fixtures")]
 fn prestart(path: &Path, uid: u32, gid: u32, strict: bool, wrong_version: bool) -> io::Result<UnboundCandidate> {
     if !path.is_absolute() { return Err(denied()); }
     let (parent, child_socket) = UnixDatagram::pair()?;
@@ -290,15 +311,18 @@ impl UnboundCandidate {
 
 /// Fixture must be started before capture; this API cannot prove the caller's
 /// global FD state and is deliberately not connected to production admission.
+#[cfg(feature = "supervisor-test-fixtures")]
 pub fn prestart_fixture(path: &Path) -> io::Result<UnboundCandidate> {
     prestart(path, unsafe { libc::geteuid() }, unsafe { libc::getegid() }, false, false)
 }
 
 /// Exercise a protocol-version mismatch using the actual fixture child.
+#[cfg(feature = "supervisor-test-fixtures")]
 pub fn prestart_wrong_version_fixture(path: &Path) -> io::Result<UnboundCandidate> {
     prestart(path, unsafe { libc::geteuid() }, unsafe { libc::getegid() }, false, true)
 }
 
+#[cfg(feature = "supervisor-test-fixtures")]
 fn spawn(path: &Path, binding: AttemptBinding, uid: u32, gid: u32, strict: bool) -> io::Result<Candidate> {
     if !binding.valid() { return Err(denied()); }
     prestart(path, uid, gid, strict, false)?.bind(binding)
@@ -306,10 +330,16 @@ fn spawn(path: &Path, binding: AttemptBinding, uid: u32, gid: u32, strict: bool)
 
 /// Entrypoint for the fixture subprocess. The inherited socket is the only
 /// non-stdio descriptor; only preflight then one binding hello are accepted.
+pub fn run_profile_supervisor_child() -> io::Result<()> { run_child(true) }
+
 #[cfg(feature = "supervisor-test-fixtures")]
 pub fn run_fixture_child() -> io::Result<()> {
+    run_child(std::env::args().nth(1).as_deref() == Some("strict"))
+}
+
+fn run_child(strict: bool) -> io::Result<()> {
     let socket = unsafe { UnixDatagram::from_raw_fd(3) };
-    if std::env::args().nth(1).as_deref() == Some("strict") {
+    if strict {
         let mut ruid = 0; let mut euid = 0; let mut suid = 0;
         let mut rgid = 0; let mut egid = 0; let mut sgid = 0;
         if unsafe { libc::getresuid(&mut ruid, &mut euid, &mut suid) } != 0
@@ -322,6 +352,8 @@ pub fn run_fixture_child() -> io::Result<()> {
     for fd in 4..1024 { if unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0 { return Err(denied()); } }
     let parent = unsafe { libc::getppid() };
     if parent <= 1 { return Err(denied()); }
+    if strict && (unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0) } != 0
+        || unsafe { libc::getppid() } != parent) { return Err(denied()); }
     let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     if unsafe { libc::getsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut peer as *mut libc::ucred).cast(), &mut len) } != 0
@@ -329,6 +361,7 @@ pub fn run_fixture_child() -> io::Result<()> {
     let preflight = receive(&socket, parent as u32, peer.uid, peer.gid)?;
     if preflight.version != VERSION || preflight.kind != "preflight" || preflight.binding != bootstrap_binding() { return Err(denied()); }
     send(&socket, &Frame { version: VERSION, kind: "preflight-ready".into(), binding: preflight.binding, challenge: preflight.challenge })?;
+    if strict { socket.set_read_timeout(None)?; }
     let hello = receive(&socket, parent as u32, peer.uid, peer.gid)?;
     if hello.version != VERSION || hello.kind != "hello" || !hello.binding.valid() { return Err(denied()); }
     send(&socket, &Frame { version: VERSION, kind: "ready".into(), binding: hello.binding, challenge: hello.challenge })?;

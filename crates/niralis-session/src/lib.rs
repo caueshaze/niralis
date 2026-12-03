@@ -92,5 +92,4 @@ pub trait PamConversationTransport: Send + Sync {
     fn cancel(&self) {}
 }
 
-#[cfg(feature = "supervisor-test-fixtures")]
 pub mod profile_supervisor_candidate;

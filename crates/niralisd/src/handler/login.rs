@@ -50,10 +50,22 @@ where
 {
     if mode.mode() == LaunchMode::TrustedProfile {
         let cancel = connection.as_ref().and_then(|b| super::transactions::attempt(&handler.transactions, b));
-        let _pre_backend = super::login_cancellation::PreBackendGuard(cancel);
-        let _password = Zeroizing::new(password);
-        if is_rate_limited(&handler.rate_limiter, &username) { return login_failed(); }
-        return session_unavailable();
+        let Some(binding) = connection.as_ref() else { return session_unavailable(); };
+        let Some(state) = cancel.as_ref() else { return session_unavailable(); };
+        let Some(generation) = handler.login_backend.seat_generation(&binding.seat).filter(|g| *g != 0) else {
+            let _pre_backend = super::login_cancellation::PreBackendGuard(cancel);
+            return session_unavailable();
+        };
+        let supervisor_binding = niralis_session::profile_supervisor_candidate::AttemptBinding {
+            seat: binding.seat.clone(),
+            lifecycle: format!("{}:{}:{}", binding.connection_id, binding.connection_epoch, binding.request_id),
+            attempt: state.identity().attempt_id,
+            generation,
+        };
+        if !handler.profile_supervisor.bind_once(supervisor_binding) || !handler.profile_supervisor.still_alive() {
+            let _pre_backend = super::login_cancellation::PreBackendGuard(cancel);
+            return session_unavailable();
+        }
     }
     handle_login_after_supervisor_preflight(handler, username, password, session, mode, connection, conversation)
 }
@@ -238,12 +250,18 @@ where
         {
             return session_unavailable();
         }
+        if !handler.profile_supervisor.still_alive() { return session_unavailable(); }
         let operation = niralis_session::next_cancel_operation_id();
         if state.begin_operation(operation).is_err() {
             return session_unavailable();
         }
         match prepared.capture_verified_executable() {
             Ok(capability) => {
+                if !handler.profile_supervisor.still_alive() {
+                    drop(capability);
+                    let _ = state.fail_operation_indeterminate(operation);
+                    return session_unavailable();
+                }
                 let digest = *capability.verity_digest();
                 if state
                     .complete_executable_capture(operation, capability.into_file().into(), digest)
