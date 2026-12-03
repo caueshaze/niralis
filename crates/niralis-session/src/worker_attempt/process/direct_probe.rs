@@ -35,6 +35,37 @@ impl DirectProbeListener {
         })
     }
 
+    fn wait_exact(
+        &self, pid: u32, uid: u32, deadline: Instant, cancel: &crate::AttemptCancelState,
+    ) -> Result<UnixStream, SessionError> {
+        loop {
+            if cancel.is_cancellation_requested() {
+                return Err(SessionError::LoginCancelled);
+            }
+            let remaining = deadline.checked_duration_since(Instant::now())
+                .ok_or(SessionError::WorkerTimedOut)?;
+            let mut pollfd = libc::pollfd {
+                fd: self.listener.as_raw_fd(), events: libc::POLLIN, revents: 0,
+            };
+            let timeout_ms = remaining.as_millis().clamp(1, 50) as i32;
+            let result = unsafe { libc::poll(&mut pollfd, 1, timeout_ms) };
+            if result < 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(SessionError::WorkerIoFailed);
+            }
+            if result == 0 { continue; }
+            if pollfd.revents & libc::POLLIN == 0 {
+                return Err(SessionError::WorkerIoFailed);
+            }
+            if cancel.is_cancellation_requested() {
+                return Err(SessionError::LoginCancelled);
+            }
+            return self.accept_exact(pid, uid);
+        }
+    }
+
     fn accept_exact(&self, pid: u32, uid: u32) -> Result<UnixStream, SessionError> {
         let (stream, _) = self
             .listener

@@ -268,3 +268,35 @@ fn child_core_writes_ready_from_observed_applied_credentials() {
         .forbidden_variables_present
         .is_empty());
 }
+
+#[test]
+fn prepare_writer_sends_only_prepare_and_reports_write_failure() {
+    let mut bytes = Vec::new();
+    super::write_prepare_capability(&mut bytes).unwrap();
+    assert_eq!(bytes.last(), Some(&b'\n'));
+    let decoded: SessionChildEnvelope<SessionChildCommit> = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(decoded.version, SESSION_CHILD_PROTOCOL_VERSION);
+    assert_eq!(decoded.message, SessionChildCommit::PrepareCapability);
+    struct Failed;
+    impl std::io::Write for Failed {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> { Err(std::io::ErrorKind::BrokenPipe.into()) }
+        fn flush(&mut self) -> std::io::Result<()> { Err(std::io::ErrorKind::BrokenPipe.into()) }
+    }
+    assert!(super::write_prepare_capability(&mut Failed).is_err());
+}
+
+#[test]
+fn prepare_reaches_a_separate_process_over_the_child_pipe() {
+    use std::io::BufRead;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("/bin/cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    super::write_prepare_capability(&mut input).unwrap();
+    drop(input);
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let message: SessionChildEnvelope<SessionChildCommit> = serde_json::from_str(&line).unwrap();
+    assert_eq!(message.version, SESSION_CHILD_PROTOCOL_VERSION);
+    assert_eq!(message.message, SessionChildCommit::PrepareCapability);
+    assert!(child.wait().unwrap().success());
+}

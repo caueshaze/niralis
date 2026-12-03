@@ -82,14 +82,20 @@ impl WorkerAttempt {
         &mut self,
         session_pid: u32,
         expected_uid: u32,
+        deadline: Instant,
+        cancel: &crate::AttemptCancelState,
     ) -> Result<(), SessionError> {
         let Some(endpoint) = self.direct_probe.as_ref() else {
             return Ok(());
         };
         let _address = &endpoint.name;
         let _binding = endpoint.binding;
-        let _peer = endpoint.accept_exact(session_pid, expected_uid)?;
+        let _peer = endpoint.wait_exact(session_pid, expected_uid, deadline, cancel)?;
         Err(SessionError::WorkerRecoveryIncomplete)
+    }
+
+    pub(crate) fn has_direct_probe(&self) -> bool {
+        self.direct_probe.is_some()
     }
 
     pub(crate) fn child_id(&self) -> u32 {

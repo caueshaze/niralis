@@ -83,10 +83,32 @@ impl WorkerSessionLauncher {
                         scope_identity.clone(),
                         registration_nonce.clone(),
                     )?;
+                    // Preparation is only a request to enter the rendezvous phase.
+                    // record_prepared_scope must succeed before it can be sent;
+                    // it does not authorize the subsequent ACK or CommitExec.
+                    if attempt.has_direct_probe() {
+                        if cancel.is_cancellation_requested() {
+                            break Err(SessionError::LoginCancelled);
+                        }
+                        if attempt.send_supervisor_control_request(
+                            WorkerControlRequest::PrepareProbeCapability {
+                                transaction: crate::ControlTransactionIdentity::from_worker(
+                                    &transaction, "prepare_probe_capability", 0,
+                                ),
+                                worker_id: worker_id.clone(),
+                                expected_worker_pid: worker_pid,
+                                expected_probe_pid: session_pid,
+                                registration_nonce: registration_nonce.clone(),
+                                scope_identity: scope_identity.clone(),
+                            }
+                        ).is_err() {
+                            break Err(SessionError::WorkerIoFailed);
+                        }
+                    }
                     // The listener cannot be used until record_prepared_scope
                     // completed. No ACK is sent on missing/invalid peer or
                     // while the capability confirmation is not implemented.
-                    if let Err(error) = attempt.gate_direct_probe_after_scope(session_pid, scope_identity.expected_uid) {
+                    if let Err(error) = attempt.gate_direct_probe_after_scope(session_pid, scope_identity.expected_uid, deadline, cancel) {
                         break Err(error);
                     }
                     phase = PendingLaunchPhase::ScopeRegistered {
