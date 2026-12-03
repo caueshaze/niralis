@@ -4,7 +4,18 @@ impl WorkerSessionLauncher {
     pub fn reserve_authenticated_profile(&self, request: crate::profile_supervisor_candidate::AuthenticatedProfileRequest) -> crate::profile_supervisor_candidate::ProfileReservationOutcome {
         use crate::profile_supervisor_candidate::ProfileReservationOutcome as Outcome;
         let (result, receiver) = mpsc::channel();
-        if self.supervisor.sender.send(WorkerSupervisorMessage::ReserveProfile { binding: request.into_binding(), result }).is_err() { return Outcome::Indeterminate; }
+        let (binding, operation) = request.into_parts();
+        if operation != crate::profile_supervisor_candidate::ProfileOperation::Reserve { return Outcome::Unavailable; }
+        if self.supervisor.sender.send(WorkerSupervisorMessage::ReserveProfile { binding, result }).is_err() { return Outcome::Indeterminate; }
+        receiver.recv_timeout(Duration::from_secs(7)).unwrap_or(Outcome::Indeterminate)
+    }
+    /// Query only; missing or unreadable state is indeterminate and never frees a seat.
+    pub fn query_authenticated_profile(&self, request: crate::profile_supervisor_candidate::AuthenticatedProfileRequest) -> crate::profile_supervisor_candidate::ProfileReservationOutcome {
+        use crate::profile_supervisor_candidate::{ProfileOperation, ProfileReservationOutcome as Outcome};
+        let (binding, operation) = request.into_parts();
+        if operation != ProfileOperation::Query { return Outcome::Unavailable; }
+        let (result, receiver) = mpsc::channel();
+        if self.supervisor.sender.send(WorkerSupervisorMessage::QueryProfile { binding, result }).is_err() { return Outcome::Indeterminate; }
         receiver.recv_timeout(Duration::from_secs(7)).unwrap_or(Outcome::Indeterminate)
     }
     /// Irreversible local cutover. It fails if any legacy profile attempt has

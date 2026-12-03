@@ -10,7 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const MAX_PACKET: usize = 4096;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -138,10 +138,12 @@ pub fn fixture_rejects_rights_without_leak() -> io::Result<()> {
 /// A single authenticated request from the bound child; cannot be cloned or
 /// constructed by callers, and never conveys an executable descriptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProfileReservationOutcome { Reserved, Unavailable, Indeterminate }
-pub struct AuthenticatedProfileRequest { binding: AttemptBinding }
+pub enum ProfileReservationOutcome { Reserved, Retained, Unavailable, Indeterminate }
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ProfileOperation { Reserve, Query }
+pub struct AuthenticatedProfileRequest { binding: AttemptBinding, operation: ProfileOperation }
 impl AuthenticatedProfileRequest {
-    pub(crate) fn into_binding(self) -> AttemptBinding { self.binding }
+    pub(crate) fn into_parts(self) -> (AttemptBinding, ProfileOperation) { (self.binding, self.operation) }
 }
 pub struct Candidate { child: Child, socket: UnixDatagram, binding: AttemptBinding, uid: u32, gid: u32, authority_requested: bool, authority_challenge: Option<[u8; 32]> }
 impl Drop for Candidate { fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); } }
@@ -150,23 +152,31 @@ impl Candidate {
     /// Solicit exactly one operation from this child, bound to the preflight
     /// identity and the transaction. Neither a reply nor this token reserves.
     pub fn request_authority(&mut self) -> io::Result<AuthenticatedProfileRequest> {
+        self.authenticated_authority(ProfileOperation::Reserve)
+    }
+    /// Query the exact durable identity; absence never means a safe release.
+    pub fn query_authority(&mut self) -> io::Result<AuthenticatedProfileRequest> {
+        self.authenticated_authority(ProfileOperation::Query)
+    }
+    fn authenticated_authority(&mut self, operation: ProfileOperation) -> io::Result<AuthenticatedProfileRequest> {
         if std::mem::replace(&mut self.authority_requested, true) { return Err(denied()); }
         self.require_alive()?;
         let mut challenge = [0u8; 32];
         if unsafe { libc::getrandom(challenge.as_mut_ptr().cast(), challenge.len(), 0) } != challenge.len() as isize { return Err(denied()); }
-        send(&self.socket, &Frame { version: VERSION, kind: "request-authority".into(), binding: self.binding.clone(), challenge })?;
+        let (kind, reply_kind) = match operation { ProfileOperation::Reserve => ("request-authority", "reserve-request"), ProfileOperation::Query => ("query-authority", "query-request") };
+        send(&self.socket, &Frame { version: VERSION, kind: kind.into(), binding: self.binding.clone(), challenge })?;
         let reply = receive(&self.socket, self.child.id(), self.uid, self.gid)?;
-        check(&reply, "reserve-request", &self.binding, &challenge)?;
+        check(&reply, reply_kind, &self.binding, &challenge)?;
         self.require_alive()?;
         self.authority_challenge = Some(challenge);
-        Ok(AuthenticatedProfileRequest { binding: self.binding.clone() })
+        Ok(AuthenticatedProfileRequest { binding: self.binding.clone(), operation })
     }
     /// Deliver the result to the same child. Failure is indeterminate; the
     /// arbiter retains its seat authority independently of this handshake.
     pub fn complete_authority(&mut self, outcome: ProfileReservationOutcome) -> io::Result<()> {
         let challenge = self.authority_challenge.take().ok_or_else(denied)?;
         self.require_alive()?;
-        let kind = match outcome { ProfileReservationOutcome::Reserved => "authority-reserved", ProfileReservationOutcome::Unavailable => "authority-unavailable", ProfileReservationOutcome::Indeterminate => "authority-indeterminate" };
+        let kind = match outcome { ProfileReservationOutcome::Reserved => "authority-reserved", ProfileReservationOutcome::Retained => "authority-retained", ProfileReservationOutcome::Unavailable => "authority-unavailable", ProfileReservationOutcome::Indeterminate => "authority-indeterminate" };
         send(&self.socket, &Frame { version: VERSION, kind: kind.into(), binding: self.binding.clone(), challenge })?;
         let reply = receive(&self.socket, self.child.id(), self.uid, self.gid)?;
         check(&reply, "authority-received", &self.binding, &challenge)?;
@@ -526,10 +536,11 @@ fn run_child(strict: bool) -> io::Result<()> {
     // This child may request, but cannot execute, a transaction. Only the
     // daemon's existing arbiter is permitted to change seat or ledger state.
     let request = receive(&socket, parent as u32, peer.uid, peer.gid)?;
-    check(&request, "request-authority", &hello.binding, &request.challenge)?;
-    send(&socket, &Frame { version: VERSION, kind: "reserve-request".into(), binding: hello.binding.clone(), challenge: request.challenge })?;
+    let reply_kind = match request.kind.as_str() { "request-authority" => "reserve-request", "query-authority" => "query-request", _ => return Err(denied()) };
+    check(&request, &request.kind, &hello.binding, &request.challenge)?;
+    send(&socket, &Frame { version: VERSION, kind: reply_kind.into(), binding: hello.binding.clone(), challenge: request.challenge })?;
     let result = receive(&socket, parent as u32, peer.uid, peer.gid)?;
-    if !matches!(result.kind.as_str(), "authority-reserved" | "authority-unavailable" | "authority-indeterminate") { return Err(denied()); }
+    if !matches!(result.kind.as_str(), "authority-reserved" | "authority-retained" | "authority-unavailable" | "authority-indeterminate") { return Err(denied()); }
     check(&result, &result.kind, &hello.binding, &request.challenge)?;
     send(&socket, &Frame { version: VERSION, kind: "authority-received".into(), binding: hello.binding, challenge: request.challenge })?;
     let mut byte = [0u8; 1];

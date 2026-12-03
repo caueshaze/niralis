@@ -24,7 +24,7 @@ impl SupervisorLoopState {
         }
         // Publish an indeterminate result before attempting any mutable work.
         self.profile_requests.insert(binding.lifecycle.clone(), (binding.clone(), Outcome::Indeterminate));
-        let outcome = match self.reserve_seat_with_capability(binding.seat.clone(), binding.lifecycle.clone(), true) {
+        let outcome = match self.reserve_seat_bound(binding.seat.clone(), binding.lifecycle.clone(), true, Some(binding.clone())) {
             Ok(lease) => {
                 self.retained_reservations.push(AdmissionRollbackLease::Reserved(lease));
                 Outcome::Reserved
@@ -34,6 +34,13 @@ impl SupervisorLoopState {
         };
         if let Some(entry) = self.profile_requests.get_mut(&binding.lifecycle) { entry.1 = outcome; }
         outcome
+    }
+    pub(super) fn query_profile_request(&mut self, binding: &crate::profile_supervisor_candidate::AttemptBinding) -> crate::profile_supervisor_candidate::ProfileReservationOutcome {
+        use crate::profile_supervisor_candidate::ProfileReservationOutcome as Outcome;
+        if let Some((prior, outcome)) = self.profile_requests.get(&binding.lifecycle) {
+            return if prior == binding { *outcome } else { Outcome::Unavailable };
+        }
+        self.precommit_store.as_ref().and_then(|store| store.lock().ok()).map_or(Outcome::Indeterminate, |store| store.query_profile_retention(binding))
     }
     pub(super) fn prune_transfers(&mut self) {
         self.reservation_transfers
@@ -56,6 +63,10 @@ impl SupervisorLoopState {
         lifecycle_id: String,
         capability_attempt: bool,
     ) -> Result<AdmissionLease, ReserveFailure> {
+        self.reserve_seat_bound(seat, lifecycle_id, capability_attempt, None)
+    }
+
+    fn reserve_seat_bound(&mut self, seat: String, lifecycle_id: String, capability_attempt: bool, profile_request: Option<crate::profile_supervisor_candidate::AttemptBinding>) -> Result<AdmissionLease, ReserveFailure> {
         if capability_attempt && (self.precommit_store.is_none() || self.ledger.is_none()) {
             return Err(ReserveFailure::NoEffects(
                 SessionError::PersistentRecoveryUnavailable,
@@ -81,12 +92,8 @@ impl SupervisorLoopState {
                 .map_err(|_| SessionError::PersistentRecoveryUnavailable)
                 .and_then(|mut store| {
                     store
-                        .create_reserved_with_capability(
-                            &lifecycle_id,
-                            lease.attempt_id(),
-                            lease.seat(),
-                            lease.generation(),
-                            capability_attempt,
+                        .create_reserved_bound(
+                            &lifecycle_id, lease.attempt_id(), lease.seat(), lease.generation(), capability_attempt, profile_request,
                         )
                         .map_err(|_| SessionError::PersistentRecoveryUnavailable)
                 });
