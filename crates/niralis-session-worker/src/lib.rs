@@ -49,7 +49,7 @@ pub use runtime::{
     FixtureSupervisorTransport,
 };
 pub use selinux::{
-    LinuxSelinuxContextManager, PamSelinuxExecContext, SelinuxContextManager, SelinuxError,
+    LinuxSelinuxContextManager, PamSelinuxExecContext, PreparedSelinuxExec, SelinuxContextManager, SelinuxError,
 };
 pub use session_child::{
     FinalExecFailure, PendingExecHandoff, ProcessSessionChildRunner,

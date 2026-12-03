@@ -333,3 +333,40 @@ fn capability_transfer_rejects_missing_persistent_record() {
     std::fs::remove_file(dir.join("missing-cap.json")).unwrap();
     assert!(store.verify_capability_retention("missing-cap", "seat0", 1, 2, pid).is_err());
 }
+
+#[test]
+fn process_crash_after_queued_capability_keeps_seat_quarantined() {
+    use std::os::fd::{AsRawFd, OwnedFd};
+    use std::os::unix::net::UnixDatagram;
+    let root = tempdir().unwrap();
+    let dir = root.path().join("records");
+    let lock = root.path().join("lock");
+    let (sender, receiver) = UnixDatagram::pair().unwrap();
+    let fd: OwnedFd = tempfile::tempfile().unwrap().into();
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0);
+    if pid == 0 {
+        drop(receiver);
+        let outcome = (|| -> std::io::Result<()> {
+            let mut store = PreCommitRuntimeStore::open(&dir, &lock)?;
+            let binding = store.create_reserved_with_capability("crash-cap", 37, "seat0", 3, true)?;
+            let _binding = store.update_stage(binding, "worker_attached", Some("crash-cap"), Some(std::process::id()))?;
+            crate::capability_transport::send(&sender, &fd, &[47; 32])?;
+            Ok(())
+        })();
+        unsafe { libc::_exit(if outcome.is_ok() { 0 } else { 1 }) };
+    }
+    drop(sender);
+    drop(fd);
+    let mut status = 0;
+    assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+    assert!(libc::WIFEXITED(status));
+    assert_eq!(libc::WEXITSTATUS(status), 0);
+    let queued = crate::capability_transport::receive(&receiver, &[47; 32]).unwrap();
+    assert!(unsafe { libc::fcntl(queued.as_raw_fd(), libc::F_GETFD) } >= 0);
+    let mut store = PreCommitRuntimeStore::open(&dir, &lock).unwrap();
+    let summary = store.reconcile_startup(None);
+    assert_eq!(summary.quarantined, 1);
+    assert!(store.seat_startup_quarantined("seat0"));
+    assert!(dir.join("crash-cap.json").exists());
+}

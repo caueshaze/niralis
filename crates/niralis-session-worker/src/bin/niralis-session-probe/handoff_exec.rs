@@ -368,6 +368,16 @@ mod tests {
     }
 
     #[test]
+    fn selinux_is_prepared_before_receive_but_applied_after_commit() {
+        let flow = include_str!("main_flow.rs");
+        let prepared = flow.find("PreparedSelinuxExec::prepare()").unwrap();
+        let receive = flow.find("receive_verified_capability(socket").unwrap();
+        let commit = flow.find("if !read_commit()").unwrap();
+        let apply = flow.find("prepared.apply_pending(context)").unwrap();
+        assert!(prepared < receive && receive < commit && commit < apply);
+    }
+
+    #[test]
     fn prepare_and_commit_are_distinct_versioned_messages() {
         use niralis_session_worker::{
             SessionChildCommit, SessionChildEnvelope, SESSION_CHILD_PROTOCOL_VERSION,

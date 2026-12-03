@@ -225,6 +225,21 @@ fn main() {
     // Preparation is separate from CommitExec and is consumed even when the
     // later capability requirements fail closed. Traditional sessions never
     // receive this message.
+    // Resolve the optional SELinux entry point before any executable FD can
+    // arrive. The pending context itself is still applied only after Exec.
+    let prepared_selinux = if handoff.exec_plan.is_trusted_profile()
+        && handoff.selinux_exec_context.is_some()
+    {
+        match PreparedSelinuxExec::prepare() {
+            Ok(prepared) => Some(prepared),
+            Err(_) => {
+                write_final_exec_failure("selinux_prepare");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
     if handoff.exec_plan.is_trusted_profile() {
         if close_unexpected_profile_fds().is_err() || !read_prepare_capability() {
             std::process::exit(1);
@@ -275,7 +290,12 @@ fn main() {
         std::process::exit(1);
     }
     if let Some(context) = handoff.selinux_exec_context.as_ref() {
-        if LinuxSelinuxContextManager.apply_pending(context).is_err() {
+        let result = if handoff.exec_plan.is_trusted_profile() {
+            prepared_selinux.as_ref().ok_or(()).and_then(|prepared| prepared.apply_pending(context).map_err(|_| ()))
+        } else {
+            LinuxSelinuxContextManager.apply_pending(context).map_err(|_| ())
+        };
+        if result.is_err() {
             write_final_exec_failure("selinux_setexeccon");
             std::process::exit(1);
         }

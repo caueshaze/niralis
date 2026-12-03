@@ -1,5 +1,5 @@
 use niralis_session_worker::{
-    FinalExecFailure, LinuxPostDropAuditor, LinuxSelinuxContextManager, PostDropAuditor,
+    FinalExecFailure, LinuxPostDropAuditor, LinuxSelinuxContextManager, PreparedSelinuxExec, PostDropAuditor,
     SelinuxContextManager, SessionChildCommit, SessionChildCredentialProof, SessionChildEnvelope,
     SessionChildIsolationProof, SessionChildResponse, SessionChildTerminalProof,
     SessionChildUnixCredentials, SessionChildUnixPath, SessionProbeCapabilityConfirmation,
