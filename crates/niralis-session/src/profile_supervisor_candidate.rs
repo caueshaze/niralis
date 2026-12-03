@@ -470,28 +470,22 @@ fn run_child(strict: bool) -> io::Result<()> {
     let hello = receive(&socket, parent as u32, peer.uid, peer.gid)?;
     if hello.version != VERSION || hello.kind != "hello" || !hello.binding.valid() { return Err(denied()); }
     send(&socket, &Frame { version: VERSION, kind: "ready".into(), binding: hello.binding.clone(), challenge: hello.challenge })?;
-    // Strict production uses the existing shared precommit store. If the old
-    // owner holds its lock, or any record is unresolved, this fails closed.
-    // Fixture paths are accepted only by the feature-gated non-strict child.
-    let mut storage: Option<(std::path::PathBuf, std::path::PathBuf, bool)> = if strict {
-        Some((crate::launcher::PROFILE_RECORD_DIR.into(), crate::launcher::PROFILE_RECORD_LOCK.into(), false))
-    } else { None };
+    // Directly writing the shared store does not acquire the SeatRegistry's
+    // non-clonable admission lease. Never make the strict child a second
+    // authority, even if deployment permissions were accidentally broadened.
+    // The isolated fixture remains useful for persistence and IPC tests only.
     #[cfg(feature = "supervisor-test-fixtures")]
     if !strict && std::env::args().nth(1).as_deref() == Some("--authority") {
         let directory = std::env::args_os().nth(2).ok_or_else(denied)?;
         let lock = std::env::args_os().nth(3).ok_or_else(denied)?;
         let extra = std::env::args().nth(4);
         if extra.as_deref().is_some_and(|x| x != "--lose-reply") || std::env::args_os().nth(5).is_some() { return Err(denied()); }
-        storage = Some((directory.into(), lock.into(), extra.as_deref() == Some("--lose-reply")));
-    }
-    if let Some((directory, lock, lose_reply)) = storage {
         let mut store = crate::launcher::ProfilePreCommitRuntimeStore::open(directory, lock)?;
         let request = receive(&socket, parent as u32, peer.uid, peer.gid)?;
         check(&request, "reserve", &hello.binding, &request.challenge)?;
         store.reserve_capability_exclusive(&hello.binding.lifecycle, hello.binding.attempt, &hello.binding.seat, hello.binding.generation)?;
-        if lose_reply { return Err(denied()); }
+        if extra.as_deref() == Some("--lose-reply") { return Err(denied()); }
         send(&socket, &Frame { version: VERSION, kind: "reserved".into(), binding: hello.binding, challenge: request.challenge })?;
-        // Keep lock and durable record. No release/SeatFree command exists.
         let mut byte = [0u8; 1];
         let _ = socket.recv(&mut byte);
         return Ok(());
