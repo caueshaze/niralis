@@ -3,8 +3,8 @@ pub use protocol::{
     FinalExecFailure, SessionChildCommit, SessionChildCredentialProof, SessionChildEnvelope,
     SessionChildErrorCode, SessionChildIsolationProof, SessionChildResponse,
     SessionChildTerminalContext, SessionChildTerminalProof, SessionChildUnixCredentials,
-    SessionProbeHandoff, SessionProcessIdentityProof, SessionRuntimeEnvironmentProof,
-    SESSION_CHILD_PROTOCOL_VERSION, SESSION_EXEC_PROBE_VERSION,
+    SessionProbeCapabilityConfirmation, SessionProbeHandoff, SessionProcessIdentityProof,
+    SessionRuntimeEnvironmentProof, SESSION_CHILD_PROTOCOL_VERSION, SESSION_EXEC_PROBE_VERSION,
 };
 pub use protocol::{SessionChildRuntimeContext, SessionChildUnixPath};
 

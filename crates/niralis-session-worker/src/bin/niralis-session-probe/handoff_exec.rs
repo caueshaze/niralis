@@ -53,6 +53,7 @@ fn exec_final(
     plan: &niralis_session::SessionExecPlan,
     environment: &niralis_session_worker::SessionEnvironment,
     expected_verity: Option<[u8; 32]>,
+    verified_capability: Option<niralis_discovery::verified_executable::VerifiedExecutable>,
 ) -> Result<(), &'static str> {
     // This continues to reject trusted profiles. No production capability
     // channel exists yet; lifting this gate requires transaction binding and
@@ -60,14 +61,14 @@ fn exec_final(
     plan.validate().map_err(|_| "exec_plan_validation")?;
     if plan.is_trusted_profile() {
         let expected = expected_verity.ok_or("verity_missing")?;
-        // FD 6 is reserved for the future explicitly-versioned child handoff.
-        // The child must own and pass this descriptor; JSON is not authority.
-        let file = unsafe { std::fs::File::from_raw_fd(6) };
-        let verified = verify_profile_executable(file, expected)?;
+        let verified = verified_capability.ok_or("capability_missing")?;
+        if verified.verity_digest() != &expected {
+            return Err("verity_mismatch");
+        }
         return exec_verified_executable(verified, plan, environment);
     }
-    if expected_verity.is_some() {
-        return Err("unexpected_verity");
+    if expected_verity.is_some() || verified_capability.is_some() {
+        return Err("unexpected_capability");
     }
     let executable_path = executable_path(&plan.executable)?;
     let mut executable = unsafe {
@@ -136,6 +137,65 @@ fn exec_final(
     } else {
         "binary_exec"
     })
+}
+
+fn capability_requirements(
+    profile: bool,
+    measure: Option<[u8; 32]>,
+    binding: Option<[u8; 32]>,
+    launcher_pid: Option<u32>,
+) -> Result<Option<([u8; 32], [u8; 32], u32)>, ()> {
+    match (profile, measure, binding, launcher_pid) {
+        (false, None, None, None) => Ok(None),
+        (true, Some(m), Some(b), Some(pid)) if pid != 0 => Ok(Some((m, b, pid))),
+        _ => Err(()),
+    }
+}
+
+/// Second phase after Ready: authenticate the private peer and measure the
+/// received FD. A confirmation is never sent for a failed verification.
+fn receive_verified_capability(
+    socket: std::os::unix::net::UnixDatagram,
+    expected_launcher_pid: u32,
+    binding: [u8; 32],
+    expected_verity: [u8; 32],
+) -> Result<niralis_discovery::verified_executable::VerifiedExecutable, &'static str> {
+    use std::os::fd::AsRawFd;
+    let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    if expected_launcher_pid == 0
+        || unsafe {
+            libc::getsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&mut credentials as *mut libc::ucred).cast(),
+                &mut length,
+            )
+        } != 0
+        || length as usize != std::mem::size_of::<libc::ucred>()
+        || credentials.pid <= 0
+        || credentials.pid as u32 != expected_launcher_pid
+    {
+        return Err("capability_peer");
+    }
+    socket
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .map_err(|_| "capability_timeout")?;
+    let fd = niralis_session::capability_transport::receive(&socket, &binding)
+        .map_err(|_| "capability_receive")?;
+    let verified = verify_profile_executable(std::fs::File::from(fd), expected_verity)?;
+    let confirmation = SessionProbeCapabilityConfirmation {
+        version: SESSION_EXEC_PROBE_VERSION,
+        binding,
+        verity_measure: *verified.verity_digest(),
+        probe_pid: std::process::id(),
+    };
+    let bytes = serde_json::to_vec(&confirmation).map_err(|_| "capability_confirmation")?;
+    if socket.send(&bytes).map_err(|_| "capability_confirmation")? != bytes.len() {
+        return Err("capability_confirmation");
+    }
+    Ok(verified)
 }
 
 fn verify_profile_executable(
@@ -256,6 +316,71 @@ mod tests {
                 path.as_ptr(),
                 libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW,
             )
+        }
+    }
+
+    #[test]
+    fn capability_phase_requires_complete_profile_binding() {
+        let m = Some([1; 32]);
+        let b = Some([2; 32]);
+        assert_eq!(
+            super::capability_requirements(false, None, None, None),
+            Ok(None)
+        );
+        assert_eq!(
+            super::capability_requirements(true, m, b, Some(1)),
+            Ok(Some(([1; 32], [2; 32], 1)))
+        );
+        assert!(super::capability_requirements(true, None, None, None).is_err());
+        assert!(super::capability_requirements(true, m, None, Some(1)).is_err());
+        assert!(super::capability_requirements(true, m, b, Some(0)).is_err());
+        assert!(super::capability_requirements(false, m, b, Some(1)).is_err());
+    }
+
+    #[test]
+    fn capability_phase_rejects_unprotected_wrong_binding_and_wrong_peer_without_confirmation() {
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixDatagram;
+        for case in 0..3 {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("ordinary-elf");
+            std::fs::copy("/bin/true", &path).unwrap();
+            let file: OwnedFd = std::fs::File::open(path).unwrap().into();
+            let (sender, receiver) = UnixDatagram::pair().unwrap();
+            sender
+                .set_read_timeout(Some(std::time::Duration::from_millis(300)))
+                .unwrap();
+            let binding = [7; 32];
+            niralis_session::capability_transport::send(&sender, &file, &binding).unwrap();
+            let parent_pid = std::process::id();
+            let pid = unsafe { libc::fork() };
+            assert!(pid >= 0);
+            if pid == 0 {
+                drop(sender);
+                let expected_pid = if case == 2 {
+                    parent_pid.wrapping_add(1)
+                } else {
+                    parent_pid
+                };
+                let expected_binding = if case == 1 { [8; 32] } else { binding };
+                let refused = super::receive_verified_capability(
+                    receiver,
+                    expected_pid,
+                    expected_binding,
+                    [9; 32],
+                )
+                .is_err();
+                unsafe { libc::_exit(if refused { 0 } else { 1 }) };
+            }
+            drop(receiver);
+            let mut status = 0;
+            assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+            assert!(libc::WIFEXITED(status));
+            assert_eq!(libc::WEXITSTATUS(status), 0);
+            assert!(
+                sender.recv(&mut [0u8; 256]).is_err(),
+                "must not confirm refused FD"
+            );
         }
     }
 

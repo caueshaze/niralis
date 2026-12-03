@@ -6,10 +6,10 @@ use crate::selinux::PamSelinuxExecContext;
 use crate::SessionEnvironment;
 use niralis_session::SessionExecPlan;
 
-/// Version 11 reserves an explicit verity measurement in the sealed probe handoff.
-/// Version 10 peers must not be mixed with this child/probe deployment.
-pub const SESSION_CHILD_PROTOCOL_VERSION: u32 = 11;
-pub const SESSION_EXEC_PROBE_VERSION: u32 = 4;
+/// Version 12 separates initial Ready from capability confirmation.
+/// Older child/probe binaries are not compatible with this handshake.
+pub const SESSION_CHILD_PROTOCOL_VERSION: u32 = 12;
+pub const SESSION_EXEC_PROBE_VERSION: u32 = 5;
 pub const MAX_SESSION_CHILD_MESSAGE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

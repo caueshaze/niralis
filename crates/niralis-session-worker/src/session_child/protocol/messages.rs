@@ -25,9 +25,23 @@ pub struct SessionProbeHandoff {
     /// No serialized integer is authority to access an executable descriptor.
     #[serde(default)]
     pub expected_verity: Option<[u8; 32]>,
+    /// Out-of-band direct channel binding; it never grants access by itself.
+    #[serde(default)]
+    pub capability_binding: Option<[u8; 32]>,
+    #[serde(default)]
+    pub capability_launcher_pid: Option<u32>,
     pub exec_plan: SessionExecPlan,
     pub environment: crate::SessionEnvironment,
     pub selinux_exec_context: Option<PamSelinuxExecContext>,
+}
+
+/// Second probe phase, emitted only after the received FD was verity-measured.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionProbeCapabilityConfirmation {
+    pub version: u32,
+    pub binding: [u8; 32],
+    pub verity_measure: [u8; 32],
+    pub probe_pid: u32,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
