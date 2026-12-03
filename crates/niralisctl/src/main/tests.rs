@@ -223,4 +223,18 @@ mod tests {
         assert!(matches!(error, CliError::RecoveryProtocol(ref reason) if reason == "unsupported response version"));
         server_thread.join().unwrap();
     }
+    #[test]
+    fn cli_profile_query_uses_v3_without_authorizing_release() {
+        use niralis_session::profile_supervisor_candidate::{AttemptBinding, ProfileReservationOutcome};
+        let (client, server) = seqpacket_pair();
+        let worker = std::thread::spawn(move || {
+            let request: RecoveryAdminEnvelope<RecoveryAdminRequest> = serde_json::from_slice(&recv_packet(&server)).unwrap();
+            assert_eq!(request.version, 3);
+            assert!(matches!(request.message, RecoveryAdminRequest::QueryProfile { .. }));
+            send_packet(&server, &serde_json::to_vec(&RecoveryAdminEnvelope { version: 3, message: RecoveryAdminResponse::ProfileRetention { outcome: ProfileReservationOutcome::Retained } }).unwrap());
+        });
+        let request = RecoveryAdminRequest::QueryProfile { binding: AttemptBinding { seat: "seat0".into(), lifecycle: "transaction".into(), attempt: 5, generation: 1 } };
+        assert!(matches!(send_recovery_request_on_socket(&client, &request).unwrap(), RecoveryAdminResponse::ProfileRetention { outcome: ProfileReservationOutcome::Retained }));
+        worker.join().unwrap();
+    }
 }

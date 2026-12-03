@@ -4,6 +4,9 @@ fn print_recovery_response(response: &RecoveryAdminResponse, json: bool) -> Resu
         return Ok(());
     }
     match response {
+        RecoveryAdminResponse::ProfileRetention { outcome } => {
+            println!("profile retention: {outcome:?}; this does not authorize seat release");
+        }
         RecoveryAdminResponse::Inspection(inspection) => {
             println!(
                 "seat: {}\nrecord: {}\nsequence: {}\ntarget_vt: {}\nquarantine_reason: {}",
