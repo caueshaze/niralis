@@ -192,6 +192,11 @@ mod direct_probe_tests {
         assert!(transfer_and_confirm_direct_probe(sender, DirectScopeTransferAuthorization(()), &state, &[3; 32], pid, Instant::now() + Duration::from_secs(2)).is_ok());
         peer.join().unwrap();
         assert!(state.remote_executable_unconfirmed());
+        // Reaping the worker cannot prove that a direct probe or an external
+        // holder discarded all references.
+        let worker_proof = CapabilityReapProof { identity: state.identity() };
+        assert!(state.accept_capability_reap(worker_proof).is_err());
+        assert!(state.remote_executable_unconfirmed());
         assert!(state.authorize_commit().is_err());
         assert_eq!(state.request_cancel(), crate::CancellationRequest::Accepted);
         assert!(state.confirm_recovery(crate::RecoveryOutcome::Completed).is_err());

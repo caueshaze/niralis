@@ -103,6 +103,22 @@ impl PreCommitRuntimeStore {
         })
     }
 
+    /// Verify the on-disk, restart-quarantined admission authority before a
+    /// potential transfer. This check does not authorize sending on its own.
+    pub(crate) fn verify_capability_retention(
+        &self, lifecycle: &str, seat: &str, generation: u64, attempt_id: u64, worker_pid: u32,
+    ) -> io::Result<()> {
+        let (disk, quarantined) = load_records(&self.directory)?;
+        let record = disk.get(lifecycle).ok_or_else(|| io::Error::other("missing precommit record"))?;
+        if quarantined || self.records.get(lifecycle) != Some(record)
+            || !record.capability_attempt || record.handoff_committed
+            || record.seat != seat || record.seat_generation != generation
+            || record.admission_attempt_id != attempt_id || record.worker_pid != Some(worker_pid)
+            || record.boot_id != recovery::current_boot_id()?
+        { return Err(io::Error::other("precommit capability authority mismatch")); }
+        Ok(())
+    }
+
     pub(crate) fn update_stage(
         &mut self,
         binding: PreCommitRuntimeBinding,

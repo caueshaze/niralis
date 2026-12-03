@@ -126,6 +126,7 @@ impl AttemptCancelState {
         // No retry and no successful cleanup without a proof covering the
         // probe, descendants, local references and the socket queue.
         x.remote_executable_unconfirmed = true;
+        x.direct_executable_unconfirmed = true;
         let pending = x.pending_executable.as_ref().ok_or(AttemptCancelError::InvalidTransition)?;
         crate::capability_transport::send(socket, &pending.fd, binding)
             .map_err(|_| AttemptCancelError::InvalidTransition)?;
@@ -150,7 +151,7 @@ impl AttemptCancelState {
             .inner
             .lock()
             .map_err(|_| AttemptCancelError::Terminal)?;
-        if !x.remote_executable_unconfirmed {
+        if !x.remote_executable_unconfirmed || x.direct_executable_unconfirmed {
             return Err(AttemptCancelError::InvalidTransition);
         }
         x.remote_executable_unconfirmed = false;

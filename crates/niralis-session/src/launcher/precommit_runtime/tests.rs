@@ -298,3 +298,38 @@ fn capability_format_requires_matching_version_and_flag() {
     record.capability_attempt = false;
     assert!(validate_record(&record).is_err());
 }
+
+#[test]
+fn capability_transfer_requires_exact_persisted_attempt_and_survives_restart() {
+    let root = tempdir().unwrap();
+    let dir = root.path().join("records");
+    let lock = root.path().join("lock");
+    let pid = std::process::id();
+    {
+        let mut store = PreCommitRuntimeStore::open(&dir, &lock).unwrap();
+        let binding = store.create_reserved_with_capability("cap-transfer", 44, "seat0", 7, true).unwrap();
+        let _binding = store.update_stage(binding, "worker_attached", Some("cap-transfer"), Some(pid)).unwrap();
+        assert!(store.verify_capability_retention("cap-transfer", "seat0", 7, 44, pid).is_ok());
+        assert!(store.verify_capability_retention("cap-transfer", "seat0", 7, 45, pid).is_err());
+        assert!(store.verify_capability_retention("cap-transfer", "seat1", 7, 44, pid).is_err());
+        assert!(store.verify_capability_retention("cap-transfer", "seat0", 8, 44, pid).is_err());
+        assert!(store.verify_capability_retention("cap-transfer", "seat0", 7, 44, pid + 1).is_err());
+    }
+    let mut restarted = PreCommitRuntimeStore::open(&dir, &lock).unwrap();
+    let summary = restarted.reconcile_startup(None);
+    assert_eq!(summary.quarantined, 1);
+    assert!(restarted.seat_startup_quarantined("seat0"));
+    assert!(dir.join("cap-transfer.json").exists());
+}
+
+#[test]
+fn capability_transfer_rejects_missing_persistent_record() {
+    let root = tempdir().unwrap();
+    let dir = root.path().join("records");
+    let mut store = PreCommitRuntimeStore::open(&dir, root.path().join("lock")).unwrap();
+    let pid = std::process::id();
+    let binding = store.create_reserved_with_capability("missing-cap", 2, "seat0", 1, true).unwrap();
+    let _binding = store.update_stage(binding, "worker_attached", Some("missing-cap"), Some(pid)).unwrap();
+    std::fs::remove_file(dir.join("missing-cap.json")).unwrap();
+    assert!(store.verify_capability_retention("missing-cap", "seat0", 1, 2, pid).is_err());
+}
