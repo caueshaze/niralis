@@ -89,8 +89,12 @@ impl WorkerAttempt {
             return Ok(());
         };
         let _address = &endpoint.name;
-        let _binding = endpoint.binding;
-        let _peer = endpoint.wait_exact(session_pid, expected_uid, deadline, cancel)?;
+        let peer = endpoint.wait_exact(session_pid, expected_uid, deadline, cancel)?;
+        // Revalidation against persisted scope and process identity is not yet
+        // available. This gate fails closed before any descriptor is sent.
+        let authorization = require_live_scope_transfer_authorization()?;
+        transfer_and_confirm_direct_probe(peer, authorization, cancel, &endpoint.binding, session_pid, deadline)?;
+        // Even confirmation does not prove safe disposal or enable production.
         Err(SessionError::WorkerRecoveryIncomplete)
     }
 

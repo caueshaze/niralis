@@ -103,6 +103,35 @@ impl AttemptCancelState {
         Ok(digest)
     }
 
+    /// Direct-stream send: mark remote ownership uncertain before sendmsg,
+    /// since a short stream write may already have transferred SCM_RIGHTS.
+    /// Unlike the historical worker channel, worker reap cannot clear this.
+    pub(crate) fn send_executable_to_probe(
+        &self,
+        identity: AttemptCancelIdentity,
+        socket: &std::os::unix::net::UnixStream,
+        binding: &[u8; 32],
+    ) -> Result<[u8; 32], AttemptCancelError> {
+        if identity != self.identity { return Err(AttemptCancelError::IdentityMismatch); }
+        let mut x = self.inner.lock().map_err(|_| AttemptCancelError::Terminal)?;
+        if terminal(x.phase) || is_cancel_active(x.phase) { return Err(AttemptCancelError::Terminal); }
+        if x.phase != AttemptCancelPhase::PayloadPreparationInFlight
+            || x.operation.is_some() || x.worker_abort.is_none() || !x.effect_active {
+            return Err(AttemptCancelError::InvalidTransition);
+        }
+        let pending = x.pending_executable.as_mut().ok_or(AttemptCancelError::InvalidTransition)?;
+        if pending.sent { return Err(AttemptCancelError::InvalidTransition); }
+        pending.sent = true;
+        let digest = pending.verity_digest;
+        // No retry and no successful cleanup without a proof covering the
+        // probe, descendants, local references and the socket queue.
+        x.remote_executable_unconfirmed = true;
+        let pending = x.pending_executable.as_ref().ok_or(AttemptCancelError::InvalidTransition)?;
+        crate::capability_transport::send(socket, &pending.fd, binding)
+            .map_err(|_| AttemptCancelError::InvalidTransition)?;
+        Ok(digest)
+    }
+
     pub(crate) fn remote_executable_unconfirmed(&self) -> bool {
         self.inner
             .lock()
