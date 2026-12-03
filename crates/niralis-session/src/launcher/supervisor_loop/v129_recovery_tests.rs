@@ -63,11 +63,11 @@ fn exercise(payload: bool, quarantine: bool) {
         // The fixture scope is not a real pinned Linux boundary and must not
         // become authority, even if the matching record exists on disk.
         state.pending[0].capability_attempt = true;
-        assert!(state.revalidate_prepared_scope("seat0", "v129-life", pid, std::process::id(), &identity, "wrong").is_err());
-        assert!(state.revalidate_prepared_scope("seat0", "v129-life", pid, std::process::id(), &identity, "nonce").is_err());
+        assert!(state.revalidate_prepared_scope("seat0", "v129-life", pid, std::process::id(), 1, &identity, "wrong").is_err());
+        assert!(state.revalidate_prepared_scope("seat0", "v129-life", pid, std::process::id(), 1, &identity, "nonce").is_err());
         let mut changed = identity.clone();
         changed.invocation_id = "ffffffffffffffffffffffffffffffff".into();
-        assert!(state.revalidate_prepared_scope("seat0", "v129-life", pid, std::process::id(), &changed, "nonce").is_err());
+        assert!(state.revalidate_prepared_scope("seat0", "v129-life", pid, std::process::id(), 1, &changed, "nonce").is_err());
         state.pending[0].capability_attempt = false;
     }
     if payload {
@@ -577,7 +577,7 @@ fn capability_scope_cannot_be_confirmed_without_ledger() {
         logind_session_id: crate::LogindSessionId::new("c1".into()).unwrap(),
     };
     let pid = child.lock().unwrap().id();
-    assert_eq!(state.revalidate_prepared_scope("seat0", "tracked", pid, std::process::id(), &identity, "nonce"),
+    assert_eq!(state.revalidate_prepared_scope("seat0", "tracked", pid, std::process::id(), 1, &identity, "nonce"),
         Err(SessionError::PersistentRecoveryUnavailable));
     assert_eq!(
         state.record_prepared_scope(

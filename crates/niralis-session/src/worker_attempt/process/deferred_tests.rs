@@ -118,6 +118,36 @@ mod deferred_request_tests {
     }
 
     #[test]
+    fn probe_reap_does_not_prove_an_externally_forwarded_fd_was_discarded() {
+        use std::os::fd::{AsRawFd, OwnedFd};
+        use std::os::unix::net::{UnixDatagram, UnixStream};
+        let (launcher, probe) = UnixStream::pair().unwrap();
+        let (external_sender, external_receiver) = UnixDatagram::pair().unwrap();
+        external_receiver.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let fd: OwnedFd = tempfile::tempfile().unwrap().into();
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            drop(launcher);
+            drop(external_receiver);
+            let status = crate::capability_transport::receive(&probe, &[21; 32])
+                .and_then(|received| crate::capability_transport::send(&external_sender, &received, &[22; 32]));
+            unsafe { libc::_exit(if status.is_ok() { 0 } else { 1 }) };
+        }
+        drop(probe);
+        drop(external_sender);
+        crate::capability_transport::send(&launcher, &fd, &[21; 32]).unwrap();
+        drop(fd);
+        drop(launcher);
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(libc::WIFEXITED(status));
+        assert_eq!(libc::WEXITSTATUS(status), 0);
+        let forwarded = crate::capability_transport::receive(&external_receiver, &[22; 32]).unwrap();
+        assert!(unsafe { libc::fcntl(forwarded.as_raw_fd(), libc::F_GETFD) } >= 0);
+    }
+
+    #[test]
     fn spawn_worker_inherits_capability_channel_only_when_requested() {
         use std::os::unix::net::UnixDatagram;
         let root = tempfile::tempdir().unwrap();

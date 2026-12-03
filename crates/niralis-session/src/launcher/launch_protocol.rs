@@ -110,7 +110,7 @@ impl WorkerSessionLauncher {
                     // while the capability confirmation is not implemented.
                     if let Err(error) = attempt.gate_direct_probe_after_scope(session_pid, scope_identity.expected_uid, deadline, cancel, || {
                         self.supervisor.revalidate_prepared_scope(
-                            seat, &worker_id, worker_pid, session_pid, scope_identity.clone(), registration_nonce.clone(),
+                            seat, &worker_id, worker_pid, session_pid, transaction_attempt_id, scope_identity.clone(), registration_nonce.clone(),
                         )
                     }) {
                         break Err(error);

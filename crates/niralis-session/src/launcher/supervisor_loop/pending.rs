@@ -163,7 +163,7 @@ impl SupervisorLoopState {
     }
 
     pub(super) fn revalidate_prepared_scope(
-        &self, seat: &str, worker_id: &str, worker_pid: u32, session_pid: u32,
+        &self, seat: &str, worker_id: &str, worker_pid: u32, session_pid: u32, attempt_id: u64,
         identity: &crate::PayloadScopeIdentity, nonce: &str,
     ) -> Result<(), SessionError> {
         let ledger = self.ledger.as_ref().ok_or(SessionError::PersistentRecoveryUnavailable)?;
@@ -171,6 +171,10 @@ impl SupervisorLoopState {
             && entry.record.seat == seat && entry.record.lifecycle_id == worker_id
             && entry.record.worker_pid == worker_pid && !entry.terminal_before_started)
             .ok_or(SessionError::WorkerProtocolFailed)?;
+        let store = self.precommit_store.as_ref().ok_or(SessionError::PersistentRecoveryUnavailable)?;
+        store.lock().map_err(|_| SessionError::PersistentRecoveryUnavailable)?
+            .verify_capability_retention(worker_id, seat, entry.record.seat_generation, attempt_id, worker_pid)
+            .map_err(|_| SessionError::PersistentRecoveryUnavailable)?;
         let SupervisorRecoveryState::PayloadPrepared { payload, registration_nonce } = &entry.record.state
             else { return Err(SessionError::WorkerProtocolFailed); };
         if registration_nonce != nonce || payload.boundary.identity() != identity

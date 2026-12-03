@@ -92,6 +92,7 @@ struct Inner {
     pam_abort: Option<AbortHook>,
     pending_executable: Option<PendingExecutable>,
     remote_executable_unconfirmed: bool,
+    direct_executable_unconfirmed: bool,
 }
 
 struct PendingExecutable {
@@ -133,6 +134,7 @@ impl AttemptCancelState {
                 pam_abort: None,
                 pending_executable: None,
                 remote_executable_unconfirmed: false,
+                direct_executable_unconfirmed: false,
             })),
         };
         (state.clone(), AttemptCancelHandle(state))
