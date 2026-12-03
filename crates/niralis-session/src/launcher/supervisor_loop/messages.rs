@@ -7,6 +7,10 @@ impl SupervisorLoopState {
                 let outcome = self.reserve_profile_request(binding);
                 let _ = result.send(outcome);
             }
+            WorkerSupervisorMessage::QueryProfile { binding, result } => {
+                let outcome = self.query_profile_request(&binding);
+                let _ = result.send(outcome);
+            }
             WorkerSupervisorMessage::ReserveSeat {
                 capability_attempt,
                 seat,

@@ -79,6 +79,13 @@ impl PreCommitRuntimeStore {
         seat_generation: u64,
         capability_attempt: bool,
     ) -> io::Result<PreCommitRuntimeBinding> {
+        self.create_reserved_bound(lifecycle_id, attempt_id, seat, seat_generation, capability_attempt, None)
+    }
+
+    pub(crate) fn create_reserved_bound(
+        &mut self, lifecycle_id: &str, attempt_id: u64, seat: &str, seat_generation: u64,
+        capability_attempt: bool, profile_request: Option<crate::profile_supervisor_candidate::AttemptBinding>,
+    ) -> io::Result<PreCommitRuntimeBinding> {
         if self.records.contains_key(lifecycle_id) {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -87,7 +94,9 @@ impl PreCommitRuntimeStore {
         }
         let boot_id = recovery::current_boot_id()?;
         let record = PreCommitRuntimeRecord {
-            format_version: if capability_attempt {
+            format_version: if profile_request.is_some() {
+                PROFILE_REQUEST_FORMAT_VERSION
+            } else if capability_attempt {
                 CAPABILITY_PRECOMMIT_FORMAT_VERSION
             } else {
                 PRECOMMIT_FORMAT_VERSION
@@ -106,12 +115,26 @@ impl PreCommitRuntimeStore {
             sequence: 0,
             handoff_committed: false,
             capability_attempt,
+            profile_request,
         };
+        validate_record(&record)?;
         self.commit(record.clone())?;
         Ok(PreCommitRuntimeBinding {
             authority: self.binding_for(&record)?,
             record,
         })
+    }
+
+    pub(crate) fn query_profile_retention(&self, binding: &crate::profile_supervisor_candidate::AttemptBinding) -> crate::profile_supervisor_candidate::ProfileReservationOutcome {
+        use crate::profile_supervisor_candidate::ProfileReservationOutcome as Outcome;
+        let Ok((disk, quarantined)) = load_records(&self.directory) else { return Outcome::Indeterminate; };
+        if quarantined { return Outcome::Indeterminate; }
+        let Some(record) = disk.get(&binding.lifecycle) else { return Outcome::Indeterminate; };
+        if self.records.get(&binding.lifecycle) != Some(record) { return Outcome::Indeterminate; }
+        match &record.profile_request {
+            Some(expected) if expected == binding && record.capability_attempt => Outcome::Retained,
+            _ => Outcome::Unavailable,
+        }
     }
 
     /// Verify the on-disk, restart-quarantined admission authority before a

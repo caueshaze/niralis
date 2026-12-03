@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 pub(crate) const PRECOMMIT_FORMAT_VERSION: u32 = 1;
 pub(crate) const CAPABILITY_PRECOMMIT_FORMAT_VERSION: u32 = 2;
+pub(crate) const PROFILE_REQUEST_FORMAT_VERSION: u32 = 3;
 pub(crate) const MAX_PRECOMMIT_RECORD_BYTES: u64 = 32 * 1024;
 pub(crate) const DEFAULT_PRECOMMIT_RUNTIME_DIR: &str = "/run/niralis-admission/records";
 pub(crate) const DEFAULT_PRECOMMIT_RUNTIME_LOCK: &str = "/run/niralis-admission/admission.lock";
@@ -30,6 +31,8 @@ pub(crate) struct PreCommitRuntimeRecord {
     // silently interpreted as an ordinary PID-only recovery record.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) capability_attempt: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) profile_request: Option<crate::profile_supervisor_candidate::AttemptBinding>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

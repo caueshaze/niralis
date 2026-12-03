@@ -73,6 +73,10 @@ enum WorkerSupervisorMessage {
         binding: crate::profile_supervisor_candidate::AttemptBinding,
         result: mpsc::Sender<crate::profile_supervisor_candidate::ProfileReservationOutcome>,
     },
+    QueryProfile {
+        binding: crate::profile_supervisor_candidate::AttemptBinding,
+        result: mpsc::Sender<crate::profile_supervisor_candidate::ProfileReservationOutcome>,
+    },
     ReserveSeat {
         capability_attempt: bool,
         seat: String,

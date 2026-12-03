@@ -20,6 +20,8 @@ def search(binary, policy, *args):
 
 def audit(binary, policy, cgroup_type):
     queries = [
+        ('probe self: fork', ['-s', 'niralis_i1c_probe_t', '-t', 'niralis_i1c_probe_t', '-c', 'process', '-p', 'fork']),
+        ('probe self: dyntransition', ['-s', 'niralis_i1c_probe_t', '-t', 'niralis_i1c_probe_t', '-c', 'process', '-p', 'dyntransition']),
         ('intervention: any domain ptraces probe', ['-t', 'niralis_i1c_probe_t', '-c', 'process', '-p', 'ptrace']),
         ('fd possession: any domain uses probe-owned fd', ['-t', 'niralis_i1c_probe_t', '-c', 'fd', '-p', 'use']),
         ('fd transfer: probe stream connections', ['-s', 'niralis_i1c_probe_t', '-c', 'unix_stream_socket', '-p', 'connectto']),

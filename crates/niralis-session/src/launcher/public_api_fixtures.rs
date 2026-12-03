@@ -14,7 +14,8 @@ impl WorkerSessionLauncher {
     pub fn fixture_drop_profile_reply(&self, request: crate::profile_supervisor_candidate::AuthenticatedProfileRequest) -> bool {
         let (result, receiver) = mpsc::channel();
         drop(receiver);
-        self.supervisor.sender.send(WorkerSupervisorMessage::ReserveProfile { binding: request.into_binding(), result }).is_ok()
+        let (binding, operation) = request.into_parts();
+        operation == crate::profile_supervisor_candidate::ProfileOperation::Reserve && self.supervisor.sender.send(WorkerSupervisorMessage::ReserveProfile { binding, result }).is_ok()
     }
     /// Race the ordinary reservation path without involving a profile FD.
     pub fn fixture_reserve_traditional(&self, seat: &str, lifecycle: &str) -> bool {

@@ -13,8 +13,10 @@ class OfflineAuditTests(unittest.TestCase):
             return []
         with patch.object(audit, 'search', fake), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(audit.audit('search', 'policy', 'observed_cgroup_t'), 1)
-        self.assertEqual(len(calls), 5)
+        self.assertEqual(len(calls), 7)
         self.assertTrue(any('ptrace' in q for q in calls))
+        self.assertTrue(any('fork' in q and '-s' in q and '-t' in q for q in calls))
+        self.assertTrue(any('dyntransition' in q for q in calls))
         self.assertTrue(any('fd' in q for q in calls))
         self.assertEqual(sum('observed_cgroup_t' in q for q in calls), 2)
 
