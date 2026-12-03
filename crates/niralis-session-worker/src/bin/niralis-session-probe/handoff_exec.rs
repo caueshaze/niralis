@@ -50,6 +50,19 @@ fn close_unexpected_profile_fds() -> Result<(), ()> {
     if rest == 0 { Ok(()) } else { Err(()) }
 }
 
+/// Narrow same-user process inspection during the profile capability window.
+/// This does not confine the probe, block privileged tracers, restrict outgoing
+/// SCM_RIGHTS, prevent cgroup migration, or establish trust in loaded code.
+fn restrict_profile_dumpability() -> Result<(), ()> {
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+        return Err(());
+    }
+    if unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+        return Err(());
+    }
+    Ok(())
+}
+
 fn read_prepare_capability() -> bool {
     matches!(
         read_control_message(&mut std::io::stdin().lock()),
@@ -506,6 +519,69 @@ mod tests {
                 "must not confirm refused FD"
             );
         }
+    }
+
+    #[test]
+    fn profile_nondumpable_blocks_same_user_proc_fd_inspection() {
+        use std::io::{Read, Write};
+        use std::os::fd::AsRawFd;
+        use std::os::unix::net::UnixStream;
+        if unsafe { libc::geteuid() } == 0 { return; }
+        let file = tempfile::tempfile().unwrap();
+        let fd = file.as_raw_fd();
+        let (mut parent, mut child_channel) = UnixStream::pair().unwrap();
+        parent.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            drop(parent);
+            let mut command = [0u8; 1];
+            let baseline_ready = child_channel.write_all(&[2]).is_ok();
+            let baseline_read = child_channel.read_exact(&mut command).is_ok();
+            let ok = super::restrict_profile_dumpability().is_ok();
+            let sent = child_channel.write_all(&[u8::from(ok)]).is_ok();
+            let read = child_channel.read_exact(&mut command).is_ok();
+            unsafe { libc::_exit(if baseline_ready && baseline_read && ok && sent && read { 0 } else { 1 }) };
+        }
+        drop(child_channel);
+        let mut ready = [0u8; 1];
+        parent.read_exact(&mut ready).unwrap();
+        let target = format!("/proc/{pid}/fd/{fd}");
+        let baseline_fd_accessible = std::fs::read_link(&target).is_ok();
+        let baseline_exe_accessible = std::fs::metadata(format!("/proc/{pid}/exe")).is_ok();
+        parent.write_all(&[2]).unwrap();
+        parent.read_exact(&mut ready).unwrap();
+        let denied = std::fs::read_link(target).is_err();
+        // The unprivileged same-user supervisor would also lose access to the
+        // executable metadata needed by its current revalidation path.
+        let exe_denied = std::fs::metadata(format!("/proc/{pid}/exe")).is_err();
+        parent.write_all(&[1]).unwrap();
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert_eq!(ready, [1]);
+        assert!(libc::WIFEXITED(status));
+        assert_eq!(libc::WEXITSTATUS(status), 0);
+        assert!(baseline_fd_accessible && baseline_exe_accessible, "fixture requires baseline access");
+        assert!(denied, "same-user proc fd access must be denied in this environment");
+        assert!(exe_denied, "same-user proc exe access must be denied in this environment");
+    }
+
+    #[test]
+    fn ordinary_exec_after_nondumpable_fixture_resets_dumpability() {
+        use std::os::unix::process::CommandExt;
+        const FLAG: &str = "NIRALIS_I1C_DUMPABLE_EXEC_FIXTURE";
+        if std::env::var_os(FLAG).is_some() {
+            assert_eq!(unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) }, 1);
+            return;
+        }
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command.arg("--exact").arg("tests::ordinary_exec_after_nondumpable_fixture_resets_dumpability").env(FLAG, "1");
+        unsafe {
+            command.pre_exec(|| {
+                super::restrict_profile_dumpability().map_err(|_| std::io::Error::other("PR_SET_DUMPABLE"))
+            });
+        }
+        assert!(command.status().unwrap().success());
     }
 
     #[test]

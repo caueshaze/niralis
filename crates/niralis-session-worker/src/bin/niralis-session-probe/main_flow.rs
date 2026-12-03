@@ -9,6 +9,11 @@ fn main() {
         Ok(handoff) => handoff,
         Err(()) => std::process::exit(1),
     };
+    // Enter the reduced-inspection state as early as the validated handoff
+    // identifies profile mode, before Ready and before any capability.
+    if handoff.exec_plan.is_trusted_profile() && restrict_profile_dumpability().is_err() {
+        std::process::exit(1);
+    }
     let terminal_args = if args.len() == 11
         && args[3] == "--terminal-seat"
         && args[5] == "--terminal-vtnr"
@@ -241,7 +246,9 @@ fn main() {
         None
     };
     if handoff.exec_plan.is_trusted_profile() {
-        if close_unexpected_profile_fds().is_err() || !read_prepare_capability() {
+        if close_unexpected_profile_fds().is_err()
+            || !read_prepare_capability()
+        {
             std::process::exit(1);
         }
     }
