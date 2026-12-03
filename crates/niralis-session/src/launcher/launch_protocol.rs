@@ -83,6 +83,12 @@ impl WorkerSessionLauncher {
                         scope_identity.clone(),
                         registration_nonce.clone(),
                     )?;
+                    // A profile must not receive the scope ACK until a
+                    // launcher-authenticated probe confirms its capability.
+                    // That confirmation is not wired yet: retain the gate.
+                    if attempt.has_direct_probe_channel() {
+                        break Err(SessionError::WorkerRecoveryIncomplete);
+                    }
                     phase = PendingLaunchPhase::ScopeRegistered {
                         identity: scope_identity,
                         registration_nonce: registration_nonce.clone(),

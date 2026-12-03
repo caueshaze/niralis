@@ -19,6 +19,7 @@ pub(crate) struct WorkerAttempt {
     retained_by_supervisor: bool,
     supervisor_channel: Option<UnixStream>,
     capability_channel: Option<(UnixDatagram, [u8; 32])>,
+    direct_probe_channel: Option<UnixDatagram>,
     capability_sent_identity: Option<crate::AttemptCancelIdentity>,
     fixture_supervisor_transport: Option<FixtureSupervisorTransportHandle>,
     pending_writer: Option<(ChildStdin, WorkerRequest)>,
@@ -63,6 +64,7 @@ impl WorkerAttempt {
             retained_by_supervisor: false,
             supervisor_channel: None,
             capability_channel: Some((socket, [6; 32])),
+            direct_probe_channel: None,
             capability_sent_identity: Some(identity),
             fixture_supervisor_transport: None,
             pending_writer: None,
@@ -72,6 +74,10 @@ impl WorkerAttempt {
             reader_rx,
             reader_cancel_tx,
         }
+    }
+
+    pub(crate) fn has_direct_probe_channel(&self) -> bool {
+        self.direct_probe_channel.is_some()
     }
 
     pub(crate) fn child_id(&self) -> u32 {
@@ -168,6 +174,30 @@ impl WorkerAttempt {
                     .map_err(|_| SessionError::WorkerProtocolFailed)?;
             }
         }
+        let is_profile = matches!(&request, WorkerRequest::PamSession(pam)
+            if pam.expected_launch_mode == crate::SessionExecPlanMode::TrustedProfile);
+        let (probe_parent, probe_child) = if is_profile {
+            let (parent, child) =
+                UnixDatagram::pair().map_err(|_| SessionError::WorkerSpawnFailed)?;
+            // Per-message sender credentials will be needed to authenticate
+            // the actual probe, not the creator of a socketpair.
+            let enabled: libc::c_int = 1;
+            if unsafe {
+                libc::setsockopt(
+                    parent.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_PASSCRED,
+                    (&enabled as *const libc::c_int).cast(),
+                    std::mem::size_of_val(&enabled) as libc::socklen_t,
+                )
+            } != 0
+            {
+                return Err(SessionError::WorkerSpawnFailed);
+            }
+            (Some(parent), Some(child))
+        } else {
+            (None, None)
+        };
         // The executable stays in the launcher. No executable-capability
         // channel is installed in the worker while the direct probe transport
         // and its scope/cleanup proofs remain incomplete.
@@ -176,6 +206,7 @@ impl WorkerAttempt {
             worker_environment,
             fixture_supervisor_transport,
             None,
+            probe_child.as_ref(),
         )?;
         let stdin = child.stdin.take().ok_or(SessionError::WorkerIoFailed)?;
         let stdout = child.stdout.take().ok_or(SessionError::WorkerIoFailed)?;
@@ -188,6 +219,7 @@ impl WorkerAttempt {
             retained_by_supervisor: false,
             supervisor_channel: Some(supervisor_channel),
             capability_channel: None,
+            direct_probe_channel: probe_parent,
             capability_sent_identity: None,
             fixture_supervisor_transport: fixture_transport,
             pending_writer: Some((stdin, request)),
