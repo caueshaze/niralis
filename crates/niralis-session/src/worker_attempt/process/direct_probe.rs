@@ -233,6 +233,30 @@ mod direct_probe_tests {
     }
 
     #[test]
+    fn failed_confirmation_closes_sender_socket_and_retains_uncertain_ownership() {
+        use std::io::{Read, Write};
+        use std::net::Shutdown;
+        let state = pending_executable();
+        let (sender, mut receiver) = UnixStream::pair().unwrap();
+        receiver.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let pid = std::process::id();
+        let peer = std::thread::spawn(move || {
+            let received = crate::capability_transport::receive(&receiver, &[3; 32]).unwrap();
+            receiver.write_all(b"invalid confirmation").unwrap();
+            receiver.shutdown(Shutdown::Write).unwrap();
+            let mut byte = [0u8; 1];
+            let sender_closed = receiver.read(&mut byte).unwrap() == 0;
+            drop(received);
+            sender_closed
+        });
+        assert!(transfer_and_confirm_direct_probe(sender, DirectScopeTransferAuthorization(()), &state, &[3; 32], pid, Instant::now() + Duration::from_secs(2)).is_err());
+        assert!(peer.join().unwrap());
+        assert!(state.remote_executable_unconfirmed());
+        assert_eq!(state.request_cancel(), crate::CancellationRequest::Accepted);
+        assert!(state.confirm_recovery(crate::RecoveryOutcome::Completed).is_err());
+    }
+
+    #[test]
     fn direct_confirmation_rejects_wrong_version_measure_pid_and_truncation() {
         use std::io::Write;
         let pid = std::process::id();

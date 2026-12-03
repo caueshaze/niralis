@@ -70,6 +70,40 @@ pub trait SelinuxContextManager: Send + Sync {
     fn context_for_pid(&self, pid: u32) -> Result<PamSelinuxExecContext, SelinuxError>;
 }
 
+/// Keeps the resolved libselinux entry point alive across the capability
+/// window. Preparing it does not apply or change the pending exec context.
+pub struct PreparedSelinuxExec {
+    _library: Library,
+    setexeccon: unsafe extern "C" fn(*const libc::c_char) -> libc::c_int,
+}
+
+impl PreparedSelinuxExec {
+    pub fn prepare() -> Result<Self, SelinuxError> {
+        let library = unsafe {
+            libloading::os::unix::Library::open(
+                Some("libselinux.so.1"), libc::RTLD_NOW | libc::RTLD_LOCAL,
+            ).map_err(|_| SelinuxError::Unavailable)?
+        };
+        Self::from_library(library.into())
+    }
+
+    fn from_library(library: Library) -> Result<Self, SelinuxError> {
+        let function = unsafe {
+            *library.get::<unsafe extern "C" fn(*const libc::c_char) -> libc::c_int>(b"setexeccon\0")
+                .map_err(|_| SelinuxError::Unavailable)?
+        };
+        Ok(Self { _library: library, setexeccon: function })
+    }
+
+    pub fn apply_pending(&self, context: &PamSelinuxExecContext) -> Result<(), SelinuxError> {
+        let context = context.as_c_str()?;
+        if unsafe { (self.setexeccon)(context.as_ptr()) } < 0 {
+            return Err(SelinuxError::ApplyFailed);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct LinuxSelinuxContextManager;
 
@@ -195,6 +229,17 @@ unsafe fn read_context_with_pid(
 #[cfg(test)]
 mod tests {
     use super::{PamSelinuxExecContext, SelinuxError};
+
+    #[test]
+    fn prepared_selinux_resolves_symbol_without_applying_context() {
+        assert!(super::PreparedSelinuxExec::prepare().is_ok());
+    }
+
+    #[test]
+    fn prepared_selinux_rejects_library_without_required_symbol() {
+        let libc = unsafe { libloading::Library::new("libc.so.6") }.unwrap();
+        assert!(matches!(super::PreparedSelinuxExec::from_library(libc), Err(SelinuxError::Unavailable)));
+    }
 
     #[test]
     fn accepts_a_basic_pam_selinux_context() {
