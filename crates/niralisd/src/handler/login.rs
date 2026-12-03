@@ -33,7 +33,48 @@ where
     )
 }
 
+/// Until a prestarted, authenticated supervisor and global FD exclusion are
+/// proven, no profile resolution may run: resolution itself opens executable
+/// descriptors. Traditional requests use the existing path unchanged.
 pub(super) fn handle_login_with_mode_and_binding<L, U, D>(
+    handler: &DaemonHandler<L, U, D>,
+    username: String,
+    password: String,
+    session: String,
+    mode: LaunchModeSelector,
+    connection: Option<niralis_session::LoginRequestBinding>,
+    conversation: Option<std::sync::Arc<dyn niralis_session::PamConversationTransport>>,
+) -> NiralisResponse
+where
+    L: LoginBackend, U: UserDirectory, D: SessionDirectory,
+{
+    if mode.mode() == LaunchMode::TrustedProfile {
+        let cancel = connection.as_ref().and_then(|b| super::transactions::attempt(&handler.transactions, b));
+        let _pre_backend = super::login_cancellation::PreBackendGuard(cancel);
+        let _password = Zeroizing::new(password);
+        if is_rate_limited(&handler.rate_limiter, &username) { return login_failed(); }
+        return session_unavailable();
+    }
+    handle_login_after_supervisor_preflight(handler, username, password, session, mode, connection, conversation)
+}
+
+// Tests for pre-existing post-preflight binding/cancellation contracts invoke
+// the inner path directly; this is not a production supervisor witness.
+#[cfg(test)]
+pub(super) fn handle_login_after_supervisor_preflight_for_test<L, U, D>(
+    handler: &DaemonHandler<L, U, D>, username: String, password: String, session: String,
+    mode: LaunchModeSelector, connection: Option<niralis_session::LoginRequestBinding>,
+    conversation: Option<std::sync::Arc<dyn niralis_session::PamConversationTransport>>,
+) -> NiralisResponse
+where L: LoginBackend, U: UserDirectory, D: SessionDirectory,
+{
+    handle_login_after_supervisor_preflight(handler, username, password, session, mode, connection, conversation)
+}
+
+// Existing transaction logic is retained for traditional requests and direct
+// contract tests. This function cannot grant supervisor authority or open the
+// later profile execution gate. Profile entry currently stops in the wrapper.
+fn handle_login_after_supervisor_preflight<L, U, D>(
     handler: &DaemonHandler<L, U, D>,
     username: String,
     password: String,
