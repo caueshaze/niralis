@@ -83,6 +83,12 @@ impl WorkerSessionLauncher {
                         scope_identity.clone(),
                         registration_nonce.clone(),
                     )?;
+                    // The listener cannot be used until record_prepared_scope
+                    // completed. No ACK is sent on missing/invalid peer or
+                    // while the capability confirmation is not implemented.
+                    if let Err(error) = attempt.gate_direct_probe_after_scope(session_pid, scope_identity.expected_uid) {
+                        break Err(error);
+                    }
                     phase = PendingLaunchPhase::ScopeRegistered {
                         identity: scope_identity,
                         registration_nonce: registration_nonce.clone(),

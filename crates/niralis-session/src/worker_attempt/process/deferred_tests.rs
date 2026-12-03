@@ -71,7 +71,21 @@ mod deferred_request_tests {
             transaction: Box::new(tx),
         });
         let env = vec![(crate::WORKER_CAPABILITY_FD_ENV.to_string(), "6".to_string())];
-        let mut attempt = WorkerAttempt::spawn(&worker, &env, request, false).unwrap();
+        let mut attempt = match WorkerAttempt::spawn(&worker, &env, request, false) {
+            Ok(attempt) => attempt,
+            Err(SessionError::WorkerSpawnFailed) => {
+                // This environment can prohibit socket(AF_UNIX). Verify that
+                // exact limitation rather than treating it as a pass.
+                match std::os::unix::net::UnixListener::bind(root.path().join("permission-probe")) {
+                    Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
+                        eprintln!("listener-dependent profile spawn not exercised: AF_UNIX EPERM");
+                        return;
+                    }
+                    other => panic!("unexpected spawn failure; socket probe={other:?}"),
+                }
+            }
+            Err(error) => panic!("unexpected profile spawn error: {error:?}"),
+        };
         assert!(attempt.capability_channel.is_none());
         let deadline = Instant::now() + Duration::from_secs(3);
         attempt.wait_writer(deadline).unwrap();
@@ -180,6 +194,7 @@ mod verified_reap_tests {
             retained_by_supervisor: false,
             supervisor_channel: Some(supervisor),
             capability_channel: Some((sender, [5; 32])),
+            direct_probe: None,
             capability_sent_identity: None,
             fixture_supervisor_transport: None,
             pending_writer: None,

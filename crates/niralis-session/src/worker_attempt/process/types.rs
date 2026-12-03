@@ -19,6 +19,7 @@ pub(crate) struct WorkerAttempt {
     retained_by_supervisor: bool,
     supervisor_channel: Option<UnixStream>,
     capability_channel: Option<(UnixDatagram, [u8; 32])>,
+    direct_probe: Option<DirectProbeListener>,
     capability_sent_identity: Option<crate::AttemptCancelIdentity>,
     fixture_supervisor_transport: Option<FixtureSupervisorTransportHandle>,
     pending_writer: Option<(ChildStdin, WorkerRequest)>,
@@ -63,6 +64,7 @@ impl WorkerAttempt {
             retained_by_supervisor: false,
             supervisor_channel: None,
             capability_channel: Some((socket, [6; 32])),
+            direct_probe: None,
             capability_sent_identity: Some(identity),
             fixture_supervisor_transport: None,
             pending_writer: None,
@@ -72,6 +74,22 @@ impl WorkerAttempt {
             reader_rx,
             reader_cancel_tx,
         }
+    }
+
+    /// This is intentionally fail-closed until PrepareCapability and proof of
+    /// confirmed transfer/disposal are connected to the worker and probe.
+    pub(crate) fn gate_direct_probe_after_scope(
+        &mut self,
+        session_pid: u32,
+        expected_uid: u32,
+    ) -> Result<(), SessionError> {
+        let Some(endpoint) = self.direct_probe.as_ref() else {
+            return Ok(());
+        };
+        let _address = &endpoint.name;
+        let _binding = endpoint.binding;
+        let _peer = endpoint.accept_exact(session_pid, expected_uid)?;
+        Err(SessionError::WorkerRecoveryIncomplete)
     }
 
     pub(crate) fn child_id(&self) -> u32 {
@@ -160,14 +178,16 @@ impl WorkerAttempt {
         request: WorkerRequest,
         fixture_supervisor_transport: bool,
     ) -> Result<Self, SessionError> {
-        // Preserve transaction and profile validation even while the
-        // experimental worker transport remains disabled.
-        if let WorkerRequest::PamSession(pam) = &request {
-            if pam.expected_launch_mode == crate::SessionExecPlanMode::TrustedProfile {
-                crate::capability_transport::worker_binding(pam)
+        let direct_probe = match &request {
+            WorkerRequest::PamSession(pam)
+                if pam.expected_launch_mode == crate::SessionExecPlanMode::TrustedProfile =>
+            {
+                let binding = crate::capability_transport::worker_binding(pam)
                     .map_err(|_| SessionError::WorkerProtocolFailed)?;
+                Some(DirectProbeListener::bind(binding)?)
             }
-        }
+            _ => None,
+        };
         // The executable stays in the launcher. No executable-capability
         // channel is installed in the worker while the direct probe transport
         // and its scope/cleanup proofs remain incomplete.
@@ -188,6 +208,7 @@ impl WorkerAttempt {
             retained_by_supervisor: false,
             supervisor_channel: Some(supervisor_channel),
             capability_channel: None,
+            direct_probe,
             capability_sent_identity: None,
             fixture_supervisor_transport: fixture_transport,
             pending_writer: Some((stdin, request)),
