@@ -52,7 +52,7 @@ fn profile_worker_rejects_without_consuming_queued_capability() {
         },
     );
     plan.bind_worker_transaction(&tx, Some(&conn)).unwrap();
-    let request = niralis_session::WorkerPamSessionRequest {
+    let request = niralis_session::WorkerPamSessionRequest { probe_rendezvous: None,
         request: SessionRequest {
             username: "fixture-user".into(),
             session: SessionInfo {

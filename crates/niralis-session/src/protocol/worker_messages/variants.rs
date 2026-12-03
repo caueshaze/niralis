@@ -1,5 +1,25 @@
+/// Non-authoritative rendezvous metadata; never contains a descriptor or endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeRendezvous {
+    pub version: u32,
+    pub address: String,
+    pub binding: [u8; 32],
+    pub launcher_pid: u32,
+    pub attempt_id: u64,
+}
+impl ProbeRendezvous {
+    pub fn validate(&self) -> bool {
+        self.version == 1 && self.launcher_pid != 0 && self.attempt_id != 0
+            && self.address.len() == "niralis-i1c-".len() + 64
+            && self.address.starts_with("niralis-i1c-")
+            && self.address["niralis-i1c-".len()..].bytes().all(|b| b.is_ascii_hexdigit())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkerPamSessionRequest {
+    pub probe_rendezvous: Option<ProbeRendezvous>,
     pub request: SessionRequest,
     pub connection: Option<crate::LoginRequestBinding>,
     pub launch_plan: Box<SessionExecPlan>,

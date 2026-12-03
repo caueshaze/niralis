@@ -57,8 +57,14 @@ pub fn run_worker_process_with_dependencies<
                 )?;
                 return Err(SessionError::AuthenticatedSessionFailed);
             }
+            // Traditional sessions must never receive profile rendezvous data.
+            if request.probe_rendezvous.is_some() {
+                write_rejection(writer, WorkerErrorCode::InvalidRequest)?;
+                return Err(SessionError::WorkerRejected);
+            }
             let niralis_session::WorkerPamSessionRequest {
                 request,
+                probe_rendezvous,
                 launch_plan,
                 expected_launch_mode,
                 pam_service,
@@ -101,6 +107,7 @@ pub fn run_worker_process_with_dependencies<
                     session_child_runner_factory: dependencies.session_child_runner_factory,
                     logind_resolver: dependencies.logind_resolver,
                     request,
+                    probe_rendezvous,
                     connection,
                     pam_service,
                     password,

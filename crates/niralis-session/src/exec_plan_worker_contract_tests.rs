@@ -151,7 +151,7 @@ fn r3_external_stripped_plan_is_rejected_at_worker_envelope_boundary() {
     let mut plan = profile_plan();
     plan.bind_worker_transaction(&tx_identity(), Some(&req_binding()))
         .unwrap();
-    let request = crate::WorkerPamSessionRequest {
+    let request = crate::WorkerPamSessionRequest { probe_rendezvous: None,
         request: crate::SessionRequest {
             username: "audit".into(),
             session: niralis_protocol::SessionInfo {
@@ -221,7 +221,7 @@ fn v16_capability_binding_changes_with_transaction_and_rejects_mismatch() {
     let mut plan = profile_plan();
     plan.bind_worker_transaction(&tx_identity(), Some(&req_binding()))
         .unwrap();
-    let mut request = crate::WorkerPamSessionRequest {
+    let mut request = crate::WorkerPamSessionRequest { probe_rendezvous: None,
         request: crate::SessionRequest {
             username: "audit".into(),
             session: niralis_protocol::SessionInfo {

@@ -8,8 +8,8 @@ use niralis_session::SessionExecPlan;
 
 /// Version 13 adds a distinct prepare-capability command before CommitExec.
 /// Older child/probe binaries are not compatible with this handshake.
-pub const SESSION_CHILD_PROTOCOL_VERSION: u32 = 13;
-pub const SESSION_EXEC_PROBE_VERSION: u32 = 6;
+pub const SESSION_CHILD_PROTOCOL_VERSION: u32 = 14;
+pub const SESSION_EXEC_PROBE_VERSION: u32 = 7;
 pub const MAX_SESSION_CHILD_MESSAGE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +57,7 @@ impl SessionChildUnixPath {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionChildRuntimeContext {
+    pub probe_rendezvous: Option<niralis_session::ProbeRendezvous>,
     pub home: SessionChildUnixPath,
     pub shell: SessionChildUnixPath,
     pub session_type: String,

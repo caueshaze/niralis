@@ -173,6 +173,7 @@
                 SessionChildUnixPath::new(&session_probe_path),
             ) {
                 (Ok(home), Ok(shell), Ok(probe_path)) => SessionChildRuntimeContext {
+                    probe_rendezvous,
                     home,
                     shell,
                     session_type: session_type.to_owned(),

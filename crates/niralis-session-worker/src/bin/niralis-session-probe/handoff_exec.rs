@@ -8,7 +8,11 @@ fn read_handoff() -> Result<SessionProbeHandoff, ()> {
     if bytes.is_empty() || bytes.len() > 1024 * 1024 {
         return Err(());
     }
-    serde_json::from_slice(&bytes).map_err(|_| ())
+    let handoff: SessionProbeHandoff = serde_json::from_slice(&bytes).map_err(|_| ())?;
+    if !handoff.valid_contract() {
+        return Err(());
+    }
+    Ok(handoff)
 }
 
 fn read_control_message(input: &mut impl Read) -> Option<SessionChildCommit> {

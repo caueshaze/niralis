@@ -184,11 +184,13 @@ fn exec_probe(
         return Err(());
     }
     let handoff = SessionProbeHandoff {
+        version: SESSION_EXEC_PROBE_VERSION,
+        probe_rendezvous: runtime.probe_rendezvous.clone(),
         // The capability transfer path is not wired yet; fail closed.
         expected_verity: None,
-        capability_binding: None,
-        capability_launcher_pid: None,
-        capability_address: None,
+        capability_binding: runtime.probe_rendezvous.as_ref().map(|r| r.binding),
+        capability_launcher_pid: runtime.probe_rendezvous.as_ref().map(|r| r.launcher_pid),
+        capability_address: runtime.probe_rendezvous.as_ref().map(|r| r.address.clone()),
         exec_plan: runtime.exec_plan.clone(),
         environment: runtime.environment.clone(),
         selinux_exec_context: runtime.selinux_exec_context.clone(),

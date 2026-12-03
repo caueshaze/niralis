@@ -434,7 +434,7 @@ impl WorkerSessionLauncher {
         cancel: Option<crate::AttemptCancelState>,
     ) -> Result<StartedSession, SessionError> {
         self.start_worker_with_conversation_and_cancel(
-            WorkerRequest::PamSession(crate::WorkerPamSessionRequest {
+            WorkerRequest::PamSession(crate::WorkerPamSessionRequest { probe_rendezvous: None,
                 request: request.clone(),
                 connection,
                 launch_plan: Box::new(launch_plan),
@@ -512,7 +512,7 @@ impl WorkerSessionLauncher {
         password: WorkerSecret,
     ) -> Result<(StartedSession, RuntimeSessionId), SessionError> {
         self.start_worker(
-            WorkerRequest::PamSession(crate::WorkerPamSessionRequest {
+            WorkerRequest::PamSession(crate::WorkerPamSessionRequest { probe_rendezvous: None,
                 request: request.clone(),
                 connection: Some(crate::LoginRequestBinding {
                     connection_id: "test-fixture-connection".into(),
