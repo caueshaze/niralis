@@ -105,6 +105,28 @@ fn direct_peer_matches(
     expected_pid != 0 && pid > 0 && pid as u32 == expected_pid && uid == expected_uid
 }
 
+// Hold a kernel reference to the process while the supervisor revalidates the
+// persisted attempt and while policy is queried. This is a liveness guard,
+// not proof of confinement, socket exclusivity, or global FD disposal.
+struct LiveProbePidfd(std::os::fd::OwnedFd);
+impl LiveProbePidfd {
+    fn open(pid: u32) -> Result<Self, SessionError> {
+        use std::os::fd::FromRawFd;
+        if pid == 0 || pid > i32::MAX as u32 { return Err(SessionError::WorkerRecoveryIncomplete); }
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
+        if fd < 0 { return Err(SessionError::WorkerRecoveryIncomplete); }
+        let guard = Self(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) });
+        guard.require_live()?;
+        Ok(guard)
+    }
+    fn require_live(&self) -> Result<(), SessionError> {
+        let mut pfd = libc::pollfd { fd: self.0.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+        if rc != 0 || pfd.revents != 0 { return Err(SessionError::WorkerRecoveryIncomplete); }
+        Ok(())
+    }
+}
+
 // This witness must ultimately come from revalidating the persisted scope and
 // the live, non-reused process identity. SO_PEERCRED alone cannot create it.
 struct DirectScopeTransferAuthorization(());
@@ -170,6 +192,19 @@ mod direct_probe_tests {
         state.begin_spawn(103).unwrap();
         state.complete_spawn(103, true, Some(std::sync::Arc::new(|| {}))).unwrap();
         state
+    }
+
+    #[test]
+    fn pidfd_liveness_refuses_missing_and_exited_processes() {
+        assert!(LiveProbePidfd::open(0).is_err());
+        let live = LiveProbePidfd::open(std::process::id()).unwrap();
+        assert!(live.require_live().is_ok());
+        let mut child = std::process::Command::new("/bin/sh").args(["-c", "read x"]).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let pinned = LiveProbePidfd::open(child.id()).unwrap();
+        assert!(pinned.require_live().is_ok());
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert!(pinned.require_live().is_err());
     }
 
     #[test]

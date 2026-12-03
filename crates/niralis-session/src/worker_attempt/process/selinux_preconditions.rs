@@ -19,6 +19,13 @@ fn is_enforced_denial(decision: &EffectiveAvDecision, permission: u32) -> bool {
         && decision.allowed & permission == 0
 }
 
+// True selects launcher as source; false selects probe. Failure or absence of
+// any one query is rejection. This is not the separate FD/migration proof.
+fn required_probe_denials(mut denied: impl FnMut(bool, &'static std::ffi::CStr) -> bool) -> bool {
+    [(false, c"ptrace"), (true, c"ptrace"), (false, c"fork"), (false, c"dyntransition")]
+        .into_iter().all(|(launcher_source, permission)| denied(launcher_source, permission))
+}
+
 fn verify_effective_selinux_probe_preconditions(pid: u32) -> Result<(), SessionError> {
     use std::ffi::{CStr, CString};
     use std::os::raw::{c_char, c_int, c_void};
@@ -51,7 +58,7 @@ fn verify_effective_selinux_probe_preconditions(pid: u32) -> Result<(), SessionE
         };
         let launcher = read_label(&|out| getcon(out))?;
         let probe = read_label(&|out| getpidcon(pid as libc::pid_t, out))?;
-        if selinux_context_type(launcher.as_bytes()) != Some("niralis_t")
+        if selinux_context_type(launcher.as_bytes()) != Some("niralis_i1c_launcher_t")
             || selinux_context_type(probe.as_bytes()) != Some("niralis_i1c_probe_t") {
             return Err(SessionError::WorkerRecoveryIncomplete);
         }
@@ -66,21 +73,20 @@ fn verify_effective_selinux_probe_preconditions(pid: u32) -> Result<(), SessionE
             .map_err(|_| SessionError::WorkerRecoveryIncomplete)?;
         let class = class_for(c"process".as_ptr());
         if class == 0 { return Err(SessionError::WorkerRecoveryIncomplete); }
-        let permission = permission_for(class, c"ptrace".as_ptr());
-        if !permission.is_power_of_two() { return Err(SessionError::WorkerRecoveryIncomplete); }
-        let mut decision = EffectiveAvDecision::default();
-        if compute(probe.as_ptr(), probe.as_ptr(), class, permission, &mut decision) != 0
-            || !is_enforced_denial(&decision, permission) {
-            return Err(SessionError::WorkerRecoveryIncomplete);
-        }
         let check = lib.get::<unsafe extern "C" fn(*const c_char, *const c_char, *const c_char, *const c_char, *mut c_void) -> c_int>(b"selinux_check_access\0")
             .map_err(|_| SessionError::WorkerRecoveryIncomplete)?;
-        let result = check(probe.as_ptr(), probe.as_ptr(), c"process".as_ptr(), c"ptrace".as_ptr(), std::ptr::null_mut());
-        // Only a specific access denial is evidence of this one denied edge;
-        // an unsupported class, policy query error or permissive decision fails.
-        if result != -1 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EACCES) {
-            return Err(SessionError::WorkerRecoveryIncomplete);
-        }
+        // Separate intervention and in-process restrictions. These checks are
+        // not an enumeration of outside domains, FD transfer, or migration.
+        if !required_probe_denials(|launcher_source, permission_name| {
+            let source = if launcher_source { &launcher } else { &probe };
+            let permission = permission_for(class, permission_name.as_ptr());
+            if !permission.is_power_of_two() { return false; }
+            let mut decision = EffectiveAvDecision::default();
+            if compute(source.as_ptr(), probe.as_ptr(), class, permission, &mut decision) != 0
+                || !is_enforced_denial(&decision, permission) { return false; }
+            let result = check(source.as_ptr(), probe.as_ptr(), c"process".as_ptr(), permission_name.as_ptr(), std::ptr::null_mut());
+            result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EACCES)
+        }) { return Err(SessionError::WorkerRecoveryIncomplete); }
     }
     Ok(())
 }
@@ -113,6 +119,20 @@ mod effective_selinux_preconditions_tests {
         assert!(!is_enforced_denial(&decision(0, 4, 2), 4));
         assert!(!is_enforced_denial(&decision(0, 4, 0), 0));
         assert!(!is_enforced_denial(&decision(0, 6, 0), 6));
+    }
+    #[test]
+    fn every_required_intervention_and_self_restriction_is_mandatory() {
+        let mut seen = Vec::new();
+        assert!(required_probe_denials(|launcher, name| { seen.push((launcher, name.to_bytes().to_vec())); true }));
+        assert_eq!(seen.len(), 4);
+        for rejected in 0..seen.len() {
+            let mut index = 0;
+            assert!(!required_probe_denials(|_, _| { let ok = index != rejected; index += 1; ok }));
+        }
+        assert_eq!(seen[0], (false, b"ptrace".to_vec()));
+        assert_eq!(seen[1], (true, b"ptrace".to_vec()));
+        assert_eq!(seen[2], (false, b"fork".to_vec()));
+        assert_eq!(seen[3], (false, b"dyntransition".to_vec()));
     }
     #[test]
     fn invalid_pid_never_becomes_authority() {

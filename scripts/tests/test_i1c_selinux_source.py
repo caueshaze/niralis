@@ -12,7 +12,8 @@ class I1CPolicySourceTests(unittest.TestCase):
         contexts = (ROOT / "selinux/niralis_i1c_probe.fc").read_text()
         make = (ROOT / "selinux/Makefile").read_text()
         default_contexts = (ROOT / "selinux/niralis.fc").read_text()
-        self.assertIn("type niralis_i1c_probe_t;", policy)
+        for role in ("daemon", "supervisor", "launcher", "worker", "probe"):
+            self.assertIn(f"type niralis_i1c_{role}_t;", policy)
         self.assertFalse(re.search(r"^\s*(allow|type_transition|domain_auto_trans)\b", policy, re.M))
         self.assertFalse(any(line.strip() and not line.lstrip().startswith("#") for line in contexts.splitlines()))
         self.assertNotIn("niralis_i1c_probe_t", default_contexts)
@@ -26,6 +27,10 @@ class I1CPolicySourceTests(unittest.TestCase):
         self.assertIn("getpidcon", source)
         self.assertIn("selinux_check_access", source)
         self.assertIn("niralis_i1c_probe_t", source)
+        self.assertIn("niralis_i1c_launcher_t", source)
+        for permission in ("ptrace", "fork", "dyntransition"):
+            self.assertIn(f'c"{permission}"', source)
+        self.assertIn("LiveProbePidfd::open(session_pid)", gate)
         self.assertLess(gate.index("verify_effective_selinux_probe_preconditions(session_pid)"), gate.index("require_live_scope_transfer_authorization()?"))
         direct = (ROOT / "crates/niralis-session/src/worker_attempt/process/direct_probe.rs").read_text()
         self.assertIn("fn require_live_scope_transfer_authorization()", direct)
