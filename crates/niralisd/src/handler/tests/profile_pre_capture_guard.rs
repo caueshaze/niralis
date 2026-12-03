@@ -151,3 +151,41 @@ fn authenticated_child_alone_does_not_open_production_gate() {
     super::super::transactions::finish(&handler.transactions, &binding, false);
     assert_eq!(resolves.load(Ordering::SeqCst), 0);
 }
+
+#[cfg(feature = "supervisor-test-fixtures")]
+#[test]
+fn real_entry_persists_child_reservation_and_retains_on_lost_reply() {
+    use crate::login_backend::{LoginAttempt, LoginBackend};
+    use niralis_session::StartedSession;
+    struct Backend;
+    impl LoginBackend for Backend {
+        fn login(&self, _: LoginAttempt) -> Result<StartedSession, LoginBackendError> { Err(LoginBackendError::InfrastructureFailed) }
+        fn seat_generation(&self, _: &str) -> Option<u64> { Some(9) }
+    }
+    let executable = std::env::var_os("NIRALIS_I1C_FIXTURE_BIN").unwrap();
+    for lost in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let records = root.path().join("records");
+        let lock = root.path().join("authority.lock");
+        let exe = std::path::Path::new(&executable);
+        let child = if lost {
+            niralis_session::profile_supervisor_candidate::prestart_authority_lost_reply_fixture(exe, &records, &lock)
+        } else {
+            niralis_session::profile_supervisor_candidate::prestart_authority_fixture(exe, &records, &lock)
+        }.unwrap();
+        let coordinator = crate::profile_supervisor::ProfileSupervisorCoordinator::from_authority_fixture(child);
+        let resolves = Arc::new(AtomicUsize::new(0));
+        let handler = DaemonHandler::new_with_profile_supervisor(Config::default(), Backend, StubUserDirectory::default(), CountingDirectory(resolves.clone()), coordinator);
+        let authority = super::profile_support::test_authority();
+        let binding = super::profile_support::binding_from(&authority);
+        let attempt = super::super::transactions::begin(&handler.transactions, &binding).unwrap();
+        let lifecycle = niralis_session::profile_supervisor_candidate::authority_lifecycle(&binding.connection_id, binding.connection_epoch, binding.request_id, attempt.identity().attempt_id);
+        assert_eq!(handle_login_with_mode_and_binding(&handler, "test".into(), "pw".into(), "session".into(), LaunchModeSelector::TrustedProfile { profile_id: "profile".into() }, Some(binding.clone()), None), session_unavailable());
+        let record: serde_json::Value = serde_json::from_slice(&std::fs::read(records.join(format!("{lifecycle}.json"))).unwrap()).unwrap();
+        assert_eq!(record["stage"], "reserved");
+        assert_eq!(record["capability_attempt"], true);
+        assert_eq!(record["admission_attempt_id"], attempt.identity().attempt_id);
+        assert_eq!(resolves.load(Ordering::SeqCst), 0);
+        assert!(attempt.ensure_pre_admission().is_err());
+    }
+}

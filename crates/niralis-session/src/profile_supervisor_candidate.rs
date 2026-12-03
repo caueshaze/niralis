@@ -139,7 +139,7 @@ pub struct Candidate { child: Child, socket: UnixDatagram, binding: AttemptBindi
 impl Drop for Candidate { fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); } }
 impl Candidate {
     pub fn pid(&self) -> u32 { self.child.id() }
-    /// Fixture-only: request a single durable reservation; an error or lost
+    /// Request a single durable reservation; an error or lost
     /// response is indeterminate and never releases the seat or ledger.
     pub fn reserve_profile(&mut self, binding: &AttemptBinding) -> io::Result<()> {
         self.require_alive()?;

@@ -64,6 +64,15 @@ where
             attempt: state.identity().attempt_id,
             generation,
         };
+        #[cfg(all(test, feature = "supervisor-test-fixtures"))]
+        if handler.profile_supervisor.fixture_authority_enabled() {
+            let op = niralis_session::next_cancel_operation_id();
+            if state.begin_operation(op).is_ok() {
+                let _ = handler.profile_supervisor.bind_once(supervisor_binding);
+                let _ = state.fail_operation_indeterminate(op);
+            }
+            return session_unavailable();
+        }
         if !handler.profile_supervisor.bind_once(supervisor_binding) || !handler.profile_supervisor.still_alive() {
             let _pre_backend = super::login_cancellation::PreBackendGuard(cancel);
             return session_unavailable();
