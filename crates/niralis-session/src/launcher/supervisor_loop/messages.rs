@@ -62,6 +62,13 @@ impl SupervisorLoopState {
                     registration_nonce,
                 ));
             }
+            WorkerSupervisorMessage::RevalidatePreparedScope {
+                seat, worker_id, worker_pid, session_pid, identity, registration_nonce, result,
+            } => {
+                let _ = result.send(self.revalidate_prepared_scope(
+                    &seat, &worker_id, worker_pid, session_pid, &identity, &registration_nonce,
+                ));
+            }
             WorkerSupervisorMessage::MarkPayloadRegistered {
                 seat,
                 worker_id,

@@ -12,6 +12,10 @@ pub(crate) trait LivePayloadBoundary: Send + fmt::Debug {
         None
     }
     fn leader_pid(&self) -> u32;
+    /// Revalidate the pinned lifecycle and live leader. Fixtures default to refusal.
+    fn verify_direct_peer_lifecycle(&self, _pid: u32) -> Result<(), SupervisorRecoveryError> {
+        Err(SupervisorRecoveryError::InvalidPayloadIdentity)
+    }
     fn recover_live_emergency(
         &mut self,
         worker_exit: ExitStatus,
@@ -36,6 +40,33 @@ impl LivePayloadBoundary for LinuxLivePayloadBoundary {
 
     fn leader_pid(&self) -> u32 {
         self.leader.pid
+    }
+
+    fn verify_direct_peer_lifecycle(&self, pid: u32) -> Result<(), SupervisorRecoveryError> {
+        let pidfd_is_live = || {
+            let mut pollfd = libc::pollfd {
+                fd: self.leader.pidfd.as_raw_fd(), events: libc::POLLIN, revents: 0,
+            };
+            // Any readiness, hangup, invalid descriptor or poll failure is not
+            // a live-identity proof.
+            unsafe { libc::poll(&mut pollfd, 1, 0) == 0 && pollfd.revents == 0 }
+        };
+        if pid == 0 || pid != self.leader.pid || !pidfd_is_live() {
+            return Err(SupervisorRecoveryError::InvalidPayloadIdentity);
+        }
+        self.pin.revalidate(false)?;
+        if read_pid_cgroup(pid)? != self.pin.control_group() {
+            return Err(SupervisorRecoveryError::InvalidPayloadIdentity);
+        }
+        let (uid, _) = read_process_credentials(pid)?;
+        if uid != self.pin.identity().expected_uid || !pidfd_is_live() {
+            return Err(SupervisorRecoveryError::InvalidPayloadIdentity);
+        }
+        self.pin.revalidate(false)?;
+        if !pidfd_is_live() {
+            return Err(SupervisorRecoveryError::InvalidPayloadIdentity);
+        }
+        Ok(())
     }
 
     fn object_path(&self) -> Option<&str> {
