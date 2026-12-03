@@ -22,6 +22,9 @@ impl SupervisorLoopState {
             || self.admission.current_generation(&binding.seat) != Some(binding.generation) {
             return Outcome::Unavailable;
         }
+        // No worker, including one whose caller timed out, may be in flight.
+        // Hold the fence before mutating the ledger; failure refuses admission.
+        let Ok(fence) = niralis_discovery::try_fence_profile_captures() else { return Outcome::Unavailable; };
         // Publish an indeterminate result before attempting any mutable work.
         self.profile_requests.insert(binding.lifecycle.clone(), (binding.clone(), Outcome::Indeterminate));
         let outcome = match self.reserve_seat_bound(binding.seat.clone(), binding.lifecycle.clone(), true, Some(binding.clone())) {
@@ -32,6 +35,9 @@ impl SupervisorLoopState {
             Err(ReserveFailure::NoEffects(_)) => Outcome::Unavailable,
             Err(ReserveFailure::Indeterminate) => Outcome::Indeterminate,
         };
+        if matches!(outcome, Outcome::Reserved | Outcome::Indeterminate) {
+            self.profile_capture_fences.insert(binding.lifecycle.clone(), fence);
+        } // proven no-effect failure drops the fence
         if let Some(entry) = self.profile_requests.get_mut(&binding.lifecycle) { entry.1 = outcome; }
         outcome
     }

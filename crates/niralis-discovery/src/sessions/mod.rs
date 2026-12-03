@@ -9,6 +9,7 @@ mod launch;
 mod prepared;
 mod profile;
 mod profile_budget;
+pub use profile_budget::{try_fence_profile_captures, ProfileCaptureFence};
 mod profile_catalog;
 mod profile_file;
 mod profile_identity;

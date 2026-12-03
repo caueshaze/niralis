@@ -14,6 +14,7 @@ vt-integration-tests = []
 libc.workspace = true
 libloading.workspace = true
 niralis-protocol.workspace = true
+niralis-discovery.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
