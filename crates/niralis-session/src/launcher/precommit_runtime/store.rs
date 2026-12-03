@@ -52,6 +52,7 @@ impl PreCommitRuntimeStore {
 
     /// Profile owner requires the existing exclusive store lock. Unknown or
     /// pre-existing records remain retained; no operation here publishes free.
+    #[cfg(feature = "supervisor-test-fixtures")]
     pub(crate) fn reserve_capability_exclusive(&mut self, lifecycle: &str, attempt: u64, seat: &str, generation: u64) -> io::Result<()> {
         if self.startup_quarantined || !self.records.is_empty() {
             return Err(io::Error::other("seat retained or recovery uncertain"));
