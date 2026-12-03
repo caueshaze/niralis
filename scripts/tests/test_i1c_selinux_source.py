@@ -14,7 +14,10 @@ class I1CPolicySourceTests(unittest.TestCase):
         default_contexts = (ROOT / "selinux/niralis.fc").read_text()
         for role in ("daemon", "supervisor", "launcher", "worker", "probe"):
             self.assertIn(f"type niralis_i1c_{role}_t;", policy)
-        self.assertFalse(re.search(r"^\s*(allow|type_transition|domain_auto_trans)\b", policy, re.M))
+        self.assertFalse(re.search(r"^\s*(type_transition|domain_auto_trans|domain_auto_transition_pattern)\b", policy, re.M))
+        self.assertIn("spec_domtrans_pattern(niralis_t, niralis_exec_t, niralis_i1c_probe_t)", policy)
+        self.assertIn("corecmd_bin_spec_domtrans(niralis_i1c_probe_t, unconfined_t)", policy)
+        self.assertNotIn("userdom_transition_login_userdomain(niralis_i1c_probe_t)", policy)
         self.assertFalse(any(line.strip() and not line.lstrip().startswith("#") for line in contexts.splitlines()))
         self.assertNotIn("niralis_i1c_probe_t", default_contexts)
         self.assertRegex(make, r"(?m)^all: \$\(POLICY\)\.pp$")
