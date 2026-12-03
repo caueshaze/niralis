@@ -143,7 +143,7 @@ pub struct AuthenticatedProfileRequest { binding: AttemptBinding }
 impl AuthenticatedProfileRequest {
     pub(crate) fn into_binding(self) -> AttemptBinding { self.binding }
 }
-pub struct Candidate { child: Child, socket: UnixDatagram, binding: AttemptBinding, uid: u32, gid: u32, authority_requested: bool }
+pub struct Candidate { child: Child, socket: UnixDatagram, binding: AttemptBinding, uid: u32, gid: u32, authority_requested: bool, authority_challenge: Option<[u8; 32]> }
 impl Drop for Candidate { fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); } }
 impl Candidate {
     pub fn pid(&self) -> u32 { self.child.id() }
@@ -158,7 +158,19 @@ impl Candidate {
         let reply = receive(&self.socket, self.child.id(), self.uid, self.gid)?;
         check(&reply, "reserve-request", &self.binding, &challenge)?;
         self.require_alive()?;
+        self.authority_challenge = Some(challenge);
         Ok(AuthenticatedProfileRequest { binding: self.binding.clone() })
+    }
+    /// Deliver the result to the same child. Failure is indeterminate; the
+    /// arbiter retains its seat authority independently of this handshake.
+    pub fn complete_authority(&mut self, outcome: ProfileReservationOutcome) -> io::Result<()> {
+        let challenge = self.authority_challenge.take().ok_or_else(denied)?;
+        self.require_alive()?;
+        let kind = match outcome { ProfileReservationOutcome::Reserved => "authority-reserved", ProfileReservationOutcome::Unavailable => "authority-unavailable", ProfileReservationOutcome::Indeterminate => "authority-indeterminate" };
+        send(&self.socket, &Frame { version: VERSION, kind: kind.into(), binding: self.binding.clone(), challenge })?;
+        let reply = receive(&self.socket, self.child.id(), self.uid, self.gid)?;
+        check(&reply, "authority-received", &self.binding, &challenge)?;
+        self.require_alive()
     }
     /// Request a single durable reservation; an error or lost
     /// response is indeterminate and never releases the seat or ledger.
@@ -413,7 +425,7 @@ impl UnboundCandidate {
         Ok(())
     })();
         result?;
-        Ok(Candidate { child: self.child.take().ok_or_else(denied)?, socket: self.socket.take().ok_or_else(denied)?, binding, uid, gid, authority_requested: false })
+        Ok(Candidate { child: self.child.take().ok_or_else(denied)?, socket: self.socket.take().ok_or_else(denied)?, binding, uid, gid, authority_requested: false, authority_challenge: None })
     }
 }
 
@@ -515,7 +527,11 @@ fn run_child(strict: bool) -> io::Result<()> {
     // daemon's existing arbiter is permitted to change seat or ledger state.
     let request = receive(&socket, parent as u32, peer.uid, peer.gid)?;
     check(&request, "request-authority", &hello.binding, &request.challenge)?;
-    send(&socket, &Frame { version: VERSION, kind: "reserve-request".into(), binding: hello.binding, challenge: request.challenge })?;
+    send(&socket, &Frame { version: VERSION, kind: "reserve-request".into(), binding: hello.binding.clone(), challenge: request.challenge })?;
+    let result = receive(&socket, parent as u32, peer.uid, peer.gid)?;
+    if !matches!(result.kind.as_str(), "authority-reserved" | "authority-unavailable" | "authority-indeterminate") { return Err(denied()); }
+    check(&result, &result.kind, &hello.binding, &request.challenge)?;
+    send(&socket, &Frame { version: VERSION, kind: "authority-received".into(), binding: hello.binding, challenge: request.challenge })?;
     let mut byte = [0u8; 1];
     let _ = socket.recv(&mut byte);
     Ok(())

@@ -230,6 +230,8 @@ fn authenticated_child_requests_authority_only_once() {
     let mut child = niralis_session::profile_supervisor_candidate::prestart_fixture(exe).unwrap().bind(b).unwrap();
     assert!(child.request_authority().is_ok());
     assert!(child.request_authority().is_err());
+    assert!(child.complete_authority(niralis_session::profile_supervisor_candidate::ProfileReservationOutcome::Indeterminate).is_ok());
+    assert!(child.complete_authority(niralis_session::profile_supervisor_candidate::ProfileReservationOutcome::Reserved).is_err());
 }
 
 #[test]
@@ -287,7 +289,10 @@ fn lost_profile_reply_is_idempotent_and_restart_keeps_seat_quarantined() {
     assert_eq!(launcher.reserve_authenticated_profile(second.request_authority().unwrap()), Outcome::Reserved);
     let mut altered = binding; altered.attempt += 1;
     let mut changed = changed.bind(altered).unwrap();
-    assert_eq!(launcher.reserve_authenticated_profile(changed.request_authority().unwrap()), Outcome::Unavailable);
+    let changed_request = changed.request_authority().unwrap();
+    assert_eq!(unsafe { libc::kill(second.pid() as i32, libc::SIGKILL) }, 0);
+    assert!(second.complete_authority(Outcome::Reserved).is_err());
+    assert_eq!(launcher.reserve_authenticated_profile(changed_request), Outcome::Unavailable);
     assert!(!launcher.fixture_reserve_traditional("seat0", "traditional-before-restart"));
     drop(changed); drop(second); drop(launcher);
     let restarted = WorkerSessionLauncher::new_profile_arbiter_fixture(options()).unwrap();

@@ -81,7 +81,8 @@ where
             let operation = niralis_session::next_cancel_operation_id();
             if state.begin_operation(operation).is_ok() {
                 if let Some(request) = handler.profile_supervisor.request_authority() {
-                    let _outcome = handler.login_backend.reserve_authenticated_profile(request);
+                    let outcome = handler.login_backend.reserve_authenticated_profile(request);
+                    let _ = handler.profile_supervisor.complete_authority(outcome);
                 }
                 // No transfer or release proof exists yet, including on a
                 // lost reply or child death; do not publish completion/free.
