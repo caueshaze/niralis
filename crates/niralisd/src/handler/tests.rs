@@ -14,3 +14,5 @@ mod profile_transfer_barriers;
 mod daemon_cancellation;
 
 mod traditional_cancel_barriers;
+
+mod profile_pre_capture_guard;

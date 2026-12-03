@@ -8,7 +8,9 @@ use super::profile_support::{
 };
 use super::support::{CountingLoginBackend, StubUserDirectory};
 use crate::config::Config;
-use crate::handler::login::{handle_login_with_mode_and_binding, session_unavailable};
+// Exercise the existing post-preflight transaction contracts directly; the
+// real profile entry is independently tested to fail before resolution.
+use crate::handler::login::{handle_login_after_supervisor_preflight_for_test as handle_login_with_mode_and_binding, session_unavailable};
 use crate::handler::{DaemonHandler, RequestHandler};
 use crate::login_backend::LoginBackendError;
 

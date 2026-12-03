@@ -105,3 +105,18 @@ fn prestarted_child_binds_attempt_after_descriptor_is_opened() {
     let mut child = unbound.bind(binding).unwrap();
     assert!(child.require_alive().is_ok());
 }
+
+#[test]
+fn real_child_rejects_incompatible_preflight_version() {
+    assert!(niralis_session::profile_supervisor_candidate::prestart_wrong_version_fixture(
+        Path::new(env!("CARGO_BIN_EXE_fixture-profile-supervisor-candidate"))).is_err());
+}
+
+#[test]
+fn prestarted_child_death_refuses_binding() {
+    let pending = niralis_session::profile_supervisor_candidate::prestart_fixture(
+        Path::new(env!("CARGO_BIN_EXE_fixture-profile-supervisor-candidate"))).unwrap();
+    assert_eq!(unsafe { libc::kill(pending.pid().unwrap() as i32, libc::SIGKILL) }, 0);
+    let b = AttemptBinding { seat: "seat0".into(), lifecycle: "dead-prestart".into(), attempt: 49, generation: 5 };
+    assert!(pending.bind(b).is_err());
+}

@@ -213,7 +213,7 @@ fn require_supervisor_domain(pid: u32) -> io::Result<()> {
 }
 
 #[cfg(feature = "supervisor-test-fixtures")]
-fn prestart(path: &Path, uid: u32, gid: u32, strict: bool) -> io::Result<UnboundCandidate> {
+fn prestart(path: &Path, uid: u32, gid: u32, strict: bool, wrong_version: bool) -> io::Result<UnboundCandidate> {
     if !path.is_absolute() { return Err(denied()); }
     let (parent, child_socket) = UnixDatagram::pair()?;
     enable_credentials(&parent)?; enable_credentials(&child_socket)?;
@@ -233,7 +233,28 @@ fn prestart(path: &Path, uid: u32, gid: u32, strict: bool) -> io::Result<Unbound
     }); }
     let process = command.spawn()?;
     drop(child_socket);
-    Ok(UnboundCandidate { child: Some(process), socket: Some(parent), uid, gid, strict })
+    let mut candidate = UnboundCandidate { child: Some(process), socket: Some(parent), uid, gid, strict };
+    // Authenticate the actual child before returning the pre-capture handle.
+    // The later binding is a separate phase once an admission attempt exists.
+    let binding = bootstrap_binding();
+    let mut challenge = [0u8; 32];
+    if unsafe { libc::getrandom(challenge.as_mut_ptr().cast(), challenge.len(), 0) } != challenge.len() as isize { return Err(denied()); }
+    let child = candidate.child.as_mut().ok_or_else(denied)?;
+    let socket = candidate.socket.as_ref().ok_or_else(denied)?;
+    send(socket, &Frame { version: if wrong_version { VERSION + 1 } else { VERSION }, kind: "preflight".into(), binding: binding.clone(), challenge })?;
+    let response = receive(socket, child.id(), uid, gid)?;
+    check(&response, "preflight-ready", &binding, &challenge)?;
+    if strict {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", child.id()))?;
+        if status.len() > 65536 || !strict_status_ok(&status, uid, gid) { return Err(denied()); }
+        require_supervisor_domain(child.id())?;
+    }
+    if child.try_wait()?.is_some() { return Err(denied()); }
+    Ok(candidate)
+}
+
+fn bootstrap_binding() -> AttemptBinding {
+    AttemptBinding { seat: "preflight".into(), lifecycle: "preflight".into(), attempt: 1, generation: 1 }
 }
 
 pub struct UnboundCandidate { child: Option<Child>, socket: Option<UnixDatagram>, uid: u32, gid: u32, strict: bool }
@@ -241,6 +262,7 @@ impl Drop for UnboundCandidate {
     fn drop(&mut self) { if let Some(child) = self.child.as_mut() { let _ = child.kill(); let _ = child.wait(); } }
 }
 impl UnboundCandidate {
+    pub fn pid(&self) -> io::Result<u32> { Ok(self.child.as_ref().ok_or_else(denied)?.id()) }
     /// Bind only after admission exists; this message contains metadata, no FD.
     pub fn bind(mut self, binding: AttemptBinding) -> io::Result<Candidate> {
         if !binding.valid() { return Err(denied()); }
@@ -269,16 +291,21 @@ impl UnboundCandidate {
 /// Fixture must be started before capture; this API cannot prove the caller's
 /// global FD state and is deliberately not connected to production admission.
 pub fn prestart_fixture(path: &Path) -> io::Result<UnboundCandidate> {
-    prestart(path, unsafe { libc::geteuid() }, unsafe { libc::getegid() }, false)
+    prestart(path, unsafe { libc::geteuid() }, unsafe { libc::getegid() }, false, false)
+}
+
+/// Exercise a protocol-version mismatch using the actual fixture child.
+pub fn prestart_wrong_version_fixture(path: &Path) -> io::Result<UnboundCandidate> {
+    prestart(path, unsafe { libc::geteuid() }, unsafe { libc::getegid() }, false, true)
 }
 
 fn spawn(path: &Path, binding: AttemptBinding, uid: u32, gid: u32, strict: bool) -> io::Result<Candidate> {
     if !binding.valid() { return Err(denied()); }
-    prestart(path, uid, gid, strict)?.bind(binding)
+    prestart(path, uid, gid, strict, false)?.bind(binding)
 }
 
 /// Entrypoint for the fixture subprocess. The inherited socket is the only
-/// non-stdio descriptor; every request other than one hello is rejected.
+/// non-stdio descriptor; only preflight then one binding hello are accepted.
 #[cfg(feature = "supervisor-test-fixtures")]
 pub fn run_fixture_child() -> io::Result<()> {
     let socket = unsafe { UnixDatagram::from_raw_fd(3) };
@@ -299,6 +326,9 @@ pub fn run_fixture_child() -> io::Result<()> {
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     if unsafe { libc::getsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut peer as *mut libc::ucred).cast(), &mut len) } != 0
         || len as usize != std::mem::size_of::<libc::ucred>() || peer.pid != parent { return Err(denied()); }
+    let preflight = receive(&socket, parent as u32, peer.uid, peer.gid)?;
+    if preflight.version != VERSION || preflight.kind != "preflight" || preflight.binding != bootstrap_binding() { return Err(denied()); }
+    send(&socket, &Frame { version: VERSION, kind: "preflight-ready".into(), binding: preflight.binding, challenge: preflight.challenge })?;
     let hello = receive(&socket, parent as u32, peer.uid, peer.gid)?;
     if hello.version != VERSION || hello.kind != "hello" || !hello.binding.valid() { return Err(denied()); }
     send(&socket, &Frame { version: VERSION, kind: "ready".into(), binding: hello.binding, challenge: hello.challenge })?;
