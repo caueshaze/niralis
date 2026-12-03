@@ -11,6 +11,21 @@ policy_module(niralis_i1c_probe, 0.1.0)
 # Resolve the target policy/MLS, role mapping and least-privilege interfaces,
 # then verify the whole linked policy before authorizing any transfer.
 
+# Reserved, separate types only. No transition or access is granted; the
+# effective linked policy must be audited before these domains can be used.
+type niralis_i1c_daemon_t;
+domain_type(niralis_i1c_daemon_t)
+role system_r types niralis_i1c_daemon_t;
+type niralis_i1c_supervisor_t;
+domain_type(niralis_i1c_supervisor_t)
+role system_r types niralis_i1c_supervisor_t;
+type niralis_i1c_launcher_t;
+domain_type(niralis_i1c_launcher_t)
+role system_r types niralis_i1c_launcher_t;
+type niralis_i1c_worker_t;
+domain_type(niralis_i1c_worker_t)
+role system_r types niralis_i1c_worker_t;
+
 type niralis_i1c_probe_t;
 domain_type(niralis_i1c_probe_t)
 role system_r types niralis_i1c_probe_t;
