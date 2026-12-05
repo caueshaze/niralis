@@ -19,12 +19,13 @@ impl AttachedPrecommitRuntime {
     fn mark_direct_transfer_possible(
         &mut self,
         attempt: crate::attempt_cancel::AttemptCancelIdentity,
+        transfer: CapabilityDisposalBinding,
     ) -> Result<(), SessionError> {
         self.binding = self
             .store
             .lock()
             .map_err(|_| SessionError::PersistentRecoveryUnavailable)?
-            .mark_disposal_required(self.binding.clone(), attempt)
+            .mark_disposal_required(self.binding.clone(), attempt, transfer)
             .map_err(|_| SessionError::PersistentRecoveryUnavailable)?;
         Ok(())
     }
@@ -1290,11 +1291,12 @@ impl AdmissionLease {
     pub(in crate::launcher) fn mark_direct_transfer_possible(
         &mut self,
         attempt: crate::attempt_cancel::AttemptCancelIdentity,
+        transfer: CapabilityDisposalBinding,
     ) -> Result<(), SessionError> {
         self.precommit_runtime
             .as_mut()
             .ok_or(SessionError::PersistentRecoveryUnavailable)?
-            .mark_direct_transfer_possible(attempt)
+            .mark_direct_transfer_possible(attempt, transfer)
     }
 
     #[allow(dead_code)]

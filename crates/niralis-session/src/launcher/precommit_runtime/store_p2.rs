@@ -96,6 +96,7 @@ impl PreCommitRuntimeStore {
             profile_request,
             disposal_required: false,
             disposal_request_id: None,
+            disposal_transfer: None,
             disposal_proof: None,
         };
         validate_record(&record)?;
