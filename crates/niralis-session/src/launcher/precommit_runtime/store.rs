@@ -12,3 +12,4 @@ impl Drop for PreCommitRuntimeStore {
 }
 
 include!("store_p2.rs");
+include!("store_disposal.rs");

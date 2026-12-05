@@ -37,11 +37,12 @@ pub struct NoExecutableCapturedProof {
 /// deliberately distinguishes local handles, both exclusive socket ends, the
 /// SCM_RIGHTS queue, and every process that could carry the capability.
 /// It is an input to the proof evaluator, never a receipt from the peer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg(test)]
 #[allow(dead_code)]
 pub(crate) struct DirectCapabilityDisposalFacts {
     pub(crate) attempt: AttemptCancelIdentity,
+    pub(crate) scope: crate::profile_supervisor_candidate::AttemptBinding,
     pub(crate) binding: [u8; 32],
     pub(crate) verity_digest: [u8; 32],
     pub(crate) probe_pid: u32,
@@ -56,13 +57,23 @@ pub(crate) struct DirectCapabilityDisposalFacts {
 /// Non-clonable witness for complete direct-transfer disposal. A successful
 /// probe exec is not rollback disposal and cannot produce this witness.
 #[derive(Debug)]
-#[cfg(test)]
+// No production constructor exists while the effective no-export boundary is
+// not established. Keep the typed consumer available for the gated handoff.
 #[allow(dead_code)]
 pub(crate) struct DirectCapabilityDisposalProof {
     attempt: AttemptCancelIdentity,
+    scope: crate::profile_supervisor_candidate::AttemptBinding,
     binding: [u8; 32],
     verity_digest: [u8; 32],
     probe_pid: u32,
+}
+
+impl DirectCapabilityDisposalProof {
+    pub(crate) fn attempt(&self) -> AttemptCancelIdentity { self.attempt }
+    pub(crate) fn scope(&self) -> &crate::profile_supervisor_candidate::AttemptBinding { &self.scope }
+    pub(crate) fn binding(&self) -> [u8; 32] { self.binding }
+    pub(crate) fn verity_digest(&self) -> [u8; 32] { self.verity_digest }
+    pub(crate) fn probe_pid(&self) -> u32 { self.probe_pid }
 }
 
 #[cfg(test)]
@@ -70,6 +81,8 @@ pub(crate) struct DirectCapabilityDisposalProof {
 impl DirectCapabilityDisposalFacts {
     pub(crate) fn prove(self) -> Result<DirectCapabilityDisposalProof, AttemptCancelError> {
         if self.attempt.request_id == 0 || self.attempt.attempt_id == 0 || self.probe_pid == 0
+            || self.scope.attempt != self.attempt.attempt_id
+            || self.scope.seat.is_empty() || self.scope.lifecycle.is_empty() || self.scope.generation == 0
             || !self.local_reference_closed
             || !self.launcher_endpoint_exclusive_and_closed
             || !self.probe_endpoint_exclusive_and_closed
@@ -80,7 +93,7 @@ impl DirectCapabilityDisposalFacts {
             return Err(AttemptCancelError::InvalidTransition);
         }
         Ok(DirectCapabilityDisposalProof {
-            attempt: self.attempt, binding: self.binding,
+            attempt: self.attempt, scope: self.scope, binding: self.binding,
             verity_digest: self.verity_digest, probe_pid: self.probe_pid,
         })
     }
@@ -93,6 +106,19 @@ impl NoExecutableCapturedProof {
 }
 
 impl AttemptCancelState {
+    #[cfg(test)]
+    pub(crate) fn fixture_mark_direct_transfer_uncertain(
+        &self,
+        binding: [u8; 32],
+        verity_digest: [u8; 32],
+        probe_pid: u32,
+    ) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.remote_executable_unconfirmed = true;
+        inner.direct_executable_unconfirmed = true;
+        inner.direct_disposal_binding = Some(DirectCapabilityBinding { binding, verity_digest, probe_pid });
+    }
+
     /// Consume a complete disposal witness for this exact attempt and the
     /// transfer that was marked uncertain before sendmsg. This is the only
     /// rollback transition that clears the direct-transfer uncertainty.
@@ -102,15 +128,15 @@ impl AttemptCancelState {
         &self,
         proof: DirectCapabilityDisposalProof,
     ) -> Result<(), AttemptCancelError> {
-        if proof.attempt != self.identity { return Err(AttemptCancelError::IdentityMismatch); }
+        if proof.attempt() != self.identity { return Err(AttemptCancelError::IdentityMismatch); }
         let mut x = self.inner.lock().map_err(|_| AttemptCancelError::Terminal)?;
         let transfer = x.direct_disposal_binding.ok_or(AttemptCancelError::InvalidTransition)?;
         if !x.direct_executable_unconfirmed || !x.remote_executable_unconfirmed
             || x.pending_executable.is_some()
             || !matches!(x.phase, AttemptCancelPhase::CancelRequested | AttemptCancelPhase::CancelAccepted | AttemptCancelPhase::RecoveryInFlight)
-            || transfer.binding != proof.binding
-            || transfer.verity_digest != proof.verity_digest
-            || (transfer.probe_pid != 0 && transfer.probe_pid != proof.probe_pid)
+            || transfer.binding != proof.binding()
+            || transfer.verity_digest != proof.verity_digest()
+            || (transfer.probe_pid != 0 && transfer.probe_pid != proof.probe_pid())
         { return Err(AttemptCancelError::IdentityMismatch); }
         x.direct_executable_unconfirmed = false;
         x.remote_executable_unconfirmed = false;

@@ -22,24 +22,6 @@ impl PreCommitRuntimeStore {
         };
         let records = self.records.values().cloned().collect::<Vec<_>>();
         for record in records {
-            // A worker PID or ledger entry alone does not prove that no other
-            // process still has an executable capability. Retain the durable
-            // record and block admission until a future authoritative policy.
-            if record.capability_attempt {
-                self.startup_quarantined_seats.insert(record.seat.clone());
-                summary.quarantined += 1;
-                continue;
-            }
-            if record.boot_id != current_boot {
-                summary.cleared +=
-                    usize::from(self.remove_record_by_id(&record.lifecycle_id).is_ok());
-                if !self.records.contains_key(&record.lifecycle_id) {
-                    continue;
-                }
-                self.startup_quarantined = true;
-                summary.quarantined += 1;
-                continue;
-            }
             if record.handoff_committed {
                 if !exact_a3_record_exists(ledger, &record) {
                     self.startup_quarantined_seats.insert(record.seat.clone());
@@ -52,6 +34,33 @@ impl PreCommitRuntimeStore {
                     self.startup_quarantined_seats.insert(record.seat.clone());
                     summary.quarantined += 1;
                 }
+                continue;
+            }
+            // A worker PID or ledger entry alone does not prove that no other
+            // process still has an executable capability. Retain the durable
+            // record and block admission until a future authoritative policy.
+            if record.capability_attempt {
+                if self.has_reconstructible_disposal_proof(&record) {
+                    if self.remove_record_by_id(&record.lifecycle_id).is_ok() {
+                        summary.cleared += 1;
+                    } else {
+                        self.startup_quarantined_seats.insert(record.seat.clone());
+                        summary.quarantined += 1;
+                    }
+                    continue;
+                }
+                self.startup_quarantined_seats.insert(record.seat.clone());
+                summary.quarantined += 1;
+                continue;
+            }
+            if record.boot_id != current_boot {
+                summary.cleared +=
+                    usize::from(self.remove_record_by_id(&record.lifecycle_id).is_ok());
+                if !self.records.contains_key(&record.lifecycle_id) {
+                    continue;
+                }
+                self.startup_quarantined = true;
+                summary.quarantined += 1;
                 continue;
             }
             match inspect_worker_identity(&record) {

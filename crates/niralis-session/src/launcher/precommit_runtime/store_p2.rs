@@ -94,6 +94,9 @@ impl PreCommitRuntimeStore {
             handoff_committed: false,
             capability_attempt,
             profile_request,
+            disposal_required: false,
+            disposal_request_id: None,
+            disposal_proof: None,
         };
         validate_record(&record)?;
         self.commit(record.clone())?;

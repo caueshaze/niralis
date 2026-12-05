@@ -13,6 +13,36 @@ struct AttachedPrecommitRuntime {
 }
 
 impl AttachedPrecommitRuntime {
+    // This entry point remains dormant until a verified no-export producer is
+    // connected to the direct-probe lifecycle.
+    #[allow(dead_code)]
+    fn mark_direct_transfer_possible(
+        &mut self,
+        attempt: crate::attempt_cancel::AttemptCancelIdentity,
+    ) -> Result<(), SessionError> {
+        self.binding = self
+            .store
+            .lock()
+            .map_err(|_| SessionError::PersistentRecoveryUnavailable)?
+            .mark_disposal_required(self.binding.clone(), attempt)
+            .map_err(|_| SessionError::PersistentRecoveryUnavailable)?;
+        Ok(())
+    }
+
+    #[allow(dead_code)]
+    fn persist_direct_disposal_proof(
+        &mut self,
+        proof: &crate::attempt_cancel::DirectCapabilityDisposalProof,
+    ) -> Result<(), SessionError> {
+        self.binding = self
+            .store
+            .lock()
+            .map_err(|_| SessionError::PersistentRecoveryUnavailable)?
+            .persist_disposal_proof(self.binding.clone(), proof)
+            .map_err(|_| SessionError::PersistentRecoveryUnavailable)?;
+        Ok(())
+    }
+
     fn remove(&self) -> Result<(), SessionError> {
         self.store
             .lock()
@@ -1254,6 +1284,28 @@ impl AdmissionLease {
         }
         self.precommit_runtime = Some(AttachedPrecommitRuntime { binding, store });
         Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub(in crate::launcher) fn mark_direct_transfer_possible(
+        &mut self,
+        attempt: crate::attempt_cancel::AttemptCancelIdentity,
+    ) -> Result<(), SessionError> {
+        self.precommit_runtime
+            .as_mut()
+            .ok_or(SessionError::PersistentRecoveryUnavailable)?
+            .mark_direct_transfer_possible(attempt)
+    }
+
+    #[allow(dead_code)]
+    pub(in crate::launcher) fn persist_direct_disposal_proof(
+        &mut self,
+        proof: &crate::attempt_cancel::DirectCapabilityDisposalProof,
+    ) -> Result<(), SessionError> {
+        self.precommit_runtime
+            .as_mut()
+            .ok_or(SessionError::PersistentRecoveryUnavailable)?
+            .persist_direct_disposal_proof(proof)
     }
 
     pub(in crate::launcher) fn record_profile_capture_intent(

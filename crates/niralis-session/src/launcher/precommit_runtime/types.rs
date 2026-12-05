@@ -5,6 +5,7 @@ use std::path::PathBuf;
 pub(crate) const PRECOMMIT_FORMAT_VERSION: u32 = 1;
 pub(crate) const CAPABILITY_PRECOMMIT_FORMAT_VERSION: u32 = 2;
 pub(crate) const PROFILE_REQUEST_FORMAT_VERSION: u32 = 3;
+pub(crate) const CAPABILITY_DISPOSAL_FORMAT_VERSION: u32 = 4;
 pub(crate) const MAX_PRECOMMIT_RECORD_BYTES: u64 = 32 * 1024;
 pub(crate) const DEFAULT_PRECOMMIT_RUNTIME_DIR: &str = "/run/niralis-admission/records";
 pub(crate) const DEFAULT_PRECOMMIT_RUNTIME_LOCK: &str = "/run/niralis-admission/admission.lock";
@@ -33,6 +34,32 @@ pub(crate) struct PreCommitRuntimeRecord {
     pub(crate) capability_attempt: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) profile_request: Option<crate::profile_supervisor_candidate::AttemptBinding>,
+    #[serde(default)]
+    pub(crate) disposal_required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) disposal_request_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) disposal_proof: Option<CapabilityDisposalEvidence>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CapabilityDisposalEvidence {
+    pub(crate) request_id: u64,
+    pub(crate) attempt_id: u64,
+    pub(crate) scope: crate::profile_supervisor_candidate::AttemptBinding,
+    pub(crate) binding: [u8; 32],
+    pub(crate) verity_digest: [u8; 32],
+    pub(crate) probe_pid: u32,
+    pub(crate) worker_pid: u32,
+    pub(crate) worker_starttime: u64,
+    pub(crate) worker_executable: (u64, u64),
+    pub(crate) boot_id: String,
+    pub(crate) local_reference_closed: bool,
+    pub(crate) both_exclusive_endpoints_closed: bool,
+    pub(crate) queued_references_discarded: bool,
+    pub(crate) probe_and_carriers_terminated: bool,
+    pub(crate) no_export_invariant_held: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
