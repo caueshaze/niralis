@@ -47,9 +47,40 @@ pub(crate) struct PreCommitRuntimeRecord {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CapabilityDisposalBinding {
-    pub(crate) binding: [u8; 32],
-    pub(crate) verity_digest: [u8; 32],
-    pub(crate) probe_pid: u32,
+    binding: [u8; 32],
+    verity_digest: [u8; 32],
+    probe_pid: u32,
+}
+
+impl CapabilityDisposalBinding {
+    #[cfg(test)]
+    pub(crate) fn fixture(binding: [u8; 32], verity_digest: [u8; 32], probe_pid: u32) -> Self {
+        Self {
+            binding,
+            verity_digest,
+            probe_pid,
+        }
+    }
+
+    pub(crate) fn binding(&self) -> [u8; 32] {
+        self.binding
+    }
+    pub(crate) fn verity_digest(&self) -> [u8; 32] {
+        self.verity_digest
+    }
+    pub(crate) fn probe_pid(&self) -> u32 {
+        self.probe_pid
+    }
+    pub(crate) fn matches(
+        &self,
+        binding: [u8; 32],
+        verity_digest: [u8; 32],
+        probe_pid: u32,
+    ) -> bool {
+        self.binding == binding
+            && self.verity_digest == verity_digest
+            && self.probe_pid == probe_pid
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

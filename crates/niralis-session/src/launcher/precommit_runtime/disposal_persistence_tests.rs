@@ -35,11 +35,9 @@ fn complete_disposal_proof_is_persisted_and_reconstructed_before_admission_unqua
         .mark_disposal_required(
             binding,
             identity,
-            crate::launcher::precommit_runtime::CapabilityDisposalBinding {
-                binding: [3; 32],
-                verity_digest: [7; 32],
-                probe_pid: 4242,
-            },
+            crate::launcher::precommit_runtime::CapabilityDisposalBinding::fixture(
+                [3; 32], [7; 32], 4242,
+            ),
         )
         .unwrap();
     let (cancel, _) = crate::AttemptCancelState::new(identity);
@@ -114,11 +112,9 @@ fn incomplete_disposal_evidence_keeps_record_and_seat_quarantined_after_restart(
         .mark_disposal_required(
             binding,
             identity,
-            crate::launcher::precommit_runtime::CapabilityDisposalBinding {
-                binding: [3; 32],
-                verity_digest: [7; 32],
-                probe_pid: 4242,
-            },
+            crate::launcher::precommit_runtime::CapabilityDisposalBinding::fixture(
+                [3; 32], [7; 32], 4242,
+            ),
         )
         .unwrap();
     let (cancel, _) = crate::AttemptCancelState::new(identity);
@@ -188,11 +184,9 @@ fn disposal_proof_with_different_request_identity_is_rejected() {
         .mark_disposal_required(
             binding,
             persisted_identity,
-            crate::launcher::precommit_runtime::CapabilityDisposalBinding {
-                binding: [3; 32],
-                verity_digest: [7; 32],
-                probe_pid: 4242,
-            },
+            crate::launcher::precommit_runtime::CapabilityDisposalBinding::fixture(
+                [3; 32], [7; 32], 4242,
+            ),
         )
         .unwrap();
     let mismatched_identity = crate::AttemptCancelIdentity::new(10, scope.attempt).unwrap();

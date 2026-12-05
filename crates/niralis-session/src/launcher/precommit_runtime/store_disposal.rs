@@ -12,9 +12,9 @@ impl PreCommitRuntimeStore {
             || binding.record.worker_pid.is_none()
             || attempt.request_id == 0
             || attempt.attempt_id != binding.record.admission_attempt_id
-            || transfer.binding == [0; 32]
-            || transfer.verity_digest == [0; 32]
-            || transfer.probe_pid == 0
+            || transfer.binding() == [0; 32]
+            || transfer.verity_digest() == [0; 32]
+            || transfer.probe_pid() == 0
         {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "disposal authority unavailable"));
         }
@@ -42,10 +42,8 @@ impl PreCommitRuntimeStore {
             || binding.record.handoff_committed
             || proof.attempt().request_id == 0
             || Some(proof.attempt().request_id) != binding.record.disposal_request_id
-            || binding.record.disposal_transfer != Some(CapabilityDisposalBinding {
-                binding: proof.binding(),
-                verity_digest: proof.verity_digest(),
-                probe_pid: proof.probe_pid(),
+            || binding.record.disposal_transfer.is_none_or(|transfer| {
+                !transfer.matches(proof.binding(), proof.verity_digest(), proof.probe_pid())
             })
             || proof.attempt().attempt_id != binding.record.admission_attempt_id
             || proof.scope() != request
@@ -91,10 +89,8 @@ impl PreCommitRuntimeStore {
             && record.disposal_proof.as_ref().is_some_and(|proof| {
                 record.profile_request.as_ref() == Some(&proof.scope)
                     && Some(proof.request_id) == record.disposal_request_id
-                    && record.disposal_transfer == Some(CapabilityDisposalBinding {
-                        binding: proof.binding,
-                        verity_digest: proof.verity_digest,
-                        probe_pid: proof.probe_pid,
+                    && record.disposal_transfer.is_some_and(|transfer| {
+                        transfer.matches(proof.binding, proof.verity_digest, proof.probe_pid)
                     })
                     && proof.attempt_id == record.admission_attempt_id
                     && proof.scope.attempt == proof.attempt_id
@@ -121,9 +117,9 @@ pub(super) fn disposal_record_invalid(record: &PreCommitRuntimeRecord) -> bool {
         || record.disposal_required != record.disposal_transfer.is_some()
         || record.disposal_request_id == Some(0)
         || record.disposal_transfer.is_some_and(|transfer| {
-            transfer.binding == [0; 32]
-                || transfer.verity_digest == [0; 32]
-                || transfer.probe_pid == 0
+            transfer.binding() == [0; 32]
+                || transfer.verity_digest() == [0; 32]
+                || transfer.probe_pid() == 0
         })
     {
         return true;
@@ -137,10 +133,8 @@ pub(super) fn disposal_record_invalid(record: &PreCommitRuntimeRecord) -> bool {
             let scope = record.profile_request.as_ref();
             proof.request_id == 0
                 || Some(proof.request_id) != record.disposal_request_id
-                || record.disposal_transfer != Some(CapabilityDisposalBinding {
-                    binding: proof.binding,
-                    verity_digest: proof.verity_digest,
-                    probe_pid: proof.probe_pid,
+                || record.disposal_transfer.is_none_or(|transfer| {
+                    !transfer.matches(proof.binding, proof.verity_digest, proof.probe_pid)
                 })
                 || proof.attempt_id == 0
                 || proof.attempt_id != record.admission_attempt_id
