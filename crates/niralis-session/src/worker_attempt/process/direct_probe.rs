@@ -12,9 +12,17 @@ impl DirectProbeListener {
     fn bind(binding: [u8; 32]) -> Result<Self, SessionError> {
         use std::os::linux::net::SocketAddrExt;
         let mut nonce = [0u8; 32];
-        if unsafe { libc::getrandom(nonce.as_mut_ptr().cast(), nonce.len(), 0) }
-            != nonce.len() as isize
-        {
+        let random_bytes = unsafe { libc::getrandom(nonce.as_mut_ptr().cast(), nonce.len(), 0) };
+        if random_bytes != nonce.len() as isize {
+            let error = std::io::Error::last_os_error();
+            tracing::error!(
+                operation = "getrandom",
+                requested = nonce.len(),
+                returned = random_bytes,
+                errno = ?error.raw_os_error(),
+                error = %error,
+                "failed to prepare direct-probe listener"
+            );
             return Err(SessionError::WorkerSpawnFailed);
         }
         let name = format!(
@@ -22,12 +30,32 @@ impl DirectProbeListener {
             nonce.iter().map(|b| format!("{b:02x}")).collect::<String>()
         );
         let address = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())
-            .map_err(|_| SessionError::WorkerSpawnFailed)?;
-        let listener = std::os::unix::net::UnixListener::bind_addr(&address)
-            .map_err(|_| SessionError::WorkerSpawnFailed)?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|_| SessionError::WorkerSpawnFailed)?;
+            .map_err(|error| {
+                tracing::error!(
+                    operation = "abstract_address",
+                    error = %error,
+                    "failed to prepare direct-probe listener"
+                );
+                SessionError::WorkerSpawnFailed
+            })?;
+        let listener = std::os::unix::net::UnixListener::bind_addr(&address).map_err(|error| {
+            tracing::error!(
+                operation = "bind_abstract_unix_listener",
+                errno = ?error.raw_os_error(),
+                error = %error,
+                "failed to prepare direct-probe listener"
+            );
+            SessionError::WorkerSpawnFailed
+        })?;
+        listener.set_nonblocking(true).map_err(|error| {
+            tracing::error!(
+                operation = "set_nonblocking",
+                errno = ?error.raw_os_error(),
+                error = %error,
+                "failed to prepare direct-probe listener"
+            );
+            SessionError::WorkerSpawnFailed
+        })?;
         Ok(Self {
             listener,
             name,
