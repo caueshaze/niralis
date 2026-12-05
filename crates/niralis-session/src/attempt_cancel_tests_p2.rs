@@ -178,6 +178,10 @@
         state.request_cancel();
         let incomplete = DirectCapabilityDisposalFacts {
             attempt: identity, binding: [5; 32], verity_digest: [8; 32], probe_pid: 4242,
+            scope: crate::profile_supervisor_candidate::AttemptBinding {
+                seat: "seat0".into(), lifecycle: "fixture-lifecycle".into(),
+                attempt: identity.attempt_id, generation: 2,
+            },
             local_reference_closed: true,
             launcher_endpoint_exclusive_and_closed: true,
             probe_endpoint_exclusive_and_closed: true,
@@ -185,12 +189,12 @@
             exact_probe_and_carriers_terminated: true,
             no_export_invariant_held: true,
         };
-        assert!(incomplete.prove().is_err());
-        assert!(DirectCapabilityDisposalFacts { no_export_invariant_held: false, queued_references_discarded: true, ..incomplete }.prove().is_err());
-        assert!(DirectCapabilityDisposalFacts { launcher_endpoint_exclusive_and_closed: false, queued_references_discarded: true, ..incomplete }.prove().is_err());
-        assert!(DirectCapabilityDisposalFacts { probe_endpoint_exclusive_and_closed: false, queued_references_discarded: true, ..incomplete }.prove().is_err());
-        assert!(DirectCapabilityDisposalFacts { exact_probe_and_carriers_terminated: false, queued_references_discarded: true, ..incomplete }.prove().is_err());
-        assert!(DirectCapabilityDisposalFacts { local_reference_closed: false, queued_references_discarded: true, ..incomplete }.prove().is_err());
+        assert!(incomplete.clone().prove().is_err());
+        assert!(DirectCapabilityDisposalFacts { no_export_invariant_held: false, queued_references_discarded: true, ..incomplete.clone() }.prove().is_err());
+        assert!(DirectCapabilityDisposalFacts { launcher_endpoint_exclusive_and_closed: false, queued_references_discarded: true, ..incomplete.clone() }.prove().is_err());
+        assert!(DirectCapabilityDisposalFacts { probe_endpoint_exclusive_and_closed: false, queued_references_discarded: true, ..incomplete.clone() }.prove().is_err());
+        assert!(DirectCapabilityDisposalFacts { exact_probe_and_carriers_terminated: false, queued_references_discarded: true, ..incomplete.clone() }.prove().is_err());
+        assert!(DirectCapabilityDisposalFacts { local_reference_closed: false, queued_references_discarded: true, ..incomplete.clone() }.prove().is_err());
         drop(receiver); // closing the synthetic endpoint discards its queued SCM_RIGHTS ref
         let proof = DirectCapabilityDisposalFacts { queued_references_discarded: true, ..incomplete }
             .prove().unwrap();

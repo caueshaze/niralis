@@ -4,7 +4,9 @@ type CancelHookSlot = Mutex<Option<Box<dyn FnOnce() + Send>>>;
 #[cfg(any(test, feature = "supervisor-test-fixtures"))]
 #[derive(Default)]
 struct LauncherCancelTestHooks {
+    #[cfg(test)]
     reserve_in_flight: CancelHookSlot,
+    #[cfg(test)]
     post_reserve: CancelHookSlot,
     pre_commit: CancelHookSlot,
     #[cfg(feature = "supervisor-test-fixtures")]

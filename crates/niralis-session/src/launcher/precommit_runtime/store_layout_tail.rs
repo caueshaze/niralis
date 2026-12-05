@@ -11,6 +11,9 @@ impl PreCommitRuntimeStore {
 
     pub(crate) fn remove(&mut self, binding: &PreCommitRuntimeBinding) -> io::Result<()> {
         self.ensure_current_authority(binding)?;
+        if binding.record.disposal_required && !self.has_reconstructible_disposal_proof(&binding.record) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "capability disposal proof required"));
+        }
         fs::remove_file(self.record_path(&binding.record.lifecycle_id)?)?;
         sync_directory(&self.directory)?;
         self.records.remove(&binding.record.lifecycle_id);

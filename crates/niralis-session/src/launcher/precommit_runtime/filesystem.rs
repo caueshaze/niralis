@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub(crate) fn load_records(
     directory: &Path,
@@ -63,8 +63,9 @@ pub(crate) fn validate_record(record: &PreCommitRuntimeRecord) -> io::Result<()>
         (PRECOMMIT_FORMAT_VERSION, false)
             | (CAPABILITY_PRECOMMIT_FORMAT_VERSION, true)
             | (PROFILE_REQUEST_FORMAT_VERSION, true)
+            | (CAPABILITY_DISPOSAL_FORMAT_VERSION, true)
     ) || match (&record.profile_request, record.format_version) {
-        (Some(binding), PROFILE_REQUEST_FORMAT_VERSION) => {
+        (Some(binding), PROFILE_REQUEST_FORMAT_VERSION | CAPABILITY_DISPOSAL_FORMAT_VERSION) => {
             binding.seat != record.seat
                 || binding.lifecycle != record.lifecycle_id
                 || binding.attempt == 0
@@ -73,7 +74,8 @@ pub(crate) fn validate_record(record: &PreCommitRuntimeRecord) -> io::Result<()>
         }
         (None, PRECOMMIT_FORMAT_VERSION | CAPABILITY_PRECOMMIT_FORMAT_VERSION) => false,
         _ => true,
-    } || record.transaction_id.is_empty()
+    } || super::store::disposal_record_invalid(record)
+        || record.transaction_id.is_empty()
         || record.lifecycle_id.is_empty()
         || record.transaction_id != record.lifecycle_id
         || record.admission_attempt_id == 0
@@ -111,6 +113,7 @@ pub(crate) fn validate_record(record: &PreCommitRuntimeRecord) -> io::Result<()>
                 | "authentication_inflight"
                 | "authenticated"
                 | "preparing_launch"
+                | "capability_disposed"
                 | "handoff_started"
         )
     {
@@ -230,21 +233,6 @@ pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
-pub(crate) fn allow_non_root_test_storage() -> bool {
-    cfg!(test)
-        || cfg!(feature = "integration-test-control")
-        || cfg!(feature = "supervisor-test-fixtures")
-}
-
-pub(super) fn temporary_record_path(directory: &Path, lifecycle_id: &str) -> PathBuf {
-    directory.join(format!(".{}.tmp", lifecycle_id))
-}
-
-pub(super) fn open_temporary_record(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(path)
-}
+pub(crate) use super::filesystem_aux::{
+    allow_non_root_test_storage, open_temporary_record, temporary_record_path,
+};

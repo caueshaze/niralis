@@ -230,3 +230,6 @@ fn record_operations_remain_bound_to_opened_directory_after_path_replacement() {
 }
 
 include!("tests_p2.rs");
+
+#[path = "disposal_tests.rs"]
+mod disposal_tests;
