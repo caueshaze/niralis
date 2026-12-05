@@ -1,0 +1,2 @@
+# Candidate labels only. Not included by packaging or installation.
+/usr/libexec/niralis-capability-owner -- gen_context(system_u:object_r:niralis_i1c_owner_exec_t,s0)

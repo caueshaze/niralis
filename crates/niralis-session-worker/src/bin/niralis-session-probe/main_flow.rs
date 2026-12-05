@@ -18,11 +18,6 @@ fn main() {
     let skip_selinux_probe_context = false;
     if handoff.exec_plan.is_trusted_profile()
         && !skip_selinux_probe_context
-        && niralis_session_worker::verify_profile_probe_exec_context().is_err() {
-        std::process::exit(1);
-    }
-    if handoff.exec_plan.is_trusted_profile()
-        && !skip_selinux_probe_context
         && restrict_profile_dumpability().is_err()
     {
         std::process::exit(1);
@@ -71,6 +66,11 @@ fn main() {
     };
     let (imported_locale, forbidden_variables_present) = validated_locale();
     if !skip_selinux_probe_context && niralis_session_worker::prove_user_bus().is_err() {
+        std::process::exit(1);
+    }
+    if handoff.exec_plan.is_trusted_profile() && !skip_selinux_probe_context
+        && (close_unexpected_profile_fds().is_err()
+            || niralis_session_worker::enter_profile_possession_domain().is_err()) {
         std::process::exit(1);
     }
     let pid = std::process::id();
@@ -146,7 +146,9 @@ fn main() {
     // The terminal has been proved and is no longer needed as an inherited
     // descriptor. Keep the controlling terminal association, but ensure the
     // final compositor cannot inherit FD 3.
-    if terminal_requested && unsafe { libc::close(3) } < 0 {
+    if terminal_requested
+        && (!handoff.exec_plan.is_trusted_profile() || skip_selinux_probe_context)
+        && unsafe { libc::close(3) } < 0 {
         std::process::exit(1);
     }
 

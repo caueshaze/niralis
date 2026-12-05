@@ -1,4 +1,4 @@
-; OFFLINE EXPERIMENT ONLY. Requires a separately approved base-policy exception.
+; OFFLINE CANDIDATE ONLY. Classification exception approved for I1.C.
 ; No loader, installer or operational authorization consumes this file.
 (typeattribute niralis_i1c_transient_domain)
 (type niralis_i1c_owner_t)

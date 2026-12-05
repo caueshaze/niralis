@@ -60,14 +60,13 @@ mod direct_probe_tests {
 
     #[test]
     fn direct_stream_confirms_exact_binding_but_keeps_disposal_indeterminate() {
-        use std::io::Write;
         let state = pending_executable();
-        let (sender, mut receiver) = UnixStream::pair().unwrap();
+        let (sender, receiver) = UnixStream::pair().unwrap();
         let pid = std::process::id();
         let peer = std::thread::spawn(move || {
             let fd = crate::capability_transport::receive(&receiver, &[3; 32]).unwrap();
             let confirmation = serde_json::json!({"version":7,"binding":vec![3; 32],"verity_measure":vec![9; 32],"probe_pid":pid});
-            receiver.write_all(&serde_json::to_vec(&confirmation).unwrap()).unwrap();
+            crate::confirmation_pipe::ConfirmationWriter::receive(&receiver, &[3;32]).unwrap().confirm(&serde_json::to_vec(&confirmation).unwrap()).unwrap();
             drop(fd);
         });
         assert!(transfer_and_confirm_direct_probe(sender, DirectScopeTransferAuthorization(()), &state, &[3; 32], pid, Instant::now() + Duration::from_secs(2)).is_ok());
@@ -95,14 +94,13 @@ mod direct_probe_tests {
 
     #[test]
     fn wrong_confirmation_keeps_remote_ownership_unconfirmed() {
-        use std::io::Write;
         let state = pending_executable();
-        let (sender, mut receiver) = UnixStream::pair().unwrap();
+        let (sender, receiver) = UnixStream::pair().unwrap();
         let pid = std::process::id();
         let peer = std::thread::spawn(move || {
             let fd = crate::capability_transport::receive(&receiver, &[3; 32]).unwrap();
             let bad = serde_json::json!({"version":7,"binding":vec![4; 32],"verity_measure":vec![9; 32],"probe_pid":pid});
-            receiver.write_all(&serde_json::to_vec(&bad).unwrap()).unwrap();
+            crate::confirmation_pipe::ConfirmationWriter::receive(&receiver, &[3;32]).unwrap().confirm(&serde_json::to_vec(&bad).unwrap()).unwrap();
             drop(fd);
         });
         assert!(transfer_and_confirm_direct_probe(sender, DirectScopeTransferAuthorization(()), &state, &[3; 32], pid, Instant::now() + Duration::from_secs(2)).is_err());
@@ -112,18 +110,16 @@ mod direct_probe_tests {
 
     #[test]
     fn failed_confirmation_closes_sender_socket_and_retains_uncertain_ownership() {
-        use std::io::{Read, Write};
-        use std::net::Shutdown;
+        use std::io::Read;
         let state = pending_executable();
-        let (sender, mut receiver) = UnixStream::pair().unwrap();
+        let (sender, receiver) = UnixStream::pair().unwrap();
         receiver.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let pid = std::process::id();
         let peer = std::thread::spawn(move || {
             let received = crate::capability_transport::receive(&receiver, &[3; 32]).unwrap();
-            receiver.write_all(b"invalid confirmation").unwrap();
-            receiver.shutdown(Shutdown::Write).unwrap();
+            crate::confirmation_pipe::ConfirmationWriter::receive(&receiver, &[3;32]).unwrap().confirm(b"invalid confirmation").unwrap();
             let mut byte = [0u8; 1];
-            let sender_closed = receiver.read(&mut byte).unwrap() == 0;
+            let sender_closed = (&receiver).read(&mut byte).unwrap() == 0;
             drop(received);
             sender_closed
         });
@@ -136,7 +132,6 @@ mod direct_probe_tests {
 
     #[test]
     fn direct_confirmation_rejects_wrong_version_measure_pid_and_truncation() {
-        use std::io::Write;
         let pid = std::process::id();
         let cases = [
             serde_json::json!({"version":6,"binding":vec![3;32],"verity_measure":vec![9;32],"probe_pid":pid}).to_string(),
@@ -146,10 +141,10 @@ mod direct_probe_tests {
         ];
         for response in cases {
             let state = pending_executable();
-            let (sender, mut receiver) = UnixStream::pair().unwrap();
+            let (sender, receiver) = UnixStream::pair().unwrap();
             let peer = std::thread::spawn(move || {
                 let fd = crate::capability_transport::receive(&receiver, &[3;32]).unwrap();
-                receiver.write_all(response.as_bytes()).unwrap();
+                crate::confirmation_pipe::ConfirmationWriter::receive(&receiver, &[3;32]).unwrap().confirm(response.as_bytes()).unwrap();
                 drop(fd);
             });
             assert!(transfer_and_confirm_direct_probe(sender, DirectScopeTransferAuthorization(()), &state, &[3;32], pid, Instant::now() + Duration::from_secs(2)).is_err());

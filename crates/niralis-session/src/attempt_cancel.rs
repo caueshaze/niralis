@@ -223,5 +223,7 @@ include!("attempt_cancel_disposal.rs");
 include!("attempt_cancel_arbiter.rs");
 include!("attempt_cancel_registry.rs");
 
+include!("attempt_cancel_owner.rs");
+
 #[cfg(test)]
 include!("attempt_cancel_tests.rs");

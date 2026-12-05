@@ -71,7 +71,7 @@ fn exec_probe(
     }
     select_probe_context_for_profile(
         runtime.exec_plan.is_trusted_profile(), runtime.selinux_exec_context.is_some(),
-        || crate::selinux::set_profile_probe_exec_context().map_err(|_| ()),
+        || crate::selinux::prepare_profile_probe_bootstrap().map_err(|_| ()),
     )?;
     let _ = std::os::unix::process::CommandExt::exec(&mut command);
     Err(())

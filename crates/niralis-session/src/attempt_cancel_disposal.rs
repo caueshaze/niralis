@@ -38,7 +38,6 @@ pub struct NoExecutableCapturedProof {
 /// SCM_RIGHTS queue, and every process that could carry the capability.
 /// It is an input to the proof evaluator, never a receipt from the peer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg(test)]
 #[allow(dead_code)]
 pub(crate) struct DirectCapabilityDisposalFacts {
     pub(crate) attempt: AttemptCancelIdentity,
@@ -57,8 +56,8 @@ pub(crate) struct DirectCapabilityDisposalFacts {
 /// Non-clonable witness for complete direct-transfer disposal. A successful
 /// probe exec is not rollback disposal and cannot produce this witness.
 #[derive(Debug)]
-// No production constructor exists while the effective no-export boundary is
-// not established. Keep the typed consumer available for the gated handoff.
+// The owner producer requires a pinned effective policy window and confirmed
+// carrier termination. The operational launch gate remains separate and closed.
 #[allow(dead_code)]
 pub(crate) struct DirectCapabilityDisposalProof {
     attempt: AttemptCancelIdentity,
@@ -76,7 +75,6 @@ impl DirectCapabilityDisposalProof {
     pub(crate) fn probe_pid(&self) -> u32 { self.probe_pid }
 }
 
-#[cfg(test)]
 #[allow(dead_code)]
 impl DirectCapabilityDisposalFacts {
     pub(crate) fn prove(self) -> Result<DirectCapabilityDisposalProof, AttemptCancelError> {
@@ -122,7 +120,6 @@ impl AttemptCancelState {
     /// Consume a complete disposal witness for this exact attempt and the
     /// transfer that was marked uncertain before sendmsg. This is the only
     /// rollback transition that clears the direct-transfer uncertainty.
-    #[cfg(test)]
     #[allow(dead_code)]
     pub(crate) fn complete_direct_disposal(
         &self,

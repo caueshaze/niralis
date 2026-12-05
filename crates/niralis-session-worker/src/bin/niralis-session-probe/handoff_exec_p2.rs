@@ -70,17 +70,9 @@ fn receive_verified_capability<S: std::os::fd::AsRawFd>(
         probe_pid: std::process::id(),
     };
     let bytes = serde_json::to_vec(&confirmation).map_err(|_| "capability_confirmation")?;
-    if unsafe {
-        libc::send(
-            socket.as_raw_fd(),
-            bytes.as_ptr().cast(),
-            bytes.len(),
-            libc::MSG_NOSIGNAL,
-        )
-    } != bytes.len() as isize
-    {
-        return Err("capability_confirmation");
-    }
+    let writer = niralis_session::confirmation_pipe::ConfirmationWriter::receive(&socket, &binding)
+        .map_err(|_| "confirmation_pipe")?;
+    writer.confirm(&bytes).map_err(|_| "capability_confirmation")?;
     Ok(verified)
 }
 

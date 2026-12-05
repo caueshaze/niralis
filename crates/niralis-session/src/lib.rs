@@ -1,5 +1,8 @@
 mod attempt_cancel;
 pub mod capability_transport;
+pub mod confirmation_pipe;
+pub mod i1c_owner;
+pub mod i1c_policy_window;
 
 mod error;
 #[cfg(test)]

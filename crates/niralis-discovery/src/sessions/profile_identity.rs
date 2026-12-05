@@ -14,7 +14,8 @@ pub(super) struct Sha256Digest {
     pub domain_separated: [u8; 32],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct CaptureIdentity {
     device: u64,
     inode: u64,
