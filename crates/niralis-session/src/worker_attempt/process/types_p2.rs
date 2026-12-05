@@ -32,13 +32,20 @@ impl WorkerAttempt {
             return Ok(());
         };
         let _address = &endpoint.name;
+        let policy_generation = if allow_fixture_direct_probe {
+            None
+        } else {
+            Some(verify_effective_selinux_probe_preconditions(session_pid)?)
+        };
         let peer = endpoint.wait_exact(session_pid, expected_uid, deadline, cancel)?;
         let pinned_probe = LiveProbePidfd::open(session_pid)?;
         revalidate()?;
         pinned_probe.require_live()?;
         verify_direct_peer(&peer, session_pid, expected_uid)?;
-        if !allow_fixture_direct_probe {
-            verify_effective_selinux_probe_preconditions(session_pid)?;
+        if let Some(expected_generation) = policy_generation {
+            if verify_effective_selinux_probe_preconditions(session_pid)? != expected_generation {
+                return Err(SessionError::WorkerRecoveryIncomplete);
+            }
         }
         let (probe_uid, probe_gid) = crate::launcher::recovery::read_process_credentials(session_pid)
             .map_err(|_| SessionError::WorkerRecoveryIncomplete)?;

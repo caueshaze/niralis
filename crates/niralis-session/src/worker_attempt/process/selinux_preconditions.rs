@@ -26,7 +26,17 @@ fn required_probe_denials(mut denied: impl FnMut(bool, &'static std::ffi::CStr) 
         .into_iter().all(|(launcher_source, permission)| denied(launcher_source, permission))
 }
 
-fn verify_effective_selinux_probe_preconditions(pid: u32) -> Result<(), SessionError> {
+fn stable_policy_generation(generations: impl IntoIterator<Item = u32>) -> Option<u32> {
+    let mut generations = generations.into_iter();
+    let first = generations.next()?;
+    if first == 0 || generations.any(|generation| generation != first) {
+        None
+    } else {
+        Some(first)
+    }
+}
+
+fn verify_effective_selinux_probe_preconditions(pid: u32) -> Result<u32, SessionError> {
     use std::ffi::{CStr, CString};
     use std::os::raw::{c_char, c_int, c_void};
     if pid == 0 || pid > i32::MAX as u32 { return Err(SessionError::WorkerRecoveryIncomplete); }
@@ -77,6 +87,7 @@ fn verify_effective_selinux_probe_preconditions(pid: u32) -> Result<(), SessionE
             .map_err(|_| SessionError::WorkerRecoveryIncomplete)?;
         // Separate intervention and in-process restrictions. These checks are
         // not an enumeration of outside domains, FD transfer, or migration.
+        let mut generations = Vec::new();
         if !required_probe_denials(|launcher_source, permission_name| {
             let source = if launcher_source { &launcher } else { &probe };
             let permission = permission_for(class, permission_name.as_ptr());
@@ -84,11 +95,13 @@ fn verify_effective_selinux_probe_preconditions(pid: u32) -> Result<(), SessionE
             let mut decision = EffectiveAvDecision::default();
             if compute(source.as_ptr(), probe.as_ptr(), class, permission, &mut decision) != 0
                 || !is_enforced_denial(&decision, permission) { return false; }
+            generations.push(decision.seqno);
             let result = check(source.as_ptr(), probe.as_ptr(), c"process".as_ptr(), permission_name.as_ptr(), std::ptr::null_mut());
             result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EACCES)
         }) { return Err(SessionError::WorkerRecoveryIncomplete); }
+        stable_policy_generation(generations)
+            .ok_or(SessionError::WorkerRecoveryIncomplete)
     }
-    Ok(())
 }
 
 fn selinux_context_type(bytes: &[u8]) -> Option<&str> {
@@ -137,5 +150,13 @@ mod effective_selinux_preconditions_tests {
     #[test]
     fn invalid_pid_never_becomes_authority() {
         assert!(verify_effective_selinux_probe_preconditions(0).is_err());
+    }
+
+    #[test]
+    fn policy_decisions_must_share_a_nonzero_generation() {
+        assert_eq!(stable_policy_generation([7, 7, 7, 7]), Some(7));
+        assert_eq!(stable_policy_generation([7, 8, 7, 7]), None);
+        assert_eq!(stable_policy_generation([0, 0, 0, 0]), None);
+        assert_eq!(stable_policy_generation([]), None);
     }
 }
