@@ -10,7 +10,7 @@ impl WorkerAttempt {
         allow_fixture_direct_probe: bool,
         revalidate: impl FnOnce() -> Result<(), SessionError>,
     ) -> Result<(), SessionError> {
-        let Some(endpoint) = self.direct_probe.as_ref() else { return Ok(()); };
+        let Some(endpoint) = self.direct_probe.as_mut() else { return Ok(()); };
         let _address = &endpoint.name;
         let policy_generation = if allow_fixture_direct_probe {
             None

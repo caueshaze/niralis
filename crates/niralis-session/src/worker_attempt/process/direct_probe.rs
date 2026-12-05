@@ -3,7 +3,7 @@
 // No FD may be sent until scope, transaction, confirmation and recovery
 // integration are complete.
 struct DirectProbeListener {
-    listener: std::os::unix::net::UnixListener,
+    listener: Option<std::os::unix::net::UnixListener>,
     name: String,
     binding: [u8; 32],
 }
@@ -57,15 +57,19 @@ impl DirectProbeListener {
             SessionError::WorkerSpawnFailed
         })?;
         Ok(Self {
-            listener,
+            listener: Some(listener),
             name,
             binding,
         })
     }
 
     fn wait_exact(
-        &self, pid: u32, uid: u32, deadline: Instant, cancel: &crate::AttemptCancelState,
+        &mut self, pid: u32, uid: u32, deadline: Instant, cancel: &crate::AttemptCancelState,
     ) -> Result<UnixStream, SessionError> {
+        // Consume this object's listener even on cancellation or error.
+        // This does not establish that no duplicate listener exists or prove
+        // ownership of the accepted peer end.
+        let listener = self.listener.take().ok_or(SessionError::WorkerRecoveryIncomplete)?;
         loop {
             if cancel.is_cancellation_requested() {
                 return Err(SessionError::LoginCancelled);
@@ -73,7 +77,7 @@ impl DirectProbeListener {
             let remaining = deadline.checked_duration_since(Instant::now())
                 .ok_or(SessionError::WorkerTimedOut)?;
             let mut pollfd = libc::pollfd {
-                fd: self.listener.as_raw_fd(), events: libc::POLLIN, revents: 0,
+                fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0,
             };
             let timeout_ms = remaining.as_millis().clamp(1, 50) as i32;
             let result = unsafe { libc::poll(&mut pollfd, 1, timeout_ms) };
@@ -90,17 +94,10 @@ impl DirectProbeListener {
             if cancel.is_cancellation_requested() {
                 return Err(SessionError::LoginCancelled);
             }
-            return self.accept_exact(pid, uid);
+            let (stream, _) = listener.accept().map_err(|_| SessionError::WorkerRecoveryIncomplete)?;
+            verify_direct_peer(&stream, pid, uid)?;
+            return Ok(stream);
         }
-    }
-
-    fn accept_exact(&self, pid: u32, uid: u32) -> Result<UnixStream, SessionError> {
-        let (stream, _) = self
-            .listener
-            .accept()
-            .map_err(|_| SessionError::WorkerRecoveryIncomplete)?;
-        verify_direct_peer(&stream, pid, uid)?;
-        Ok(stream)
     }
 }
 

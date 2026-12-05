@@ -1,6 +1,32 @@
 #[cfg(test)]
 mod direct_probe_tests {
     use super::*;
+
+    #[test]
+    fn listener_is_consumed_before_transfer_and_cannot_be_reused() {
+        use std::os::linux::net::SocketAddrExt;
+        let mut endpoint = DirectProbeListener::bind([3; 32]).unwrap();
+        let address = std::os::unix::net::SocketAddr::from_abstract_name(endpoint.name.as_bytes()).unwrap();
+        let _peer = UnixStream::connect_addr(&address).unwrap();
+        let id = crate::AttemptCancelIdentity::new(12, 34).unwrap();
+        let (state, _) = crate::AttemptCancelState::new(id);
+        let accepted = endpoint.wait_exact(std::process::id(), unsafe { libc::geteuid() }, Instant::now() + Duration::from_secs(2), &state).unwrap();
+        assert!(UnixStream::connect_addr(&address).is_err());
+        assert!(endpoint.wait_exact(std::process::id(), unsafe { libc::geteuid() }, Instant::now() + Duration::from_secs(2), &state).is_err());
+        drop(accepted);
+    }
+
+    #[test]
+    fn cancelled_listener_is_closed_without_accepting() {
+        use std::os::linux::net::SocketAddrExt;
+        let mut endpoint = DirectProbeListener::bind([3; 32]).unwrap();
+        let address = std::os::unix::net::SocketAddr::from_abstract_name(endpoint.name.as_bytes()).unwrap();
+        let id = crate::AttemptCancelIdentity::new(12, 34).unwrap();
+        let (state, _) = crate::AttemptCancelState::new(id);
+        state.request_cancel();
+        assert!(endpoint.wait_exact(std::process::id(), unsafe { libc::geteuid() }, Instant::now() + Duration::from_secs(2), &state).is_err());
+        assert!(UnixStream::connect_addr(&address).is_err());
+    }
     fn pending_executable() -> crate::AttemptCancelState {
         let id = crate::AttemptCancelIdentity::new(12, 34).unwrap();
         let (state, _) = crate::AttemptCancelState::new(id);
