@@ -45,7 +45,12 @@ fn pam_secret_response_is_not_clonable_or_debuggable() {
 #[test]
 fn pam_public_failure_hides_raw_pam_details() {
     let auth = source("crates/niralis-auth/src/lib.rs");
-    let handler = source("crates/niralisd/src/handler/login.rs");
+    let root = source("crates/niralisd/src/handler/login.rs");
+    assert!(root.contains("include!(\"login_p2.rs\")"));
+    let handler = format!(
+        "{root}\n{}",
+        source("crates/niralisd/src/handler/login_p2.rs")
+    );
     assert!(auth.contains("#[error(\"login failed\")]"));
     assert!(handler.contains("login_failed()"));
     assert!(!handler.contains("pam_status"));

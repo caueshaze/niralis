@@ -65,7 +65,9 @@ fn expectation() -> SessionChildExpectation {
             gid: 1000,
             supplementary_gids: vec![10, 20],
         },
-        runtime: SessionChildRuntimeContext { probe_rendezvous: None,
+        runtime: SessionChildRuntimeContext {
+            probe_rendezvous: None,
+            expected_verity: None,
             home: SessionChildUnixPath {
                 bytes: b"/home/test".to_vec(),
             },

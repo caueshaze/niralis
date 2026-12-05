@@ -224,10 +224,10 @@ fn capture_at_with(
 mod fixture;
 #[cfg(test)]
 use fixture::capture_at;
-#[cfg(any(test, feature = "test-fixtures"))]
-pub(super) use fixture::capture_fixture;
 #[cfg(test)]
 pub(super) use fixture::capture_strict_test;
+#[cfg(any(test, feature = "test-fixtures"))]
+pub(super) use fixture::{capture_fixture, capture_strict_fixture};
 
 #[cfg(test)]
 #[path = "profile_file_tests.rs"]

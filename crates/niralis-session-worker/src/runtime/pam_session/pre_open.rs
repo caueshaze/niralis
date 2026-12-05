@@ -1,9 +1,10 @@
 {
+    let plan_valid = fixture_aware_plan_valid(&launch_plan);
     if launch_plan.validate_for_expected_mode(expected_launch_mode).is_err()
         || launch_plan
         .validate_for_worker_transaction(&login_identity, connection.as_ref())
         .is_err()
-        || launch_plan.validate().is_err()
+        || !plan_valid
     {
         write_envelope(
             writer,

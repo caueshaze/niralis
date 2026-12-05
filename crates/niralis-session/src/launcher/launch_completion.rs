@@ -27,23 +27,63 @@ impl WorkerSessionLauncher {
 
     fn start_worker_with_conversation_and_cancel(
         &self,
-        mut request: WorkerRequest,
+        request: WorkerRequest,
         expected: StartedSession,
         install_control: bool,
         conversation: Option<std::sync::Arc<dyn crate::PamConversationTransport>>,
         attempt_id_hint: u64,
         external_cancel: Option<crate::AttemptCancelState>,
     ) -> Result<(StartedSession, RuntimeSessionId), SessionError> {
+        self.start_worker_with_conversation_cancel_and_handoff(
+            request,
+            expected,
+            install_control,
+            conversation,
+            attempt_id_hint,
+            external_cancel,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_worker_with_conversation_cancel_and_handoff(
+        &self,
+        mut request: WorkerRequest,
+        expected: StartedSession,
+        install_control: bool,
+        conversation: Option<std::sync::Arc<dyn crate::PamConversationTransport>>,
+        attempt_id_hint: u64,
+        external_cancel: Option<crate::AttemptCancelState>,
+        mut profile_handoff: Option<
+            crate::profile_supervisor_candidate::AuthenticatedProfileLaunchHandoff,
+        >,
+    ) -> Result<(StartedSession, RuntimeSessionId), SessionError> {
         self.supervisor.retry_unresolved_cleanup();
-        let (cancel, _attempt_registration_guard) = validate_and_prepare_attempt_cancel(
+        let external_for_handoff = external_cancel.clone();
+        let (cancel, _attempt_registration_guard) = match validate_and_prepare_attempt_cancel(
             &self.active_attempts,
             &request,
             attempt_id_hint,
             external_cancel,
-        )?;
+        ) {
+            Ok(pair) => pair,
+            Err(err) => {
+                if let (Some(handoff), Some(ext)) = (profile_handoff.take(), external_for_handoff) {
+                    let cancelled = ext.is_cancellation_requested();
+                    let outcome = self.rollback_unclaimed_profile_handoff(handoff, &ext);
+                    if cancelled {
+                        return Err(map_cancel_recovery_error(outcome));
+                    }
+                    if outcome != crate::RecoveryOutcome::Completed {
+                        return Err(SessionError::WorkerRecoveryIncomplete);
+                    }
+                }
+                return Err(err);
+            }
+        };
         let requires_pending_lifecycle = matches!(&request, WorkerRequest::PamSession(_));
         let requires_profile_capability = matches!(&request, WorkerRequest::PamSession(pam) if pam.expected_launch_mode == crate::SessionExecPlanMode::TrustedProfile);
-        if requires_profile_capability {
+        if requires_profile_capability && profile_handoff.is_none() {
             let allowed = self.legacy_profile_gate.lock().map(|mut gate| gate.begin()).unwrap_or(false);
             if !allowed {
                 let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Completed);
@@ -59,19 +99,36 @@ impl WorkerSessionLauncher {
             {
                 Some(seat) => seat,
                 None => {
-                    let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Failed);
+                    if let Some(handoff) = profile_handoff.take() {
+                        let outcome = self.rollback_unclaimed_profile_handoff(handoff, &cancel);
+                        if outcome != crate::RecoveryOutcome::Completed {
+                            return Err(SessionError::WorkerRecoveryIncomplete);
+                        }
+                    } else {
+                        let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Failed);
+                    }
                     return Err(SessionError::SessionSeatUnavailable);
                 }
             },
             WorkerRequest::PrepareSession { .. } => String::new(),
         };
-        let (control_dir, control_path, worker_id) = match create_control_endpoint() {
+        let (control_dir, control_path, endpoint_worker_id) = match create_control_endpoint() {
             Ok(endpoint) => endpoint,
             Err(err) => {
-                let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Failed);
+                if let Some(handoff) = profile_handoff.take() {
+                    let outcome = self.rollback_unclaimed_profile_handoff(handoff, &cancel);
+                    if outcome != crate::RecoveryOutcome::Completed {
+                        return Err(SessionError::WorkerRecoveryIncomplete);
+                    }
+                } else {
+                    let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Failed);
+                }
                 return Err(err);
             }
         };
+        let worker_id = profile_handoff
+            .as_ref()
+            .map_or(endpoint_worker_id, |h| h.binding().lifecycle.clone());
         let registered_control_path = control_path.clone();
         if install_control {
             install_control_request(&mut request, control_path.clone(), worker_id.clone());
@@ -84,48 +141,75 @@ impl WorkerSessionLauncher {
                 cancel.begin_operation(reserve_op)
             };
             if begin_reserve.is_err() {
+                if let Some(handoff) = profile_handoff.take() {
+                    let outcome = self.rollback_unclaimed_profile_handoff(handoff, &cancel);
+                    return Err(map_cancel_recovery_error(outcome));
+                }
                 let _ = cancel.ensure_pre_admission();
                 return Err(SessionError::LoginCancelled);
             }
-            let lease = match self.supervisor.reserve_seat_outcome(
-                &requested_seat,
-                &worker_id,
-                requires_profile_capability,
-            ) {
-                SupervisorCallOutcome::Completed(lease) => lease,
-                SupervisorCallOutcome::Failed(err) => {
-                    let _ = cancel.complete_operation(reserve_op, false);
-                    return Err(
-                        if cancel.phase() == crate::AttemptCancelPhase::RecoveryCompleted {
-                            SessionError::LoginCancelled
-                        } else {
-                            let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Failed);
-                            err
-                        },
-                    );
+            if let Some(handoff) = profile_handoff.take() {
+                let lease = match self.supervisor.claim_profile_reservation_outcome(handoff) {
+                    SupervisorCallOutcome::Completed(lease) => lease,
+                    SupervisorCallOutcome::Failed(_) | SupervisorCallOutcome::Indeterminate => {
+                        let _ = cancel.fail_operation_indeterminate(reserve_op);
+                        return Err(SessionError::WorkerRecoveryIncomplete);
+                    }
+                };
+                let mut guard = Some((SeatReservationGuard {
+                    supervisor: self.supervisor.clone(),
+                    lease: Some(lease),
+                },));
+                if cancel.complete_arbiter_reservation_handoff(reserve_op).is_err()
+                    || cancel.is_cancellation_requested()
+                {
+                    let outcome = rollback_reserved_seat(&mut guard, &cancel, true);
+                    return Err(map_cancel_recovery_error(outcome));
                 }
-                SupervisorCallOutcome::Indeterminate => {
-                    let _ = cancel.fail_operation_indeterminate(reserve_op);
-                    return Err(SessionError::WorkerRecoveryIncomplete);
+                #[cfg(test)]
+                fire_cancel_hook(&self.test_cancel_hooks.post_reserve);
+                guard
+            } else {
+                let lease = match self.supervisor.reserve_seat_outcome(
+                    &requested_seat,
+                    &worker_id,
+                    requires_profile_capability,
+                ) {
+                    SupervisorCallOutcome::Completed(lease) => lease,
+                    SupervisorCallOutcome::Failed(err) => {
+                        let _ = cancel.complete_operation(reserve_op, false);
+                        return Err(
+                            if cancel.phase() == crate::AttemptCancelPhase::RecoveryCompleted {
+                                SessionError::LoginCancelled
+                            } else {
+                                let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Failed);
+                                err
+                            },
+                        );
+                    }
+                    SupervisorCallOutcome::Indeterminate => {
+                        let _ = cancel.fail_operation_indeterminate(reserve_op);
+                        return Err(SessionError::WorkerRecoveryIncomplete);
+                    }
+                };
+                let mut guard = Some((SeatReservationGuard {
+                    supervisor: self.supervisor.clone(),
+                    lease: Some(lease),
+                },));
+                #[cfg(test)]
+                fire_cancel_hook(&self.test_cancel_hooks.reserve_in_flight);
+                if cancel.complete_operation(reserve_op, true).is_err() {
+                    let outcome = rollback_reserved_seat(&mut guard, &cancel, true);
+                    return Err(map_cancel_recovery_error(outcome));
                 }
-            };
-            let mut guard = Some((SeatReservationGuard {
-                supervisor: self.supervisor.clone(),
-                lease: Some(lease),
-            },));
-            #[cfg(test)]
-            fire_cancel_hook(&self.test_cancel_hooks.reserve_in_flight);
-            if cancel.complete_operation(reserve_op, true).is_err() {
-                let outcome = rollback_reserved_seat(&mut guard, &cancel, true);
-                return Err(map_cancel_recovery_error(outcome));
+                if cancel.is_cancellation_requested() {
+                    let outcome = rollback_reserved_seat(&mut guard, &cancel, true);
+                    return Err(map_cancel_recovery_error(outcome));
+                }
+                #[cfg(test)]
+                fire_cancel_hook(&self.test_cancel_hooks.post_reserve);
+                guard
             }
-            if cancel.is_cancellation_requested() {
-                let outcome = rollback_reserved_seat(&mut guard, &cancel, true);
-                return Err(map_cancel_recovery_error(outcome));
-            }
-            #[cfg(test)]
-            fire_cancel_hook(&self.test_cancel_hooks.post_reserve);
-            guard
         } else {
             None
         };
@@ -138,6 +222,10 @@ impl WorkerSessionLauncher {
             .as_ref()
             .and_then(|guard| guard.0.lease.as_ref())
             .map_or(0, |lease| lease.attempt_id());
+        #[cfg(feature = "supervisor-test-fixtures")]
+        let allow_fixture_direct_probe = self.fixture_allow_direct_probe_capability;
+        #[cfg(not(feature = "supervisor-test-fixtures"))]
+        let allow_fixture_direct_probe = false;
         if requires_pending_lifecycle {
             if let WorkerRequest::PamSession(request) = &mut request {
                 *request.transaction = crate::WorkerTransactionIdentity {
@@ -148,7 +236,7 @@ impl WorkerSessionLauncher {
                     seat_generation: transaction_generation,
                     stage: crate::WORKER_TRANSACTION_STAGE_RESERVED.to_owned(),
                 };
-                if let Err(err) = bind_and_validate_pam_launch_plan(request) {
+                if let Err(err) = bind_and_validate_pam_launch_plan(request, allow_fixture_direct_probe) {
                     let cancelled = cancel.is_cancellation_requested();
                     let outcome = rollback_reserved_seat(&mut seat_reservation, &cancel, cancelled);
                     return Err(if cancelled {
@@ -158,6 +246,9 @@ impl WorkerSessionLauncher {
                     } else {
                         err
                     });
+                }
+                if requires_profile_capability {
+                    request.expected_verity = cancel.pending_executable_verity_digest();
                 }
             }
         }
@@ -453,7 +544,7 @@ impl WorkerSessionLauncher {
                 &cancel,
             ));
         }
-        if requires_profile_capability {
+        if requires_profile_capability && !allow_fixture_direct_probe {
             // Operational profile execution stays fail-closed here: abort the
             // unstarted attempt cleanly and roll back without sending an FD.
             let cancelled = cancel.is_cancellation_requested();
@@ -487,6 +578,7 @@ impl WorkerSessionLauncher {
             conversation,
             pam_authority,
             &cancel,
+            allow_fixture_direct_probe,
         ) {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -535,7 +627,7 @@ impl WorkerSessionLauncher {
                         logind_session_id,
                         transaction,
                     } if *session == expected
-                        && matches!(fixture_version, 1..=3)
+                        && matches!(fixture_version, 1..=7)
                         && (started_worker_id == &worker_id || started_worker_id.is_empty())
                         && session_pgid == session_pid
                         && valid_transaction(
@@ -603,9 +695,17 @@ impl WorkerSessionLauncher {
                     payload_scope,
                     registration_nonce,
                 )) => {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "supervisor-test-fixtures"))]
                     fire_cancel_hook(&self.test_cancel_hooks.pre_commit);
-                    if cancel.begin_commit().is_err() {
+                    #[cfg(feature = "supervisor-test-fixtures")]
+                    let commit_result = if requires_profile_capability && allow_fixture_direct_probe {
+                        cancel.begin_fixture_probe_commit()
+                    } else {
+                        cancel.begin_commit()
+                    };
+                    #[cfg(not(feature = "supervisor-test-fixtures"))]
+                    let commit_result = cancel.begin_commit();
+                    if commit_result.is_err() {
                         return Err(abort_non_started_attempt(
                             &mut attempt,
                             &mut pending_guard,
@@ -642,6 +742,11 @@ impl WorkerSessionLauncher {
                         .expect("PAM launch owns pending login transaction")
                         .take_transaction();
                     match self.supervisor.register_outcome(
+                        cancel.remote_executable_unconfirmed(),
+                        #[cfg(feature = "supervisor-test-fixtures")]
+                        self.worker_environment.iter().any(|(key, value)| key == "NIRALIS_TEST_DROP_REGISTER_REPLY" && value == "1"),
+                        #[cfg(feature = "supervisor-test-fixtures")]
+                        self.worker_environment.iter().any(|(key, value)| key == "NIRALIS_TEST_MISMATCH_REGISTRATION" && value == "1"),
                         admission_transaction,
                         child,
                         supervisor_channel,
@@ -670,14 +775,27 @@ impl WorkerSessionLauncher {
                         SupervisorCallOutcome::Completed(runtime_id) => {
                             pending_guard.take();
                             attempt.retain_by_supervisor();
-                            let _ = cancel.complete_commit();
+                            #[cfg(feature = "supervisor-test-fixtures")]
+                            let completion = if requires_profile_capability && allow_fixture_direct_probe {
+                                cancel.complete_fixture_probe_commit()
+                            } else {
+                                cancel.complete_commit()
+                            };
+                            #[cfg(not(feature = "supervisor-test-fixtures"))]
+                            let completion = cancel.complete_commit();
+                            if completion.is_err() {
+                                return Err(SessionError::WorkerRecoveryIncomplete);
+                            }
+                            #[cfg(feature = "supervisor-test-fixtures")]
+                            fire_cancel_hook(&self.test_cancel_hooks.post_registration);
                             return Ok((expected, runtime_id));
                         }
                         SupervisorCallOutcome::Failed(error) => {
                             pending_guard.take();
                             kill_and_finish_attempt(&mut attempt);
+                            let uncertain = cancel.remote_executable_unconfirmed();
                             let _ = cancel.fail_commit(crate::RecoveryOutcome::Failed);
-                            return Err(error);
+                            return Err(if uncertain { SessionError::WorkerRecoveryIncomplete } else { error });
                         }
                         SupervisorCallOutcome::Indeterminate => {
                             pending_guard.take();
@@ -704,7 +822,8 @@ impl WorkerSessionLauncher {
         attempt.finish();
         if cancelled_before_wait || cancel.is_cancellation_requested() {
             if pending_guard.is_some() {
-                let (outcome, _) = rollback_pending_guard(&mut pending_guard, &cancel, true);
+                let (outcome, _) =
+                    abort_attempt_and_rollback_pending(&mut attempt, &mut pending_guard, &cancel, true);
                 return Err(map_cancel_recovery_error(outcome));
             }
             let _ = cancel.begin_recovery();
@@ -714,12 +833,15 @@ impl WorkerSessionLauncher {
 
         if response_result.is_err() || status_result.is_err() {
             if pending_guard.is_some() {
-                let (_, recovery) = rollback_pending_guard(&mut pending_guard, &cancel, false);
-                return Err(if recovery.is_ok() {
-                    SessionError::WorkerDiedAndWasRecovered
-                } else {
-                    SessionError::WorkerRecoveryIncomplete
-                });
+                let (outcome, recovery) =
+                    abort_attempt_and_rollback_pending(&mut attempt, &mut pending_guard, &cancel, false);
+                return Err(
+                    if recovery.is_ok() && !matches!(outcome, crate::RecoveryOutcome::Indeterminate) {
+                        SessionError::WorkerDiedAndWasRecovered
+                    } else {
+                        SessionError::WorkerRecoveryIncomplete
+                    },
+                );
             }
             let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Failed);
             return Err(response_result
@@ -730,12 +852,15 @@ impl WorkerSessionLauncher {
         if !writer_failed {
             if let Err(error) = writer_result {
                 if pending_guard.is_some() {
-                    let (_, recovery) = rollback_pending_guard(&mut pending_guard, &cancel, false);
-                    return Err(if recovery.is_ok() {
-                        error
-                    } else {
-                        SessionError::WorkerRecoveryIncomplete
-                    });
+                    let (outcome, recovery) =
+                        abort_attempt_and_rollback_pending(&mut attempt, &mut pending_guard, &cancel, false);
+                    return Err(
+                        if recovery.is_ok() && !matches!(outcome, crate::RecoveryOutcome::Indeterminate) {
+                            error
+                        } else {
+                            SessionError::WorkerRecoveryIncomplete
+                        },
+                    );
                 }
                 let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Failed);
                 return Err(error);
@@ -744,6 +869,14 @@ impl WorkerSessionLauncher {
         let response = response_result?;
         let status = status_result?.ok_or(SessionError::WorkerProtocolFailed)?;
         debug!(?status, "session worker exited");
+        // A protocol-level failure response is not evidence that a previously
+        // transferred descriptor and all queued copies have been discarded.
+        if cancel.remote_executable_unconfirmed() {
+            let _ = abort_attempt_and_rollback_pending(
+                &mut attempt, &mut pending_guard, &cancel, cancel.is_cancellation_requested(),
+            );
+            return Err(SessionError::WorkerRecoveryIncomplete);
+        }
         if let Some(guard) = pending_guard.as_mut() {
             guard.mark_expected_clean(status);
         }
@@ -773,6 +906,7 @@ impl WorkerSessionLauncher {
 
 fn bind_and_validate_pam_launch_plan(
     request: &mut crate::WorkerPamSessionRequest,
+    allow_fixture_direct_probe: bool,
 ) -> Result<(), SessionError> {
     request
         .launch_plan
@@ -786,6 +920,14 @@ fn bind_and_validate_pam_launch_plan(
         .launch_plan
         .validate_for_worker_transaction(&request.transaction, request.connection.as_ref())
         .map_err(|_| SessionError::WorkerProtocolFailed)?;
+    #[cfg(feature = "supervisor-test-fixtures")]
+    if allow_fixture_direct_probe && request.launch_plan.is_trusted_profile() {
+        return request
+            .launch_plan
+            .validate_contract()
+            .map_err(|_| SessionError::WorkerProtocolFailed);
+    }
+    let _ = allow_fixture_direct_probe;
     request
         .launch_plan
         .validate()

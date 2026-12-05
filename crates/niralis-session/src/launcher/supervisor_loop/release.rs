@@ -143,9 +143,10 @@ impl SupervisorLoopState {
             }
             self.admission
                 .cancel(AdmissionRollbackLease::Pending(lease))?;
+            self.profile_capture_fences.remove(&worker_id);
             return Ok(());
         }
-        if entry.record.payload_identity().is_some() {
+        let result = if entry.record.payload_identity().is_some() {
             warn!(worker_id, status = %exit_status_label(status), "worker died with supervisor-owned payload recovery record retained");
             let classification = mark_worker_exited_unexpectedly(&mut entry.record, status);
             let recovery = self.admission.pending_recovery(
@@ -161,6 +162,10 @@ impl SupervisorLoopState {
                 WorkerExitClassification::UnexpectedExitBeforeStarted,
             )?;
             self.recover_pre_payload_entry(entry, status, recovery)
+        };
+        if result.is_ok() {
+            self.profile_capture_fences.remove(&worker_id);
         }
+        result
     }
 }

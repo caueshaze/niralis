@@ -122,7 +122,9 @@ pub enum RecoveryOperationState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecoveryAdminRequest {
-    QueryProfile { binding: crate::profile_supervisor_candidate::AttemptBinding },
+    QueryProfile {
+        binding: crate::profile_supervisor_candidate::AttemptBinding,
+    },
     InspectVt {
         seat: String,
         record_id: String,
@@ -137,7 +139,9 @@ pub enum RecoveryAdminRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecoveryAdminResponse {
-    ProfileRetention { outcome: crate::profile_supervisor_candidate::ProfileReservationOutcome },
+    ProfileRetention {
+        outcome: crate::profile_supervisor_candidate::ProfileReservationOutcome,
+    },
     Inspection(Box<RecoveryVtInspection>),
     RetryAccepted {
         record_id: String,

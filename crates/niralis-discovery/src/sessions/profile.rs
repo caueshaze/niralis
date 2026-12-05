@@ -70,6 +70,13 @@ impl TrustedSessionProfile {
     }
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum FixtureCapture {
+    Permissive(PathBuf),
+    Strict(PathBuf),
+}
+
 #[derive(Debug)]
 pub struct TrustedProfileSelection {
     pub(super) selection: ValidatedSessionSelection,
@@ -78,7 +85,7 @@ pub struct TrustedProfileSelection {
     pub(super) authority_id: SessionCatalogAuthorityId,
     pub(super) generation: SessionCatalogGeneration,
     #[cfg(any(test, feature = "test-fixtures"))]
-    pub(super) fixture_root: Option<PathBuf>,
+    pub(super) fixture_capture: Option<FixtureCapture>,
 }
 
 impl TrustedProfileSelection {
@@ -103,7 +110,7 @@ pub(super) struct RegisteredTrustedProfile {
     pub desktop_session_name: String,
     pub profile: TrustedSessionProfile,
     #[cfg(any(test, feature = "test-fixtures"))]
-    pub fixture_root: Option<PathBuf>,
+    pub fixture_capture: Option<FixtureCapture>,
 }
 
 pub(super) fn is_valid_profile_id(id: &str) -> bool {
@@ -158,12 +165,18 @@ pub(super) fn read_registered(
     config_policy: SessionSourceTrustPolicy,
 ) -> Result<TrustedSessionProfile, DiscoveryError> {
     #[cfg(any(test, feature = "test-fixtures"))]
-    if let Some(root) = reg.fixture_root.as_deref() {
-        let root = root.to_owned();
+    if let Some(fixture) = reg.fixture_capture.clone() {
         return read_profile_using(
             reg.profile.path(),
             SessionSourceTrustPolicy::RootOwned,
-            move |p, m, e, d| super::profile_file::capture_fixture(&root, p, m, e, d),
+            move |p, m, e, d| match &fixture {
+                FixtureCapture::Permissive(root) => {
+                    super::profile_file::capture_fixture(root, p, m, e, d)
+                }
+                FixtureCapture::Strict(root) => {
+                    super::profile_file::capture_strict_fixture(root, p, m, e, d)
+                }
+            },
         );
     }
     read_profile_using(
@@ -198,7 +211,7 @@ pub(super) fn reload_registered_profiles(
                     desktop_session_name: entry.launch_spec().session.id.clone(),
                     profile,
                     #[cfg(any(test, feature = "test-fixtures"))]
-                    fixture_root: reg.fixture_root.clone(),
+                    fixture_capture: reg.fixture_capture.clone(),
                 });
             }
             Err(DiscoveryError::InvalidLaunchSpec | DiscoveryError::SessionSelectionChanged) => {}

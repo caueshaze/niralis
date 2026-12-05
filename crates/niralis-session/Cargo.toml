@@ -83,6 +83,11 @@ name = "profile_supervisor_candidate"
 path = "tests/profile_supervisor_candidate.rs"
 required-features = ["supervisor-test-fixtures"]
 
+[[test]]
+name = "profile_direct_probe"
+path = "tests/profile_direct_probe.rs"
+required-features = ["supervisor-test-fixtures"]
+
 [[bin]]
 name = "niralis-profile-supervisor"
 path = "src/bin/niralis-profile-supervisor.rs"

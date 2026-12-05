@@ -6,6 +6,16 @@ pub struct LocalExecutableDisposalProof {
     executable_digest: [u8; 32],
 }
 
+fn discard_pending_executable(x: &mut Inner) {
+    if let Some(pending) = x.pending_executable.take() {
+        if !pending.sent && !x.remote_executable_unconfirmed && !x.direct_executable_unconfirmed {
+            x.unsent_executable_disposed_digest = Some(pending.verity_digest);
+        } else {
+            x.unsent_executable_disposed_digest = None;
+        }
+    }
+}
+
 impl LocalExecutableDisposalProof {
     pub fn identity(&self) -> AttemptCancelIdentity {
         self.identity

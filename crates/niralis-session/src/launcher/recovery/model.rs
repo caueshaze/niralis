@@ -220,7 +220,7 @@ pub(crate) struct SupervisorVtIdentity {
     pub(crate) device_minor: u32,
     /// Established by admission immediately before persistence.  The Linux
     /// recovery path refuses to treat the scalar fields above as authority.
-    pub(crate) execution_context:
+    pub(in crate::launcher) execution_context:
         Option<crate::launcher::seat_execution::ValidatedSeatExecutionContext>,
 }
 

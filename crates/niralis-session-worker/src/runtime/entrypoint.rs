@@ -47,7 +47,14 @@ pub fn run_worker_process_with_dependencies<
         WorkerRequest::PamSession(request) => {
             // The launcher retains executable ownership; the worker never
             // accepts a profile capability on the former diagnostic channel.
+            #[cfg(feature = "worker-test-fixtures")]
+            let allow_fixture_profile =
+                std::env::var_os("NIRALIS_I1C_FIXTURE_ALLOW_PROBE_CAPABILITY")
+                    .is_some_and(|v| v == "1");
+            #[cfg(not(feature = "worker-test-fixtures"))]
+            let allow_fixture_profile = false;
             if request.expected_launch_mode == niralis_session::SessionExecPlanMode::TrustedProfile
+                && !allow_fixture_profile
             {
                 write_envelope(
                     writer,
@@ -58,13 +65,16 @@ pub fn run_worker_process_with_dependencies<
                 return Err(SessionError::AuthenticatedSessionFailed);
             }
             // Traditional sessions must never receive profile rendezvous data.
-            if request.probe_rendezvous.is_some() {
+            if request.expected_launch_mode == niralis_session::SessionExecPlanMode::Traditional
+                && (request.probe_rendezvous.is_some() || request.expected_verity.is_some())
+            {
                 write_rejection(writer, WorkerErrorCode::InvalidRequest)?;
                 return Err(SessionError::WorkerRejected);
             }
             let niralis_session::WorkerPamSessionRequest {
                 request,
                 probe_rendezvous,
+                expected_verity,
                 launch_plan,
                 expected_launch_mode,
                 pam_service,
@@ -108,6 +118,7 @@ pub fn run_worker_process_with_dependencies<
                     logind_resolver: dependencies.logind_resolver,
                     request,
                     probe_rendezvous,
+                    expected_verity,
                     connection,
                     pam_service,
                     password,

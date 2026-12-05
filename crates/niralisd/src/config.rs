@@ -23,7 +23,11 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct ProfileSupervisorConfig { pub executable: PathBuf, pub uid: u32, pub gid: u32 }
+pub struct ProfileSupervisorConfig {
+    pub executable: PathBuf,
+    pub uid: u32,
+    pub gid: u32,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct DaemonConfig {

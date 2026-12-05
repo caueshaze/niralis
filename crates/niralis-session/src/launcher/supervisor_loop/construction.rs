@@ -14,9 +14,11 @@ impl SupervisorLoopState {
             children: Vec::new(),
             pending: Vec::new(),
             retained_reservations: Vec::new(),
+            retained_unconfirmed_registration: Vec::new(),
             cleanup_results: Default::default(),
             reservation_transfers: Vec::new(),
             profile_requests: Default::default(),
+            claimed_profile_requests: Default::default(),
             profile_capture_fences: Default::default(),
             pending_transfers: Vec::new(),
             quarantined: Vec::new(),
@@ -51,6 +53,7 @@ impl WorkerSupervisor {
             join: Mutex::new(Some(join)),
             retained_capability_cleanup: Mutex::new(Vec::new()),
             unresolved_cleanup: Mutex::new(Vec::new()),
+            #[cfg(test)]
             unsent_cleanup_authorities: Mutex::new(Vec::new()),
         }
     }
@@ -82,7 +85,11 @@ impl WorkerSupervisor {
                 Some(ledger),
                 precommit_store,
             );
-            if let Some(fence) = startup_fence { state.profile_capture_fences.insert("<startup-quarantine>".into(), fence); }
+            if let Some(fence) = startup_fence {
+                state
+                    .profile_capture_fences
+                    .insert("<startup-quarantine>".into(), fence);
+            }
             state.finish_discovery_reconciliation();
             state.run(receiver)
         });
@@ -91,6 +98,7 @@ impl WorkerSupervisor {
             join: Mutex::new(Some(join)),
             retained_capability_cleanup: Mutex::new(Vec::new()),
             unresolved_cleanup: Mutex::new(Vec::new()),
+            #[cfg(test)]
             unsent_cleanup_authorities: Mutex::new(Vec::new()),
         })
     }
@@ -125,6 +133,7 @@ impl WorkerSupervisor {
             join: Mutex::new(Some(join)),
             retained_capability_cleanup: Mutex::new(Vec::new()),
             unresolved_cleanup: Mutex::new(Vec::new()),
+            #[cfg(test)]
             unsent_cleanup_authorities: Mutex::new(Vec::new()),
         }
     }
@@ -154,6 +163,7 @@ impl WorkerSupervisor {
             join: Mutex::new(Some(join)),
             retained_capability_cleanup: Mutex::new(Vec::new()),
             unresolved_cleanup: Mutex::new(Vec::new()),
+            #[cfg(test)]
             unsent_cleanup_authorities: Mutex::new(Vec::new()),
         }
     }
@@ -170,19 +180,45 @@ impl WorkerSupervisor {
         discover_fixture_seat: bool,
     ) -> Self {
         let precommit_store = Some(open_fixture_precommit_store(&ledger));
-        let startup_fence = acquire_restart_profile_fence(&precommit_store).expect("isolated fixture restart fence");
+        let startup_fence = acquire_restart_profile_fence(&precommit_store)
+            .expect("isolated fixture restart fence");
         StartupRecoveryCoordinator::new(recovery_provider.as_ref()).reconcile(&mut ledger);
         let (sender, receiver) = mpsc::channel();
         let ledger = Arc::new(Mutex::new(ledger));
         let join = thread::spawn(move || {
             let registry = if discover_fixture_seat {
-                SeatRegistry::from_logind_snapshot(crate::launcher::seat_discovery::fixture_snapshot(":1.101", &["seat0"]))
-            } else { SeatRegistry::default() };
+                let mut snapshot =
+                    crate::launcher::seat_discovery::fixture_snapshot(":1.101", &["seat0"]);
+                for seat in &mut snapshot.seats {
+                    seat.devices
+                        .push(crate::launcher::seat_discovery::LogindSeatDevice {
+                            class: crate::launcher::seat_discovery::LogindSeatDeviceClass::Tty,
+                            major: 4,
+                            minor: 2,
+                            sysfs_path: "/sys/devices/virtual/tty/tty2".to_owned(),
+                            seat: seat.id.clone(),
+                            generation: snapshot.generation,
+                        });
+                }
+                SeatRegistry::from_logind_snapshot(snapshot)
+            } else {
+                SeatRegistry::default()
+            };
             let mut state = SupervisorLoopState::new(
-                registry, recovery_provider, Arc::new(LinuxRecoveryAdminHost), Some(ledger), precommit_store,
+                registry,
+                recovery_provider,
+                Arc::new(LinuxRecoveryAdminHost),
+                Some(ledger),
+                precommit_store,
             );
-            if let Some(fence) = startup_fence { state.profile_capture_fences.insert("<startup-quarantine>".into(), fence); }
-            if discover_fixture_seat { state.finish_discovery_reconciliation(); }
+            if let Some(fence) = startup_fence {
+                state
+                    .profile_capture_fences
+                    .insert("<startup-quarantine>".into(), fence);
+            }
+            if discover_fixture_seat {
+                state.finish_discovery_reconciliation();
+            }
             state.run(receiver)
         });
         Self {
@@ -190,89 +226,10 @@ impl WorkerSupervisor {
             join: Mutex::new(Some(join)),
             retained_capability_cleanup: Mutex::new(Vec::new()),
             unresolved_cleanup: Mutex::new(Vec::new()),
+            #[cfg(test)]
             unsent_cleanup_authorities: Mutex::new(Vec::new()),
         }
     }
 }
 
-fn acquire_restart_profile_fence(store: &Option<Arc<Mutex<PreCommitRuntimeStore>>>) -> Result<Option<niralis_discovery::ProfileCaptureFence>, SessionError> {
-    let Some(store) = store else { return Err(SessionError::PersistentRecoveryUnavailable); };
-    let store = store.lock().map_err(|_| SessionError::PersistentRecoveryUnavailable)?;
-    if store.startup_quarantined() || store.has_capability_record() {
-        niralis_discovery::try_fence_profile_captures().map(Some).map_err(|_| SessionError::PersistentRecoveryUnavailable)
-    } else { Ok(None) }
-}
-
-fn open_precommit_store(
-    ledger: &PersistentRecoveryLedger,
-) -> Result<Arc<Mutex<PreCommitRuntimeStore>>, SessionError> {
-    open_precommit_store_at(
-        ledger,
-        std::path::Path::new(DEFAULT_PRECOMMIT_RUNTIME_DIR),
-        std::path::Path::new(DEFAULT_PRECOMMIT_RUNTIME_LOCK),
-    )
-}
-
-fn open_precommit_store_at(
-    ledger: &PersistentRecoveryLedger,
-    directory: &std::path::Path,
-    lock: &std::path::Path,
-) -> Result<Arc<Mutex<PreCommitRuntimeStore>>, SessionError> {
-    let mut store = PreCommitRuntimeStore::open(directory, lock)
-        .map_err(|_| SessionError::PersistentRecoveryUnavailable)?;
-    let _ = store.reconcile_startup(Some(ledger));
-    Ok(Arc::new(Mutex::new(store)))
-}
-
-#[cfg(any(
-    test,
-    feature = "integration-test-control",
-    feature = "supervisor-test-fixtures"
-))]
-fn open_fixture_precommit_store(
-    ledger: &PersistentRecoveryLedger,
-) -> Arc<Mutex<PreCommitRuntimeStore>> {
-    let parent = ledger.directory.parent().expect("fixture ledger parent");
-    let mut store =
-        PreCommitRuntimeStore::open(parent.join("admission"), parent.join("admission.lock"))
-            .expect("isolated fixture precommit store must be available");
-    let _ = store.reconcile_startup(Some(ledger));
-    Arc::new(Mutex::new(store))
-}
-
-#[cfg(all(test, feature = "supervisor-test-fixtures"))]
-mod construction_tests {
-    use super::*;
-
-    #[test]
-    fn fixture_constructor_accepts_an_explicit_admin_host() {
-        let _ = WorkerSupervisor::new_with_persistent_ledger_and_admin_host;
-    }
-}
-
-#[cfg(test)]
-mod precommit_open_tests {
-    use super::*;
-    #[test]
-    fn locked_or_invalid_precommit_store_returns_persistent_recovery_unavailable() {
-        let root = tempfile::tempdir().unwrap();
-        let ledger = PersistentRecoveryLedger::open(
-            root.path().join("ledger"),
-            root.path().join("ledger.lock"),
-        )
-        .unwrap();
-        let dir = root.path().join("admission");
-        let lock = root.path().join("admission.lock");
-        let _first = open_precommit_store_at(&ledger, &dir, &lock).unwrap();
-        assert!(matches!(
-            open_precommit_store_at(&ledger, &dir, &lock),
-            Err(SessionError::PersistentRecoveryUnavailable)
-        ));
-        let link = root.path().join("symlink");
-        std::os::unix::fs::symlink(&dir, &link).unwrap();
-        assert!(matches!(
-            open_precommit_store_at(&ledger, &link, &root.path().join("other.lock")),
-            Err(SessionError::PersistentRecoveryUnavailable)
-        ));
-    }
-}
+include!("construction_layout.rs");

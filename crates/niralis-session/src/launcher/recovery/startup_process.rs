@@ -129,14 +129,26 @@ mod tests {
     }
     #[test]
     fn exited_process_is_never_rehydrated_as_live() {
-        let mut child = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
         let pid = child.id();
         let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-        let starttime = stat.rsplit_once(") ").unwrap().1.split_whitespace().nth(19).unwrap().parse().unwrap();
+        let starttime = stat
+            .rsplit_once(") ")
+            .unwrap()
+            .1
+            .split_whitespace()
+            .nth(19)
+            .unwrap()
+            .parse()
+            .unwrap();
         child.kill().unwrap();
         child.wait().unwrap();
-        assert!(!matches!(rehydrate_process_identity(pid, Some(starttime), None, None),
-            PersistedProcessIdentity::OriginalStillAlive { .. }));
+        assert!(!matches!(
+            rehydrate_process_identity(pid, Some(starttime), None, None),
+            PersistedProcessIdentity::OriginalStillAlive { .. }
+        ));
     }
-
 }

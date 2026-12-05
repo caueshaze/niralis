@@ -10,7 +10,15 @@ impl SupervisorLoopState {
             WorkerSupervisorMessage::AuthorizeProfileCapture { binding, result } => {
                 let _ = result.send(self.authorize_profile_capture(&binding));
             }
-            WorkerSupervisorMessage::RollbackProfile { binding, proof, ticket, result } => {
+            WorkerSupervisorMessage::ClaimProfileReservation { handoff, result } => {
+                let _ = result.send(self.claim_profile_reservation(handoff));
+            }
+            WorkerSupervisorMessage::RollbackProfile {
+                binding,
+                proof,
+                ticket,
+                result,
+            } => {
                 let _ = result.send(self.rollback_profile_request(&binding, proof, ticket));
             }
             WorkerSupervisorMessage::QueryProfile { binding, result } => {
@@ -77,10 +85,21 @@ impl SupervisorLoopState {
                 ));
             }
             WorkerSupervisorMessage::RevalidatePreparedScope {
-                seat, worker_id, worker_pid, session_pid, attempt_id, identity, registration_nonce, result,
+                seat,
+                worker_id,
+                worker_pid,
+                session_pid,
+                attempt_id,
+                identity,
+                registration_nonce,
+                result,
             } => {
                 let _ = result.send(self.revalidate_prepared_scope(
-                    &seat, &worker_id, worker_pid, session_pid, attempt_id, &identity, &registration_nonce,
+                    &seat,
+                    &worker_id,
+                    (worker_pid, session_pid, attempt_id),
+                    &identity,
+                    &registration_nonce,
                 ));
             }
             WorkerSupervisorMessage::MarkPayloadRegistered {
@@ -101,6 +120,7 @@ impl SupervisorLoopState {
             } => {
                 let _ = result.send(self.complete_release(token, verification));
             }
+            #[cfg(test)]
             WorkerSupervisorMessage::AbortPendingTracked { lease, result } => {
                 let identity = lease.cleanup_identity();
                 let outcome = self.abort_pending(lease, false, None);
@@ -134,61 +154,8 @@ impl SupervisorLoopState {
             } => {
                 let _ = result.send(self.abort_pending(lease, expected_clean, worker_exit_status));
             }
-            WorkerSupervisorMessage::Register {
-                admission_transaction,
-                runtime_id,
-                supervisor_channel,
-                #[cfg(any(
-                    test,
-                    feature = "integration-test-control",
-                    feature = "supervisor-test-fixtures"
-                ))]
-                fixture_supervisor_transport,
-                #[cfg(any(
-                    test,
-                    feature = "integration-test-control",
-                    feature = "supervisor-test-fixtures"
-                ))]
-                fixture_inherited_supervisor_control,
-                session,
-                session_pid,
-                session_pgid,
-                worker_id,
-                logind_session_id,
-                payload_scope,
-                registration_nonce,
-                control_path,
-                control_dir,
-                control_sender,
-                result,
-            } => {
-                let _ = result.send(self.register_running(RunningRegistration {
-                    admission_transaction: *admission_transaction,
-                    runtime_id,
-                    supervisor_channel,
-                    #[cfg(any(
-                        test,
-                        feature = "integration-test-control",
-                        feature = "supervisor-test-fixtures"
-                    ))]
-                    fixture_supervisor_transport,
-                    #[cfg(any(
-                        test,
-                        feature = "integration-test-control",
-                        feature = "supervisor-test-fixtures"
-                    ))]
-                    fixture_inherited_supervisor_control,
-                    session,
-                    session_pid,
-                    session_pgid,
-                    worker_id,
-                    logind_session_id,
-                    payload_scope,
-                    registration_nonce,
-                    control_path,
-                    control_dir,
-                    control_sender,
-                }));
+            message @ WorkerSupervisorMessage::Register { .. } => {
+                self.handle_registration_message(message)
             }
             WorkerSupervisorMessage::TerminalVtIntent {
                 seat,
@@ -238,3 +205,5 @@ impl SupervisorLoopState {
         }
     }
 }
+
+include!("registration_message.rs");

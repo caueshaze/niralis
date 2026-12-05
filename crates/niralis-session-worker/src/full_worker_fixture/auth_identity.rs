@@ -124,8 +124,8 @@ impl UnixIdentityResolver for FixtureIdentityResolver {
     fn resolve(&self, _: &str) -> Result<UnixIdentity, crate::IdentityError> {
         Ok(UnixIdentity {
             username: "fixture-user".into(),
-            uid: 1000,
-            gid: 1000,
+            uid: unsafe { libc::geteuid() },
+            gid: unsafe { libc::getegid() },
             home: "/".into(),
             shell: "/bin/sh".into(),
         })
@@ -158,7 +158,7 @@ impl LogindSessionResolver for FixtureLogind {
 fn fixture_logind_identity() -> LogindSessionIdentity {
     LogindSessionIdentity {
         id: ResolvedLogindSessionId::new("fixture-session".into()).unwrap(),
-        uid: 1000,
+        uid: unsafe { libc::geteuid() },
         session_type: "wayland".into(),
         class: "user".into(),
         desktop: Some("niri".into()),

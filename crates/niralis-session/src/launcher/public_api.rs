@@ -24,6 +24,40 @@ impl WorkerSessionLauncher {
         self.supervisor.sender.send(WorkerSupervisorMessage::RollbackProfile { binding, proof, ticket, result }).map_err(|_| SessionError::WorkerIoFailed)?;
         receiver.recv_timeout(Duration::from_secs(7)).map_err(|_| SessionError::WorkerRecoveryIncomplete)?
     }
+    /// Roll back a child-authorized launch handoff that failed pre-claim checks
+    /// before any worker spawn or descriptor transfer occurred.
+    pub fn rollback_unclaimed_profile_handoff(
+        &self,
+        handoff: crate::profile_supervisor_candidate::AuthenticatedProfileLaunchHandoff,
+        cancel: &crate::AttemptCancelState,
+    ) -> crate::RecoveryOutcome {
+        let cancelled = cancel.is_cancellation_requested();
+        let (binding, ticket) = handoff.into_parts();
+        let Ok(proof) = cancel.dispose_unsent_executable_for_rollback(cancel.identity()) else {
+            let _ = cancel.finish_arbiter_rollback(cancelled, crate::RecoveryOutcome::Indeterminate);
+            return crate::RecoveryOutcome::Indeterminate;
+        };
+        let (result, receiver) = mpsc::channel();
+        let proof = crate::profile_supervisor_candidate::ProfileRollbackDisposalProof::InProcessDisposedBeforeTransfer { proof };
+        let released = self
+            .supervisor
+            .sender
+            .send(WorkerSupervisorMessage::RollbackProfile {
+                binding,
+                proof,
+                ticket: Some(ticket),
+                result,
+            })
+            .is_ok()
+            && matches!(receiver.recv_timeout(Duration::from_secs(7)), Ok(Ok(())));
+        let outcome = if released {
+            crate::RecoveryOutcome::Completed
+        } else {
+            crate::RecoveryOutcome::Indeterminate
+        };
+        let _ = cancel.finish_arbiter_rollback(cancelled, outcome);
+        outcome
+    }
     /// Query only; missing or unreadable state is indeterminate and never frees a seat.
     pub fn query_authenticated_profile(&self, request: crate::profile_supervisor_candidate::AuthenticatedProfileRequest) -> crate::profile_supervisor_candidate::ProfileReservationOutcome {
         use crate::profile_supervisor_candidate::{ProfileOperation, ProfileReservationOutcome as Outcome};
@@ -68,7 +102,7 @@ impl WorkerSessionLauncher {
             release_verifier: Arc::new(crate::SystemdPayloadScopeReleaseVerifier),
             active_attempts: Arc::new(crate::attempt_cancel::ActiveAttemptRegistry::default()),
             legacy_profile_gate: Arc::new(Mutex::new(LegacyProfileAdmissionGate::default())),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "supervisor-test-fixtures"))]
             test_cancel_hooks: Arc::new(LauncherCancelTestHooks::default()),
             #[cfg(any(
                 test,
@@ -89,6 +123,8 @@ impl WorkerSessionLauncher {
             fixture_recovery_provider: None,
             #[cfg(any(feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
             fixture_recovery_directory: None,
+            #[cfg(feature = "supervisor-test-fixtures")]
+            fixture_allow_direct_probe_capability: false,
         })
     }
 
@@ -120,7 +156,7 @@ impl WorkerSessionLauncher {
             release_verifier: Arc::new(crate::SystemdPayloadScopeReleaseVerifier),
             active_attempts: Arc::new(crate::attempt_cancel::ActiveAttemptRegistry::default()),
             legacy_profile_gate: Arc::new(Mutex::new(LegacyProfileAdmissionGate::default())),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "supervisor-test-fixtures"))]
             test_cancel_hooks: Arc::new(LauncherCancelTestHooks::default()),
             #[cfg(any(
                 test,
@@ -141,6 +177,8 @@ impl WorkerSessionLauncher {
             fixture_recovery_provider: None,
             #[cfg(any(feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
             fixture_recovery_directory: None,
+            #[cfg(feature = "supervisor-test-fixtures")]
+            fixture_allow_direct_probe_capability: false,
         })
     }
 
@@ -207,6 +245,8 @@ impl WorkerSessionLauncher {
             fixture_recovery_provider: None,
             #[cfg(any(feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
             fixture_recovery_directory: None,
+            #[cfg(feature = "supervisor-test-fixtures")]
+            fixture_allow_direct_probe_capability: false,
         })
     }
 
@@ -484,7 +524,7 @@ impl WorkerSessionLauncher {
         cancel: Option<crate::AttemptCancelState>,
     ) -> Result<StartedSession, SessionError> {
         self.start_worker_with_conversation_and_cancel(
-            WorkerRequest::PamSession(crate::WorkerPamSessionRequest { probe_rendezvous: None,
+            WorkerRequest::PamSession(crate::WorkerPamSessionRequest { probe_rendezvous: None, expected_verity: None,
                 request: request.clone(),
                 connection,
                 launch_plan: Box::new(launch_plan),
@@ -553,6 +593,105 @@ impl WorkerSessionLauncher {
         )
     }
 
+    pub fn begin_authenticated_profile_login(
+        &self,
+        request: crate::UnauthenticatedLoginRequest,
+        secret: crate::LoginSecret,
+        conversation: Option<std::sync::Arc<dyn crate::PamConversationTransport>>,
+        cancel: crate::AttemptCancelState,
+        reservation: crate::profile_supervisor_candidate::AuthenticatedProfileLaunchHandoff,
+    ) -> Result<crate::LoginStartOutcome, crate::SessionError> {
+        if self.seal_legacy_profile_admission().is_err() {
+            let _ = self.rollback_unclaimed_profile_handoff(reservation, &cancel);
+            return Err(crate::SessionError::WorkerRecoveryIncomplete);
+        }
+        let username = request.username.as_bytes();
+        let valid = !username.is_empty()
+            && username.len() <= 256
+            && !username.contains(&0)
+            && request.username.trim() == request.username
+            && !request.session.id.is_empty()
+            && request.session.id.len() <= 256
+            && !request.session.id.as_bytes().contains(&0)
+            && request.attempt_id != 0
+            && request.expected_launch_mode == crate::SessionExecPlanMode::TrustedProfile
+            && request.attempt_id == cancel.identity().attempt_id
+            && request.attempt_id == reservation.binding().attempt
+            && request.connection.as_ref().is_some_and(|conn| {
+                conn.request_id == cancel.identity().request_id
+                    && conn.seat == reservation.binding().seat
+                    && crate::profile_supervisor_candidate::authority_lifecycle(
+                        &conn.connection_id,
+                        conn.connection_epoch,
+                        conn.request_id,
+                        request.attempt_id,
+                    ) == reservation.binding().lifecycle
+            })
+            && request.launch_plan.as_ref().is_some_and(|plan| {
+                plan.validate_for_expected_mode(crate::SessionExecPlanMode::TrustedProfile)
+                    .is_ok()
+                    && plan
+                        .validate_request_binding(request.attempt_id, request.connection.as_ref())
+                        .is_ok()
+                    && plan.trusted_profile.as_deref().is_some_and(|profile| {
+                        profile.pre_admission_seat_generation == reservation.binding().generation
+                            && cancel.matches_bound_profile_contract(profile)
+                    })
+            });
+        if !valid {
+            let cancelled = cancel.is_cancellation_requested();
+            let outcome = self.rollback_unclaimed_profile_handoff(reservation, &cancel);
+            return Err(if cancelled {
+                map_cancel_recovery_error(outcome)
+            } else if outcome == crate::RecoveryOutcome::Completed {
+                crate::SessionError::WorkerProtocolFailed
+            } else {
+                crate::SessionError::WorkerRecoveryIncomplete
+            });
+        }
+        let connection = request.connection;
+        let attempt_id = request.attempt_id;
+        let plan = request
+            .launch_plan
+            .ok_or(crate::SessionError::WorkerProtocolFailed)?;
+        let pam_request = crate::SessionRequest {
+            username: request.username,
+            session: request.session,
+        };
+        self.start_worker_with_conversation_cancel_and_handoff(
+            WorkerRequest::PamSession(crate::WorkerPamSessionRequest {
+                probe_rendezvous: None,
+                expected_verity: None,
+                request: pam_request.clone(),
+                connection,
+                launch_plan: Box::new(plan),
+                expected_launch_mode: crate::SessionExecPlanMode::TrustedProfile,
+                pam_service: request.pam_service.unwrap_or_else(|| "niralis".to_owned()),
+                password: secret.into(),
+                session_child_path: Box::new(self.session_child_path.clone()),
+                session_probe_path: Box::new(self.session_probe_path.clone()),
+                control_path: Box::new(PathBuf::new()),
+                worker_id: String::new(),
+                launcher_pid: 0,
+                transaction: Box::new(crate::WorkerTransactionIdentity {
+                    transaction_id: String::new(),
+                    admission_attempt_id: 0,
+                    lifecycle_id: String::new(),
+                    seat: String::new(),
+                    seat_generation: 0,
+                    stage: "reserved".into(),
+                }),
+            }),
+            expected_started_session(&pam_request),
+            true,
+            conversation,
+            attempt_id,
+            Some(cancel),
+            Some(reservation),
+        )
+        .map(|(session, _)| session)
+    }
+
     #[cfg(any(test, feature = "integration-test-control"))]
     pub fn start_pam_session_for_test(
         &self,
@@ -562,7 +701,7 @@ impl WorkerSessionLauncher {
         password: WorkerSecret,
     ) -> Result<(StartedSession, RuntimeSessionId), SessionError> {
         self.start_worker(
-            WorkerRequest::PamSession(crate::WorkerPamSessionRequest { probe_rendezvous: None,
+            WorkerRequest::PamSession(crate::WorkerPamSessionRequest { probe_rendezvous: None, expected_verity: None,
                 request: request.clone(),
                 connection: Some(crate::LoginRequestBinding {
                     connection_id: "test-fixture-connection".into(),

@@ -30,7 +30,9 @@ fn worker_request_round_trip_preserves_wayland_x11_and_secret() {
     for kind in [SessionKind::Wayland, SessionKind::X11] {
         let encoded = serde_json::to_string(&WorkerEnvelope {
             version: WORKER_PROTOCOL_VERSION,
-            message: WorkerRequest::PamSession(WorkerPamSessionRequest { probe_rendezvous: None,
+            message: WorkerRequest::PamSession(WorkerPamSessionRequest {
+                probe_rendezvous: None,
+                expected_verity: None,
                 expected_launch_mode: crate::SessionExecPlanMode::Traditional,
                 request: SessionRequest {
                     username: "test".to_owned(),
@@ -65,7 +67,9 @@ fn worker_request_round_trip_preserves_wayland_x11_and_secret() {
 
         assert_eq!(decoded.version, WORKER_PROTOCOL_VERSION);
         match decoded.message {
-            WorkerRequest::PamSession(WorkerPamSessionRequest { probe_rendezvous: None,
+            WorkerRequest::PamSession(WorkerPamSessionRequest {
+                probe_rendezvous: None,
+                expected_verity: None,
                 expected_launch_mode: crate::SessionExecPlanMode::Traditional,
                 request,
                 pam_service,
@@ -389,8 +393,11 @@ fn worker_secret_debug_redacts_plaintext() {
 #[test]
 fn probe_rendezvous_schema_is_strict_and_round_trips() {
     let rendezvous = crate::ProbeRendezvous {
-        version: 1, address: format!("niralis-i1c-{}", "12".repeat(32)),
-        binding: [9; 32], launcher_pid: 123, attempt_id: 4,
+        version: 1,
+        address: format!("niralis-i1c-{}", "12".repeat(32)),
+        binding: [9; 32],
+        launcher_pid: 123,
+        attempt_id: 4,
     };
     let bytes = serde_json::to_vec(&rendezvous).unwrap();
     let decoded: crate::ProbeRendezvous = serde_json::from_slice(&bytes).unwrap();
@@ -399,9 +406,11 @@ fn probe_rendezvous_schema_is_strict_and_round_trips() {
     let mut invalid = decoded.clone();
     invalid.version = 2;
     assert!(!invalid.validate());
-    invalid = decoded.clone(); invalid.attempt_id = 0;
+    invalid = decoded.clone();
+    invalid.attempt_id = 0;
     assert!(!invalid.validate());
-    invalid = decoded.clone(); invalid.address.push('x');
+    invalid = decoded.clone();
+    invalid.address.push('x');
     assert!(!invalid.validate());
     let mut json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     json["unexpected"] = serde_json::json!(true);

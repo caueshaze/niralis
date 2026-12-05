@@ -21,8 +21,7 @@ fn peer_credentials(stream: &UnixStream) -> Option<libc::ucred> {
 /// persisted. A3.1 calls this between PayloadScopePrepared and CommitExec.
 #[cfg_attr(not(test), allow(dead_code))]
 fn await_payload_scope_ack(
-    worker_id: &str,
-    expected_worker_pid: u32,
+    worker: (&str, u32),
     registration_nonce: &str,
     transaction: &niralis_session::WorkerTransactionIdentity,
     scope_identity: &niralis_session::PayloadScopeIdentity,
@@ -30,6 +29,7 @@ fn await_payload_scope_ack(
     pending_handoff: &mut dyn crate::session_child::PendingExecHandoff,
     deadline: Instant,
 ) -> Result<(), SessionError> {
+    let (worker_id, expected_worker_pid) = worker;
     let mut prepared = false;
     loop {
     let timeout = deadline

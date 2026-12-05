@@ -15,4 +15,6 @@ mod daemon_cancellation;
 
 mod traditional_cancel_barriers;
 
+#[cfg(feature = "supervisor-test-fixtures")]
+mod profile_handoff_transfer;
 mod profile_pre_capture_guard;

@@ -48,9 +48,10 @@ impl WorkerSupervisor {
     }
 
     fn revalidate_prepared_scope(
-        &self, seat: &str, worker_id: &str, worker_pid: u32, session_pid: u32, attempt_id: u64,
+        &self, seat: &str, worker_id: &str, process: (u32, u32, u64),
         identity: crate::PayloadScopeIdentity, registration_nonce: String,
     ) -> Result<(), SessionError> {
+        let (worker_pid, session_pid, attempt_id) = process;
         let (result, receiver) = mpsc::channel();
         self.sender.send(WorkerSupervisorMessage::RevalidatePreparedScope {
             seat: seat.to_owned(), worker_id: worker_id.to_owned(), worker_pid, session_pid, attempt_id,

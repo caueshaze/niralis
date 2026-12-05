@@ -45,6 +45,29 @@ impl LivePayloadBoundary for SupervisorFixtureBoundary {
         self.leader_pid
     }
 
+    fn verify_direct_peer_lifecycle(
+        &self,
+        pid: u32,
+        expected_gid: u32,
+        expected_executable: (u64, u64),
+    ) -> Result<(), SupervisorRecoveryError> {
+        use std::os::unix::fs::MetadataExt;
+        if pid == 0 || pid != self.leader_pid {
+            return Err(SupervisorRecoveryError::InvalidPayloadIdentity);
+        }
+        let (uid, gid) = read_process_credentials(pid)?;
+        if uid != self.identity.expected_uid || gid != expected_gid {
+            return Err(SupervisorRecoveryError::InvalidPayloadIdentity);
+        }
+        verify_probe_status(pid, uid, gid)?;
+        let exe_meta = std::fs::metadata(format!("/proc/{pid}/exe"))
+            .map_err(|_| SupervisorRecoveryError::InvalidPayloadIdentity)?;
+        if (exe_meta.dev(), exe_meta.ino()) != expected_executable {
+            return Err(SupervisorRecoveryError::InvalidPayloadIdentity);
+        }
+        Ok(())
+    }
+
     fn recover_live_emergency(
         &mut self,
         worker_exit: ExitStatus,

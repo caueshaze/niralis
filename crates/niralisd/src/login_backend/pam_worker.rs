@@ -86,6 +86,54 @@ impl LoginBackend for PamWorkerLoginBackend {
         .map_err(map_session_error)
     }
 
+    fn login_with_profile_handoff(
+        &self,
+        attempt: LoginAttempt,
+        handoff: niralis_session::profile_supervisor_candidate::AuthenticatedProfileLaunchHandoff,
+    ) -> Result<StartedSession, LoginBackendError> {
+        let Some(cancel) = attempt.cancel.clone() else {
+            return Err(LoginBackendError::InfrastructureFailed);
+        };
+        let unclaimed = |handoff| {
+            let outcome = self
+                .launcher
+                .rollback_unclaimed_profile_handoff(handoff, &cancel);
+            Err(if outcome == niralis_session::RecoveryOutcome::Completed {
+                LoginBackendError::InfrastructureFailed
+            } else {
+                LoginBackendError::WorkerRecoveryIncomplete
+            })
+        };
+        let mut registration = match self.attempts.register(&attempt) {
+            Ok(r) => r,
+            Err(_) => return unclaimed(handoff),
+        };
+        let launch_plan = match attempt.exec_plan() {
+            Ok(plan) => plan,
+            Err(_) => return unclaimed(handoff),
+        };
+        let request = UnauthenticatedLoginRequest {
+            username: attempt.username,
+            session: attempt.session,
+            attempt_id: attempt.attempt_id,
+            expected_launch_mode: niralis_session::SessionExecPlanMode::TrustedProfile,
+            launch_plan: Some(launch_plan),
+            pam_service: Some(self.pam_service.clone()),
+            connection: attempt.connection,
+        };
+        let secret = niralis_session::LoginSecret::new(attempt.password.to_string());
+        registration.handoff();
+        self.launcher
+            .begin_authenticated_profile_login(
+                request,
+                secret,
+                attempt.conversation,
+                cancel,
+                handoff,
+            )
+            .map_err(map_session_error)
+    }
+
     fn cancel_login(&self, binding: &niralis_session::LoginRequestBinding) -> bool {
         self.attempts.cancel(binding)
     }
@@ -94,14 +142,27 @@ impl LoginBackend for PamWorkerLoginBackend {
         self.launcher.shutdown_sessions();
     }
 
-    fn reserve_authenticated_profile(&self, request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileRequest) -> niralis_session::profile_supervisor_candidate::ProfileReservationOutcome {
+    fn reserve_authenticated_profile(
+        &self,
+        request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileRequest,
+    ) -> niralis_session::profile_supervisor_candidate::ProfileReservationOutcome {
         self.launcher.reserve_authenticated_profile(request)
     }
-    fn authorize_authenticated_profile_capture(&self, request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileCaptureIntentRequest) -> Option<niralis_discovery::ProfileCaptureTicket> {
-        self.launcher.authorize_authenticated_profile_capture(request).ok()
+    fn authorize_authenticated_profile_capture(
+        &self,
+        request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileCaptureIntentRequest,
+    ) -> Option<niralis_discovery::ProfileCaptureTicket> {
+        self.launcher
+            .authorize_authenticated_profile_capture(request)
+            .ok()
     }
-    fn rollback_authenticated_profile(&self, request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileRollbackRequest) -> bool {
-        self.launcher.rollback_authenticated_profile(request).is_ok()
+    fn rollback_authenticated_profile(
+        &self,
+        request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileRollbackRequest,
+    ) -> bool {
+        self.launcher
+            .rollback_authenticated_profile(request)
+            .is_ok()
     }
     fn seat_generation(&self, seat: &str) -> Option<u64> {
         self.launcher.seat_generation(seat)

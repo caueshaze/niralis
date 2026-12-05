@@ -165,7 +165,11 @@ fn optional_active<E>(value: Result<bool, E>) -> bool {
     value.unwrap_or(false)
 }
 
-#[cfg(any(test, feature = "integration-test-control", feature = "supervisor-test-fixtures"))]
+#[cfg(any(
+    test,
+    feature = "integration-test-control",
+    feature = "supervisor-test-fixtures"
+))]
 pub(in crate::launcher) fn fixture_snapshot(owner: &str, ids: &[&str]) -> LogindSeatSnapshot {
     let generation = SeatDiscoveryGeneration::next();
     LogindSeatSnapshot {

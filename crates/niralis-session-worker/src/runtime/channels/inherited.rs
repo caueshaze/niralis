@@ -134,7 +134,9 @@ pub fn probe_af_unix_environment_support() -> AfUnixEnvironmentProbe {
     if right.read_exact(&mut byte).is_err() {
         return classify_af_unix_failure("socketpair_recv");
     }
-    let path = std::env::temp_dir().join(format!("niralis-af-unix-probe-{}.sock", std::process::id()));
+    static NEXT_PROBE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = NEXT_PROBE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("niralis-af-unix-probe-{}-{sequence}.sock", std::process::id()));
     match UnixListener::bind(&path) {
         Ok(listener) => {
             drop(listener);

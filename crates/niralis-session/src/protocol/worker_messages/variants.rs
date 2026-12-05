@@ -20,6 +20,8 @@ impl ProbeRendezvous {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkerPamSessionRequest {
     pub probe_rendezvous: Option<ProbeRendezvous>,
+    #[serde(default)]
+    pub expected_verity: Option<[u8; 32]>,
     pub request: SessionRequest,
     pub connection: Option<crate::LoginRequestBinding>,
     pub launch_plan: Box<SessionExecPlan>,
@@ -35,6 +37,7 @@ pub struct WorkerPamSessionRequest {
     pub transaction: Box<WorkerTransactionIdentity>,
 }
 
+#[expect(clippy::large_enum_variant, reason = "Keep the existing public request API and avoid an extra allocation for PAM requests")]
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorkerRequest {
     PrepareSession { request: SessionRequest },

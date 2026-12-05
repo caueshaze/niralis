@@ -136,6 +136,15 @@ fn run_child(strict: bool) -> io::Result<()> {
                     check(&ack, &ack.kind, &hello.binding, &next.challenge)?;
                     send(&socket, &Frame { version: VERSION, kind: "capture-intent-received".into(), binding: hello.binding.clone(), challenge: next.challenge })?;
                 }
+                "request-launch-handoff" if intent_done => {
+                    check(&next, "request-launch-handoff", &hello.binding, &next.challenge)?;
+                    send(&socket, &Frame { version: VERSION, kind: "launch-handoff-request".into(), binding: hello.binding.clone(), challenge: next.challenge })?;
+                    let ack = receive(&socket, parent as u32, peer.uid, peer.gid)?;
+                    check(&ack, "launch-handoff-issued", &hello.binding, &next.challenge)?;
+                    send(&socket, &Frame { version: VERSION, kind: "launch-handoff-received".into(), binding: hello.binding, challenge: next.challenge })?;
+                    let mut byte = [0u8; 1]; let _ = socket.recv(&mut byte);
+                    return Ok(());
+                }
                 "request-rollback" => {
                     check(&next, "request-rollback", &hello.binding, &next.challenge)?;
                     send(&socket, &Frame { version: VERSION, kind: "rollback-request".into(), binding: hello.binding.clone(), challenge: next.challenge })?;

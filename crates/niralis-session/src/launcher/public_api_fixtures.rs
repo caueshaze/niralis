@@ -10,6 +10,66 @@ pub struct PersistentSupervisorFixtureOptions {
 }
 
 impl WorkerSessionLauncher {
+    #[cfg(feature = "supervisor-test-fixtures")]
+    pub fn enable_fixture_direct_probe_capability(&mut self) {
+        self.fixture_allow_direct_probe_capability = true;
+    }
+
+    #[cfg(feature = "supervisor-test-fixtures")]
+    pub fn fixture_drop_registration_reply(&mut self) {
+        self.worker_environment.push(("NIRALIS_TEST_DROP_REGISTER_REPLY".into(), "1".into()));
+    }
+
+    #[cfg(feature = "supervisor-test-fixtures")]
+    pub fn fixture_hold_received_capability(&mut self, marker: &std::path::Path) {
+        self.worker_environment.push(("NIRALIS_TEST_HOLD_RECEIVED_CAPABILITY".into(), marker.to_string_lossy().into_owned()));
+    }
+
+    #[cfg(feature = "supervisor-test-fixtures")]
+    pub fn fixture_mismatch_registration(&mut self) {
+        self.worker_environment.push(("NIRALIS_TEST_MISMATCH_REGISTRATION".into(), "1".into()));
+    }
+
+    #[cfg(feature = "supervisor-test-fixtures")]
+    pub fn fixture_on_after_transfer(&self, hook: Box<dyn FnOnce() + Send>) {
+        *self.test_cancel_hooks.post_transfer.lock().unwrap() = Some(hook);
+    }
+
+    #[cfg(feature = "supervisor-test-fixtures")]
+    pub fn fixture_on_before_registration(&self, hook: Box<dyn FnOnce() + Send>) {
+        *self.test_cancel_hooks.pre_commit.lock().unwrap() = Some(hook);
+    }
+
+    #[cfg(feature = "supervisor-test-fixtures")]
+    pub fn fixture_on_after_registration(&self, hook: Box<dyn FnOnce() + Send>) {
+        *self.test_cancel_hooks.post_registration.lock().unwrap() = Some(hook);
+    }
+
+    #[cfg(feature = "supervisor-test-fixtures")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn fixture_start_pam_session_with_cancel(
+        &self,
+        request: crate::SessionRequest,
+        launch_plan: crate::SessionExecPlan,
+        expected_launch_mode: crate::SessionExecPlanMode,
+        pam_service: String,
+        password: crate::WorkerSecret,
+        connection: Option<crate::LoginRequestBinding>,
+        attempt_id_hint: u64,
+        cancel: crate::AttemptCancelState,
+    ) -> Result<crate::StartedSession, crate::SessionError> {
+        self.start_pam_session_with_conversation_and_cancel(
+            request,
+            launch_plan,
+            expected_launch_mode,
+            pam_service,
+            password,
+            connection,
+            None,
+            attempt_id_hint,
+            Some(cancel),
+        )
+    }
     /// Deliver the authenticated request and deliberately discard its response.
     pub fn fixture_drop_profile_reply(&self, request: crate::profile_supervisor_candidate::AuthenticatedProfileRequest) -> bool {
         let (result, receiver) = mpsc::channel();
@@ -53,12 +113,14 @@ impl WorkerSessionLauncher {
             release_verifier: Arc::new(crate::SystemdPayloadScopeReleaseVerifier),
             active_attempts: Arc::new(crate::attempt_cancel::ActiveAttemptRegistry::default()),
             legacy_profile_gate: Arc::new(Mutex::new(LegacyProfileAdmissionGate::default())),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "supervisor-test-fixtures"))]
             test_cancel_hooks: Arc::new(LauncherCancelTestHooks::default()),
             fixture_inherited_supervisor_control: false,
             fixture_supervisor_transport: false,
             fixture_recovery_provider: None,
             fixture_recovery_directory: None,
+            #[cfg(feature = "supervisor-test-fixtures")]
+            fixture_allow_direct_probe_capability: false,
         })
     }
 
@@ -100,12 +162,14 @@ impl WorkerSessionLauncher {
             release_verifier: Arc::new(crate::SystemdPayloadScopeReleaseVerifier),
             active_attempts: Arc::new(crate::attempt_cancel::ActiveAttemptRegistry::default()),
             legacy_profile_gate: Arc::new(Mutex::new(LegacyProfileAdmissionGate::default())),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "supervisor-test-fixtures"))]
             test_cancel_hooks: Arc::new(LauncherCancelTestHooks::default()),
             fixture_supervisor_transport: false,
             fixture_inherited_supervisor_control: false,
             fixture_recovery_provider: None,
             fixture_recovery_directory: None,
+            #[cfg(feature = "supervisor-test-fixtures")]
+            fixture_allow_direct_probe_capability: false,
         })
     }
 }

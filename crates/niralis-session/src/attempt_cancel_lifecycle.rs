@@ -1,13 +1,3 @@
-fn discard_pending_executable(x: &mut Inner) {
-    if let Some(pending) = x.pending_executable.take() {
-        if !pending.sent && !x.remote_executable_unconfirmed && !x.direct_executable_unconfirmed {
-            x.unsent_executable_disposed_digest = Some(pending.verity_digest);
-        } else {
-            x.unsent_executable_disposed_digest = None;
-        }
-    }
-}
-
 impl AttemptCancelState {
     pub fn authorize_commit(&self) -> Result<(), AttemptCancelError> {
         let mut x = self
@@ -15,6 +5,7 @@ impl AttemptCancelState {
             .lock()
             .map_err(|_| AttemptCancelError::Terminal)?;
         if x.pending_executable.is_some()
+            || x.arbiter_reservation_active
             || x.remote_executable_unconfirmed
             || terminal(x.phase)
             || is_cancel_active(x.phase)
@@ -57,7 +48,7 @@ impl AttemptCancelState {
             .inner
             .lock()
             .map_err(|_| AttemptCancelError::Terminal)?;
-        if x.pending_executable.is_some() || x.operation.is_some() || x.remote_executable_unconfirmed {
+        if x.pending_executable.is_some() || x.operation.is_some() || x.arbiter_reservation_active || x.remote_executable_unconfirmed {
             return Err(AttemptCancelError::InvalidTransition);
         }
         if terminal(x.phase) || x.phase == AttemptCancelPhase::CommitAuthorized {
@@ -83,6 +74,40 @@ impl AttemptCancelState {
         Ok(())
     }
 
+    /// Fixture-only transition after the worker reports Started. Keep the
+    /// transferred capability uncertain until the supervisor owns the session.
+    #[cfg(feature = "supervisor-test-fixtures")]
+    pub(crate) fn begin_fixture_probe_commit(&self) -> Result<(), AttemptCancelError> {
+        let mut x = self.inner.lock().map_err(|_| AttemptCancelError::Terminal)?;
+        if x.pending_executable.is_some() || x.operation.is_some() || x.arbiter_reservation_active
+            || !x.remote_executable_unconfirmed || !x.direct_executable_unconfirmed
+            || !matches!(x.phase, AttemptCancelPhase::PreAdmission | AttemptCancelPhase::PayloadPreparationInFlight)
+        {
+            return Err(AttemptCancelError::InvalidTransition);
+        }
+        x.worker_abort = None;
+        x.pam_abort = None;
+        x.phase = AttemptCancelPhase::CommitAuthorized;
+        Ok(())
+    }
+
+    /// Called only after successful supervisor registration; it transfers
+    /// lifecycle responsibility, and is not a proof of global FD disposal.
+    #[cfg(feature = "supervisor-test-fixtures")]
+    pub(crate) fn complete_fixture_probe_commit(&self) -> Result<(), AttemptCancelError> {
+        let mut x = self.inner.lock().map_err(|_| AttemptCancelError::Terminal)?;
+        if x.operation.is_some() || x.pending_executable.is_some()
+            || !x.remote_executable_unconfirmed || !x.direct_executable_unconfirmed
+            || x.phase != AttemptCancelPhase::CommitAuthorized
+        {
+            return Err(AttemptCancelError::InvalidTransition);
+        }
+        x.remote_executable_unconfirmed = false;
+        x.direct_executable_unconfirmed = false;
+        x.phase = AttemptCancelPhase::Committed;
+        Ok(())
+    }
+
     pub fn complete_commit(&self) -> Result<(), AttemptCancelError> {
         let mut x = self
             .inner
@@ -105,7 +130,7 @@ impl AttemptCancelState {
         }
         x.worker_abort = None;
         x.pam_abort = None;
-        x.phase = match outcome {
+        x.phase = match if x.remote_executable_unconfirmed { RecoveryOutcome::Indeterminate } else { outcome } {
             RecoveryOutcome::Indeterminate => AttemptCancelPhase::RecoveryIndeterminate,
             RecoveryOutcome::Completed | RecoveryOutcome::Failed => {
                 AttemptCancelPhase::RecoveryFailed
@@ -125,7 +150,7 @@ impl AttemptCancelState {
         if terminal(x.phase) {
             return Ok(());
         }
-        let outcome = if x.remote_executable_unconfirmed {
+        let outcome = if x.remote_executable_unconfirmed || x.arbiter_reservation_active {
             RecoveryOutcome::Indeterminate
         } else {
             outcome
@@ -196,13 +221,13 @@ impl AttemptCancelState {
         ) {
             return Err(AttemptCancelError::InvalidTransition);
         }
-        if x.remote_executable_unconfirmed && outcome == RecoveryOutcome::Completed {
+        if (x.remote_executable_unconfirmed || x.arbiter_reservation_active) && outcome == RecoveryOutcome::Completed {
             return Err(AttemptCancelError::InvalidTransition);
         }
         discard_pending_executable(&mut x);
         x.worker_abort = None;
         x.pam_abort = None;
-        x.phase = outcome_to_phase(if x.remote_executable_unconfirmed {
+        x.phase = outcome_to_phase(if x.remote_executable_unconfirmed || x.arbiter_reservation_active {
             RecoveryOutcome::Indeterminate
         } else {
             outcome

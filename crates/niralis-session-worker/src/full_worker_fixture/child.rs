@@ -16,6 +16,9 @@ impl SessionChildRunner for FixtureChildRunner {
         &self,
         expectation: SessionChildExpectation,
     ) -> Result<Box<dyn PendingExecHandoff>, SessionChildError> {
+        if self.0.mode == FixtureMode::ProfileProbe {
+            return spawn_profile_probe_child(expectation, self.0.clone());
+        }
         let (command_read, command_write) = pipe()?;
         let (ready_read, ready_write) = pipe()?;
         let pid = unsafe { libc::fork() };

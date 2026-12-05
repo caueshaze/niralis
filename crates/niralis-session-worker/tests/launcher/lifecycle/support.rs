@@ -139,3 +139,19 @@ fn started_without_registered_payload_scope_is_rejected() {
         Err(SessionError::WorkerProtocolFailed)
     );
 }
+
+#[test]
+fn concurrent_af_unix_probes_do_not_share_a_socket_path() {
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(32));
+    let threads: Vec<_> = (0..32).map(|_| {
+        let barrier = barrier.clone();
+        std::thread::spawn(move || {
+            barrier.wait();
+            niralis_session_worker::probe_af_unix_environment_support()
+        })
+    }).collect();
+    for thread in threads {
+        let outcome = thread.join().unwrap();
+        assert!(!matches!(outcome, niralis_session_worker::AfUnixEnvironmentProbe::UnexpectedFailure { operation: "bind", errno: libc::EADDRINUSE }), "{outcome:?}");
+    }
+}

@@ -60,9 +60,17 @@ pub(crate) fn load_records(
 pub(crate) fn validate_record(record: &PreCommitRuntimeRecord) -> io::Result<()> {
     if !matches!(
         (record.format_version, record.capability_attempt),
-        (PRECOMMIT_FORMAT_VERSION, false) | (CAPABILITY_PRECOMMIT_FORMAT_VERSION, true) | (PROFILE_REQUEST_FORMAT_VERSION, true)
+        (PRECOMMIT_FORMAT_VERSION, false)
+            | (CAPABILITY_PRECOMMIT_FORMAT_VERSION, true)
+            | (PROFILE_REQUEST_FORMAT_VERSION, true)
     ) || match (&record.profile_request, record.format_version) {
-        (Some(binding), PROFILE_REQUEST_FORMAT_VERSION) => binding.seat != record.seat || binding.lifecycle != record.lifecycle_id || binding.attempt == 0 || binding.generation == 0 || binding.generation.wrapping_add(1) != record.seat_generation,
+        (Some(binding), PROFILE_REQUEST_FORMAT_VERSION) => {
+            binding.seat != record.seat
+                || binding.lifecycle != record.lifecycle_id
+                || binding.attempt == 0
+                || binding.generation == 0
+                || binding.generation.wrapping_add(1) != record.seat_generation
+        }
         (None, PRECOMMIT_FORMAT_VERSION | CAPABILITY_PRECOMMIT_FORMAT_VERSION) => false,
         _ => true,
     } || record.transaction_id.is_empty()

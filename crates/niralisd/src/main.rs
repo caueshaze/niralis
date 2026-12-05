@@ -36,18 +36,27 @@ fn run() -> MainResult<()> {
 
     // Bootstrap before any catalog discovery, profile registration or server
     // request; failure leaves profile unavailable for this daemon lifetime.
-    let mut profile_supervisor = niralisd::profile_supervisor::ProfileSupervisorCoordinator::bootstrap(config.profile_supervisor.as_ref());
+    let mut profile_supervisor =
+        niralisd::profile_supervisor::ProfileSupervisorCoordinator::bootstrap(
+            config.profile_supervisor.as_ref(),
+        );
     let login_backend = build_login_backend(&config)?;
     // Even absent or failed child bootstrap must never reopen the old profile
     // writer. If the old side cannot be sealed, discard the new owner.
     if config.profile_supervisor.is_some() && !login_backend.seal_legacy_profile_admission() {
-        tracing::warn!("legacy profile writer could not be sealed; child authority remains disabled");
+        tracing::warn!(
+            "legacy profile writer could not be sealed; child authority remains disabled"
+        );
         profile_supervisor = niralisd::profile_supervisor::ProfileSupervisorCoordinator::disabled();
     }
     let user_directory = build_user_directory(&config);
     let session_directory = build_session_directory(&config)?;
     let handler = DaemonHandler::new_with_profile_supervisor(
-        config.clone(), login_backend, user_directory, session_directory, profile_supervisor,
+        config.clone(),
+        login_backend,
+        user_directory,
+        session_directory,
+        profile_supervisor,
     );
     niralisd::server::run(&config, handler)?;
 

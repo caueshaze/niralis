@@ -453,6 +453,12 @@ impl SeatRegistry {
             .is_ok_and(|controller| controller.matches_pending(lease))
     }
 
+    pub(in crate::launcher) fn matches_reserved(&self, lease: &AdmissionLease) -> bool {
+        self.seats
+            .get(lease.seat())
+            .is_some_and(|controller| controller.matches_reserved(lease))
+    }
+
     /// Rebuild and validate the immutable VT execution capability immediately
     /// before payload persistence.  A stale logind snapshot, an unowned tty,
     /// or a non-VT seat therefore fails before launch commit.
@@ -1250,7 +1256,9 @@ impl AdmissionLease {
         Ok(())
     }
 
-    pub(in crate::launcher) fn record_profile_capture_intent(&mut self) -> Result<(), SessionError> {
+    pub(in crate::launcher) fn record_profile_capture_intent(
+        &mut self,
+    ) -> Result<(), SessionError> {
         let Some(attached) = self.precommit_runtime.as_mut() else {
             return Err(SessionError::PersistentRecoveryUnavailable);
         };

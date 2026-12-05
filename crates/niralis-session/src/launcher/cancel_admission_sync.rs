@@ -120,6 +120,11 @@ impl WorkerSupervisor {
     #[allow(clippy::too_many_arguments)]
     fn register_outcome(
         &self,
+        capability_unconfirmed: bool,
+        #[cfg(feature = "supervisor-test-fixtures")]
+        fixture_drop_reply: bool,
+        #[cfg(feature = "supervisor-test-fixtures")]
+        fixture_mismatch_registration: bool,
         admission_transaction: login_transaction::PendingLaunchTransaction,
         child: Arc<Mutex<Child>>,
         supervisor_channel: UnixStream,
@@ -163,6 +168,11 @@ impl WorkerSupervisor {
         if self
             .sender
             .send(WorkerSupervisorMessage::Register {
+                capability_unconfirmed,
+                #[cfg(feature = "supervisor-test-fixtures")]
+                fixture_drop_reply,
+                #[cfg(feature = "supervisor-test-fixtures")]
+                fixture_mismatch_registration,
                 admission_transaction: Box::new(admission_transaction),
                 runtime_id: runtime_id.clone(),
                 supervisor_channel,
@@ -202,115 +212,4 @@ impl WorkerSupervisor {
     }
 }
 
-fn classify_supervisor_reply<T>(
-    receiver: mpsc::Receiver<Result<T, SessionError>>,
-    timeout: Duration,
-) -> SupervisorCallOutcome<T> {
-    match receiver.recv_timeout(timeout) {
-        Ok(Ok(value)) => SupervisorCallOutcome::Completed(value),
-        Ok(Err(error)) => SupervisorCallOutcome::Failed(error),
-        Err(_) => SupervisorCallOutcome::Indeterminate,
-    }
-}
-
-fn await_pending_confirmation(
-    receiver: mpsc::Receiver<
-        Result<supervisor_loop::PendingTransfer, (SessionError, crate::RecoveryOutcome)>,
-    >,
-    timeout: Duration,
-) -> Result<
-    supervisor_loop::admission::PendingLifecycleLease,
-    Option<(SessionError, crate::RecoveryOutcome)>,
-> {
-    match receiver.recv_timeout(timeout) {
-        Ok(Ok(transfer)) => transfer
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take())
-            .ok_or(None),
-        Ok(Err(failure)) => Err(Some(failure)),
-        Err(_) => Err(None),
-    }
-}
-
-fn await_cancel_admission_confirmation(
-    receiver: mpsc::Receiver<Result<(), SessionError>>,
-    timeout: Duration,
-) -> crate::RecoveryOutcome {
-    match receiver.recv_timeout(timeout) {
-        Ok(Ok(())) => crate::RecoveryOutcome::Completed,
-        Ok(Err(_)) => crate::RecoveryOutcome::Failed,
-        Err(_) => crate::RecoveryOutcome::Indeterminate,
-    }
-}
-
-#[cfg(test)]
-include!("cancellation_confirmation_tests.rs");
-
-impl WorkerSupervisor {
-    // Only the profile capability cleanup uses this tracked protocol. Results
-    // live in the supervisor process and are not proof across a restart.
-    fn tracked_capability_abort(&self, lease: supervisor_loop::admission::PendingLifecycleLease) {
-        let identity = lease.cleanup_identity();
-        let (result, receiver) = mpsc::channel();
-        let sent = match self
-            .sender
-            .send(WorkerSupervisorMessage::AbortPendingTracked { lease, result })
-        {
-            Ok(()) => true,
-            Err(error) => {
-                if let WorkerSupervisorMessage::AbortPendingTracked { lease, .. } = error.0 {
-                    self.unsent_cleanup_authorities
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(lease);
-                }
-                false
-            }
-        };
-        let completed = sent && matches!(receiver.recv_timeout(Duration::from_secs(7)), Ok(Ok(())));
-        if !completed {
-            let mut unresolved = self
-                .unresolved_cleanup
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if !unresolved.contains(&identity) {
-                unresolved.push(identity);
-            }
-        }
-    }
-
-    fn retry_unresolved_cleanup(&self) {
-        let pending = {
-            let mut unresolved = self
-                .unresolved_cleanup
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            std::mem::take(&mut *unresolved)
-        };
-        let mut remaining = Vec::new();
-        for identity in pending {
-            let (result, receiver) = mpsc::channel();
-            let sent = self
-                .sender
-                .send(WorkerSupervisorMessage::QueryPendingCleanup {
-                    identity: identity.clone(),
-                    resume: true,
-                    result,
-                })
-                .is_ok();
-            let completed = sent
-                && matches!(
-                    receiver.recv_timeout(Duration::from_secs(7)),
-                    Ok(Some(Ok(())))
-                );
-            if !completed {
-                remaining.push(identity);
-            }
-        }
-        self.unresolved_cleanup
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .extend(remaining);
-    }
-}
+include!("cancel_sync_layout.rs");

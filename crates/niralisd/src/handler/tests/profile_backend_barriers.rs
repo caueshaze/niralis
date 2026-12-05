@@ -198,6 +198,11 @@ fn contract_exec_plan_preserves_profile_data_and_never_falls_back_to_launch_spec
         connection: Some(req.clone()),
         conversation: None,
     };
+    // A missing capability must fail before the single-use binding is consumed.
+    assert_eq!(
+        attempt.exec_plan().unwrap_err(),
+        LoginBackendError::InfrastructureFailed
+    );
     let contract_plan = attempt.contract_exec_plan().unwrap();
     assert_eq!(contract_plan.mode, SessionExecPlanMode::TrustedProfile);
     let profile = contract_plan.trusted_profile.as_deref().unwrap();
@@ -241,3 +246,4 @@ fn contract_exec_plan_preserves_profile_data_and_never_falls_back_to_launch_spec
         LoginBackendError::InfrastructureFailed
     );
 }
+include!("profile_backend_bound.rs");

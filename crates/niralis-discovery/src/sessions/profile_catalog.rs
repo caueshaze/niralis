@@ -3,6 +3,8 @@ use std::path::Path;
 use super::authority::LaunchMode;
 use super::catalog::SessionCatalog;
 use super::catalog_types::{ExecutableIdentity, PreparedSessionLaunch, SessionId};
+#[cfg(any(test, feature = "test-fixtures"))]
+use super::profile::FixtureCapture;
 use super::profile::{
     is_valid_profile_id, read_profile_using, read_registered, RegisteredTrustedProfile,
     TrustedProfileSelection, TrustedSessionProfile,
@@ -45,14 +47,34 @@ impl SessionCatalog {
             SessionSourceTrustPolicy::RootOwned,
             move |p, m, e, d| super::profile_file::capture_fixture(&worker_root, p, m, e, d),
         )?;
-        self.insert_registered_profile(session, profile, Some(root))
+        self.insert_registered_profile(session, profile, Some(FixtureCapture::Permissive(root)))
+    }
+
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn register_trusted_profile_with_strict_fixture(
+        &mut self,
+        session: SessionId,
+        path: &Path,
+        root: &Path,
+    ) -> Result<String, DiscoveryError> {
+        if self.profiles.len() >= super::profile_budget::MAX_PROFILES {
+            return Err(DiscoveryError::SessionSelectionChanged);
+        }
+        let root = root.to_owned();
+        let worker_root = root.clone();
+        let profile = read_profile_using(
+            path,
+            SessionSourceTrustPolicy::RootOwned,
+            move |p, m, e, d| super::profile_file::capture_strict_fixture(&worker_root, p, m, e, d),
+        )?;
+        self.insert_registered_profile(session, profile, Some(FixtureCapture::Strict(root)))
     }
 
     fn insert_registered_profile(
         &mut self,
         session: SessionId,
         profile: TrustedSessionProfile,
-        #[cfg(any(test, feature = "test-fixtures"))] fixture_root: Option<std::path::PathBuf>,
+        #[cfg(any(test, feature = "test-fixtures"))] fixture_capture: Option<FixtureCapture>,
     ) -> Result<String, DiscoveryError> {
         self.ensure_active()?;
         let entry = self
@@ -73,7 +95,7 @@ impl SessionCatalog {
             desktop_session_name: entry.launch_spec().session.id.clone(),
             profile,
             #[cfg(any(test, feature = "test-fixtures"))]
-            fixture_root,
+            fixture_capture,
         });
         Ok(id)
     }
@@ -106,7 +128,7 @@ impl SessionCatalog {
         }
         self.ensure_active()?;
         #[cfg(any(test, feature = "test-fixtures"))]
-        let policy = if reg.fixture_root.is_some() {
+        let policy = if reg.fixture_capture.is_some() {
             SessionSourceTrustPolicy::RootOwned
         } else {
             self.config.source_trust
@@ -120,7 +142,7 @@ impl SessionCatalog {
             authority_id: self.authority_id,
             generation: self.generation,
             #[cfg(any(test, feature = "test-fixtures"))]
-            fixture_root: reg.fixture_root.clone(),
+            fixture_capture: reg.fixture_capture.clone(),
         })
     }
 
@@ -130,10 +152,14 @@ impl SessionCatalog {
     ) -> Result<PreparedSessionLaunch, DiscoveryError> {
         self.prepare_profile_using(selection, |path, policy| {
             #[cfg(any(test, feature = "test-fixtures"))]
-            if let Some(root) = selection.fixture_root.as_deref() {
-                let root = root.to_owned();
-                return read_profile_using(path, policy, move |p, m, e, d| {
-                    super::profile_file::capture_fixture(&root, p, m, e, d)
+            if let Some(fixture) = selection.fixture_capture.clone() {
+                return read_profile_using(path, policy, move |p, m, e, d| match &fixture {
+                    FixtureCapture::Permissive(root) => {
+                        super::profile_file::capture_fixture(root, p, m, e, d)
+                    }
+                    FixtureCapture::Strict(root) => {
+                        super::profile_file::capture_strict_fixture(root, p, m, e, d)
+                    }
                 });
             }
             read_profile_using(path, policy, super::profile_file::capture)
@@ -179,6 +205,10 @@ impl SessionCatalog {
             digest: current.executable_digest.bytes,
         };
         prepared.profile = Some(current);
+        #[cfg(any(test, feature = "test-fixtures"))]
+        {
+            prepared.fixture_capture = selection.fixture_capture.clone();
+        }
         Ok(prepared)
     }
 
@@ -189,11 +219,11 @@ impl SessionCatalog {
         on_read: impl FnOnce(),
     ) -> Result<PreparedSessionLaunch, DiscoveryError> {
         self.prepare_profile_using(selection, |path, policy| {
-            let root = selection
-                .fixture_root
-                .as_deref()
-                .expect("test barrier uses fixture root")
-                .to_owned();
+            let Some(FixtureCapture::Permissive(root) | FixtureCapture::Strict(root)) =
+                selection.fixture_capture.clone()
+            else {
+                panic!("test barrier uses fixture root");
+            };
             let profile = read_profile_using(path, policy, move |p, m, e, d| {
                 super::profile_file::capture_fixture(&root, p, m, e, d)
             })?;
