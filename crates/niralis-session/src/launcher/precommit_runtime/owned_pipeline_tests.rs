@@ -35,7 +35,16 @@ fn kernel_owned_pipeline_persists_proof_and_releases_durably_but_retains_on_poli
         .nth(2)
         .unwrap()
         .join("target/debug");
-    for (changed, queued) in [(false, false), (false, true), (true, false)] {
+    for case in [
+        "confirmed",
+        "queued",
+        "policy-change",
+        "persist-eio",
+        "committed-exec",
+    ] {
+        let changed = case == "policy-change";
+        let queued = case == "queued";
+        let committed = case == "committed-exec";
         let root = tempfile::tempdir_in(&target).unwrap();
         let path = verity_fixture(root.path());
         let mut registry = SeatRegistry::from_logind_snapshot(fixture_snapshot(":1.1", &["seat0"]));
@@ -59,6 +68,7 @@ fn kernel_owned_pipeline_persists_proof_and_releases_durably_but_retains_on_poli
         let mut store =
             PreCommitRuntimeStore::open(root.path().join("records"), root.path().join("lock"))
                 .unwrap();
+        let fault = arm_owned_pipeline_fault(&mut store, &scope, case);
         let record = store
             .create_reserved_bound(
                 &scope.lifecycle,
@@ -91,9 +101,15 @@ fn kernel_owned_pipeline_persists_proof_and_releases_durably_but_retains_on_poli
         let mut owner = crate::i1c_owner::OwnedCapture::fixture_spawn(&binary, &path).unwrap();
         let rendezvous = owner.rendezvous(scope.attempt);
         let mut probe = std::process::Command::new(&binary)
-            .arg(if queued { "queued" } else { "probe" })
+            .arg(if queued {
+                "queued"
+            } else if committed {
+                "exec"
+            } else {
+                "probe"
+            })
             .arg(&rendezvous.address)
-            .stdin(std::process::Stdio::null())
+            .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
@@ -106,10 +122,23 @@ fn kernel_owned_pipeline_persists_proof_and_releases_durably_but_retains_on_poli
         if changed {
             owner.fixture_policy_changed();
         }
+        if committed {
+            // The existing linearization separates execution from cancellation.
+            // Synthetic fixture commit is NOT operational exec authorization.
+            state.begin_fixture_probe_commit().unwrap();
+            use std::io::Write;
+            probe.stdin.take().unwrap().write_all(&[1]).unwrap();
+            assert!(probe.wait().unwrap().success());
+            state.complete_fixture_probe_commit().unwrap();
+        }
         let result = persist_owned_rollback(owner, &mut lease, &state);
-        if changed {
+        if let Some(fault) = fault {
+            fault.join().unwrap();
+        }
+        let retained = changed || committed || case == "persist-eio";
+        if retained {
             assert!(result.is_err());
-            assert!(state.remote_executable_unconfirmed());
+            assert_eq!(state.remote_executable_unconfirmed(), !committed);
             assert!(registry
                 .cancel(AdmissionRollbackLease::Reserved(lease))
                 .is_err());
@@ -139,7 +168,10 @@ fn kernel_owned_pipeline_persists_proof_and_releases_durably_but_retains_on_poli
         let reopened =
             PreCommitRuntimeStore::open(root.path().join("records"), root.path().join("lock"))
                 .unwrap();
-        assert_eq!(reopened.records.is_empty(), !changed);
+        assert_eq!(reopened.records.is_empty(), !retained);
+        if retained {
+            assert!(reopened.records[&scope.lifecycle].disposal_proof.is_none());
+        }
     }
 }
 
@@ -169,3 +201,5 @@ fn owner_bootstrap_closes_inherited_capability_in_a_dedicated_process() {
     }
     assert!(command.spawn().unwrap().wait().unwrap().success());
 }
+
+include!("owned_pipeline_fault.rs");

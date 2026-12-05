@@ -51,7 +51,7 @@ pub fn run_fixture() -> io::Result<()> {
             drop(socket);
             Ok(())
         }
-        Some("probe") => {
+        Some("probe" | "exec") => {
             let address = SocketAddr::from_abstract_name(
                 args.get(2)
                     .ok_or_else(|| io::Error::other("address"))?
@@ -65,6 +65,30 @@ pub fn run_fixture() -> io::Result<()> {
                 "verity_measure":verified.verity_digest().to_vec(),"probe_pid":std::process::id()});
             crate::confirmation_pipe::ConfirmationWriter::receive(&socket, &[4; 32])?
                 .confirm(&serde_json::to_vec(&receipt)?)?;
+            if args[1] == "exec" {
+                use std::io::Read;
+                use std::os::fd::AsRawFd;
+                let mut command = [0u8; 1];
+                std::io::stdin().read_exact(&mut command)?;
+                if command != [1] {
+                    return Err(io::Error::other("commit command"));
+                }
+                drop(socket);
+                let file = verified.into_file();
+                let argv = [c"owned-fixture".as_ptr(), std::ptr::null()];
+                let envp: [*const libc::c_char; 1] = [std::ptr::null()];
+                unsafe {
+                    libc::syscall(
+                        libc::SYS_execveat,
+                        file.as_raw_fd(),
+                        c"".as_ptr(),
+                        argv.as_ptr(),
+                        envp.as_ptr(),
+                        libc::AT_EMPTY_PATH,
+                    );
+                }
+                return Err(io::Error::last_os_error());
+            }
             // Keep the received FD and endpoint until the producer kills this
             // exact pidfd. This tests kernel teardown, not a peer close claim.
             std::thread::sleep(Duration::from_secs(3));
