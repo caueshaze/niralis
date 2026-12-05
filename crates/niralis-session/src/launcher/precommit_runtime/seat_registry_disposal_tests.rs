@@ -53,11 +53,9 @@ fn seat_registry_releases_only_after_the_persisted_disposal_proof() {
     lease
         .mark_direct_transfer_possible(
             identity,
-            crate::launcher::precommit_runtime::CapabilityDisposalBinding {
-                binding: [4; 32],
-                verity_digest: [6; 32],
-                probe_pid: 4242,
-            },
+            crate::launcher::precommit_runtime::CapabilityDisposalBinding::fixture(
+                [4; 32], [6; 32], 4242,
+            ),
         )
         .unwrap();
     let proof = crate::attempt_cancel::DirectCapabilityDisposalFacts {
@@ -136,11 +134,9 @@ fn seat_registry_retains_authority_when_disposal_proof_is_missing() {
     lease
         .mark_direct_transfer_possible(
             identity,
-            crate::launcher::precommit_runtime::CapabilityDisposalBinding {
-                binding: [4; 32],
-                verity_digest: [6; 32],
-                probe_pid: 4242,
-            },
+            crate::launcher::precommit_runtime::CapabilityDisposalBinding::fixture(
+                [4; 32], [6; 32], 4242,
+            ),
         )
         .unwrap();
     assert!(registry
