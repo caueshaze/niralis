@@ -39,7 +39,17 @@ pub(crate) struct PreCommitRuntimeRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) disposal_request_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) disposal_transfer: Option<CapabilityDisposalBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) disposal_proof: Option<CapabilityDisposalEvidence>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CapabilityDisposalBinding {
+    pub(crate) binding: [u8; 32],
+    pub(crate) verity_digest: [u8; 32],
+    pub(crate) probe_pid: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
