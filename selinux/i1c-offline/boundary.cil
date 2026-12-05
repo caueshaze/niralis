@@ -1,0 +1,32 @@
+; OFFLINE EXPERIMENT ONLY. Requires a separately approved base-policy exception.
+; No loader, installer or operational authorization consumes this file.
+(typeattribute niralis_i1c_transient_domain)
+(type niralis_i1c_owner_t)
+(roletype system_r niralis_i1c_owner_t)
+(typeattributeset niralis_i1c_transient_domain (niralis_i1c_probe_t niralis_i1c_supervisor_t niralis_i1c_owner_t))
+(typeattribute niralis_i1c_all_types)
+(typeattributeset niralis_i1c_all_types (all))
+(type niralis_i1c_confirmation_t)
+(typeattributeset file_type (niralis_i1c_confirmation_t))
+(typeattributeset non_security_file_type (niralis_i1c_confirmation_t))
+; Pipe inode type is selected at creation, before capture/transfer.
+(typetransition niralis_i1c_owner_t niralis_i1c_owner_t fifo_file niralis_i1c_confirmation_t)
+(allow niralis_i1c_owner_t niralis_i1c_confirmation_t (fifo_file (create read write getattr)))
+(allow niralis_i1c_probe_t niralis_i1c_owner_t (fd (use)))
+(allow niralis_i1c_probe_t niralis_i1c_confirmation_t (fifo_file (write getattr)))
+(allow niralis_i1c_owner_t self (unix_stream_socket (create bind listen accept read write getattr getopt setopt shutdown)))
+(allow niralis_i1c_probe_t niralis_i1c_owner_t (unix_stream_socket (connectto)))
+(allow niralis_i1c_probe_t unconfined_t (process2 (nnp_transition)))
+; Do not replace these with booleans or disable neverallow checking.
+(neverallow niralis_i1c_transient_domain self (process (fork dyntransition ptrace)))
+(neverallow niralis_i1c_probe_t niralis_i1c_all_types (unix_stream_socket (write append)))
+(neverallow niralis_i1c_probe_t niralis_i1c_all_types (unix_dgram_socket (write append sendto)))
+(neverallow niralis_i1c_all_types niralis_i1c_probe_t (process (ptrace)))
+(neverallow niralis_i1c_all_types niralis_i1c_owner_t (process (ptrace)))
+; Only the known carrier types may receive descriptors opened by the owner.
+(typeattribute niralis_i1c_noncarrier)
+(typeattributeset niralis_i1c_noncarrier (not (niralis_i1c_owner_t niralis_i1c_probe_t)))
+(neverallow niralis_i1c_noncarrier niralis_i1c_owner_t (fd (use)))
+(typeattribute niralis_i1c_other_exec_target)
+(typeattributeset niralis_i1c_other_exec_target (not (unconfined_t)))
+(neverallow niralis_i1c_probe_t niralis_i1c_other_exec_target (process (transition)))
