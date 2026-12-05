@@ -238,6 +238,8 @@ fn transfer_and_confirm_direct_probe(
         || confirmation.verity_measure != measure || confirmation.probe_pid != pid {
         return Err(SessionError::WorkerProtocolFailed);
     }
+    state.bind_direct_probe_identity(state.identity(), binding, &measure, pid)
+        .map_err(|_| SessionError::WorkerRecoveryIncomplete)?;
     Ok(())
 }
 

@@ -167,3 +167,35 @@
         assert!(s.remote_executable_unconfirmed());
         assert!(s.complete_fixture_probe_commit().is_err());
     }
+
+    #[cfg(feature = "supervisor-test-fixtures")]
+    #[test]
+    fn composite_disposal_requires_every_reference_and_is_attempt_bound() {
+        use super::DirectCapabilityDisposalFacts;
+        let (state, receiver) = fixture_sent_state();
+        let identity = state.identity();
+        state.bind_direct_probe_identity(identity, &[5; 32], &[8; 32], 4242).unwrap();
+        state.request_cancel();
+        let incomplete = DirectCapabilityDisposalFacts {
+            attempt: identity, binding: [5; 32], verity_digest: [8; 32], probe_pid: 4242,
+            local_reference_closed: true,
+            launcher_endpoint_exclusive_and_closed: true,
+            probe_endpoint_exclusive_and_closed: true,
+            queued_references_discarded: false,
+            exact_probe_and_carriers_terminated: true,
+            no_export_invariant_held: true,
+        };
+        assert!(incomplete.prove().is_err());
+        assert!(DirectCapabilityDisposalFacts { no_export_invariant_held: false, queued_references_discarded: true, ..incomplete }.prove().is_err());
+        assert!(DirectCapabilityDisposalFacts { launcher_endpoint_exclusive_and_closed: false, queued_references_discarded: true, ..incomplete }.prove().is_err());
+        assert!(DirectCapabilityDisposalFacts { probe_endpoint_exclusive_and_closed: false, queued_references_discarded: true, ..incomplete }.prove().is_err());
+        assert!(DirectCapabilityDisposalFacts { exact_probe_and_carriers_terminated: false, queued_references_discarded: true, ..incomplete }.prove().is_err());
+        assert!(DirectCapabilityDisposalFacts { local_reference_closed: false, queued_references_discarded: true, ..incomplete }.prove().is_err());
+        drop(receiver); // closing the synthetic endpoint discards its queued SCM_RIGHTS ref
+        let proof = DirectCapabilityDisposalFacts { queued_references_discarded: true, ..incomplete }
+            .prove().unwrap();
+        state.complete_direct_disposal(proof).unwrap();
+        assert!(!state.remote_executable_unconfirmed());
+        state.confirm_recovery(RecoveryOutcome::Completed).unwrap();
+        assert_eq!(state.phase(), AttemptCancelPhase::RecoveryCompleted);
+    }

@@ -96,6 +96,14 @@ struct Inner {
     executable_capture_disallowed: bool,
     remote_executable_unconfirmed: bool,
     direct_executable_unconfirmed: bool,
+    direct_disposal_binding: Option<DirectCapabilityBinding>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DirectCapabilityBinding {
+    binding: [u8; 32],
+    verity_digest: [u8; 32],
+    probe_pid: u32,
 }
 
 struct PendingExecutable {
@@ -142,6 +150,7 @@ impl AttemptCancelState {
                 executable_capture_disallowed: false,
                 remote_executable_unconfirmed: false,
                 direct_executable_unconfirmed: false,
+                direct_disposal_binding: None,
             })),
         };
         (state.clone(), AttemptCancelHandle(state))

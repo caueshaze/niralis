@@ -149,6 +149,11 @@ impl AttemptCancelState {
         // probe, descendants, local references and the socket queue.
         x.remote_executable_unconfirmed = true;
         x.direct_executable_unconfirmed = true;
+        x.direct_disposal_binding = Some(DirectCapabilityBinding {
+            binding: *binding,
+            verity_digest: digest,
+            probe_pid: 0,
+        });
         let pending = x.pending_executable.as_ref().ok_or(AttemptCancelError::InvalidTransition)?;
         crate::capability_transport::send(socket, &pending.fd, binding)
             .map_err(|_| AttemptCancelError::InvalidTransition)?;
@@ -160,6 +165,21 @@ impl AttemptCancelState {
             .lock()
             .map(|x| x.remote_executable_unconfirmed)
             .unwrap_or(true)
+    }
+
+    pub(crate) fn bind_direct_probe_identity(
+        &self, identity: AttemptCancelIdentity, binding: &[u8; 32],
+        verity_digest: &[u8; 32], probe_pid: u32,
+    ) -> Result<(), AttemptCancelError> {
+        if identity != self.identity || probe_pid == 0 { return Err(AttemptCancelError::IdentityMismatch); }
+        let mut x = self.inner.lock().map_err(|_| AttemptCancelError::Terminal)?;
+        let transfer = x.direct_disposal_binding.ok_or(AttemptCancelError::InvalidTransition)?;
+        if !x.direct_executable_unconfirmed || transfer.binding != *binding
+            || transfer.verity_digest != *verity_digest
+            || (transfer.probe_pid != 0 && transfer.probe_pid != probe_pid)
+        { return Err(AttemptCancelError::IdentityMismatch); }
+        x.direct_disposal_binding.as_mut().ok_or(AttemptCancelError::InvalidTransition)?.probe_pid = probe_pid;
+        Ok(())
     }
 
     pub fn pending_executable_verity_digest(&self) -> Option<[u8; 32]> {
