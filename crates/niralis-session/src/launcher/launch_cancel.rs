@@ -1,22 +1,26 @@
-#[cfg(test)]
+#[cfg(any(test, feature = "supervisor-test-fixtures"))]
 type CancelHookSlot = Mutex<Option<Box<dyn FnOnce() + Send>>>;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "supervisor-test-fixtures"))]
 #[derive(Default)]
 struct LauncherCancelTestHooks {
     reserve_in_flight: CancelHookSlot,
     post_reserve: CancelHookSlot,
     pre_commit: CancelHookSlot,
+    #[cfg(feature = "supervisor-test-fixtures")]
+    post_registration: CancelHookSlot,
+    #[cfg(feature = "supervisor-test-fixtures")]
+    post_transfer: CancelHookSlot,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "supervisor-test-fixtures"))]
 impl std::fmt::Debug for LauncherCancelTestHooks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LauncherCancelTestHooks").finish()
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "supervisor-test-fixtures"))]
 fn fire_cancel_hook(slot: &CancelHookSlot) {
     let hook = slot.lock().ok().and_then(|mut s| s.take());
     if let Some(hook) = hook {

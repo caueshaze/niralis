@@ -174,6 +174,7 @@
             ) {
                 (Ok(home), Ok(shell), Ok(probe_path)) => SessionChildRuntimeContext {
                     probe_rendezvous,
+                    expected_verity,
                     home,
                     shell,
                     session_type: session_type.to_owned(),

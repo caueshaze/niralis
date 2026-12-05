@@ -2,6 +2,7 @@
 /// This does not authorize launch; callers must bind it to the active transaction.
 pub(super) fn capture_verified_executable(
     profile: &TrustedSessionProfile,
+    #[cfg(any(test, feature = "test-fixtures"))] fixture_capture: Option<FixtureCapture>,
 ) -> Result<
     crate::verified_executable::VerifiedExecutable,
     crate::verified_executable::VerifiedCaptureError,
@@ -9,6 +10,26 @@ pub(super) fn capture_verified_executable(
     let selected = profile.clone();
     let deadline = std::time::Instant::now() + super::profile_budget::TIME_LIMIT;
     super::profile_budget::run_confirmed(deadline, move || {
+        #[cfg(any(test, feature = "test-fixtures"))]
+        let capture = match fixture_capture {
+            None => super::profile_file::capture(
+                &selected.executable,
+                256 * 1024 * 1024,
+                true,
+                deadline,
+            )?,
+            Some(FixtureCapture::Strict(root)) => super::profile_file::capture_strict_fixture(
+                &root,
+                &selected.executable,
+                256 * 1024 * 1024,
+                true,
+                deadline,
+            )?,
+            Some(FixtureCapture::Permissive(_)) => {
+                return Err(DiscoveryError::SessionSelectionChanged);
+            }
+        };
+        #[cfg(not(any(test, feature = "test-fixtures")))]
         let capture =
             super::profile_file::capture(&selected.executable, 256 * 1024 * 1024, true, deadline)?;
         let current = CaptureIdentity::new(&capture.metadata, capture.mount_id);

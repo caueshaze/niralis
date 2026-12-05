@@ -29,13 +29,23 @@ pub(super) struct SupervisorLoopState {
     children: Vec<SupervisedWorker>,
     pending: Vec<PendingWorkerLifecycle>,
     retained_reservations: Vec<admission::AdmissionRollbackLease>,
+    retained_unconfirmed_registration: Vec<admission::PendingLifecycleLease>,
     cleanup_results:
         std::collections::BTreeMap<admission::PendingCleanupIdentity, Result<(), SessionError>>,
     reservation_transfers: Vec<ReservationTransfer>,
-    profile_requests: std::collections::BTreeMap<String, (crate::profile_supervisor_candidate::AttemptBinding, crate::profile_supervisor_candidate::ProfileReservationOutcome)>,
+    profile_requests: std::collections::BTreeMap<
+        String,
+        (
+            crate::profile_supervisor_candidate::AttemptBinding,
+            crate::profile_supervisor_candidate::ProfileReservationOutcome,
+        ),
+    >,
+    claimed_profile_requests:
+        std::collections::BTreeMap<String, crate::profile_supervisor_candidate::AttemptBinding>,
     // Held across durable reservation and any indeterminate result. This
     // blocks registration, reload, resolution and verified recapture globally.
-    profile_capture_fences: std::collections::BTreeMap<String, niralis_discovery::ProfileCaptureFence>,
+    profile_capture_fences:
+        std::collections::BTreeMap<String, niralis_discovery::ProfileCaptureFence>,
     pending_transfers: Vec<PendingTransfer>,
     quarantined: Vec<SupervisorSessionRecoveryRecord>,
     admission: SeatRegistry,
@@ -200,49 +210,4 @@ impl SupervisorLoopState {
     }
 }
 
-/// Test-only entry point used by the root sacrificial-VT harness.  It invokes
-/// the same administrative coordinator as the recovery socket, while the host
-/// implementation is supplied by the test instead of Linux production I/O.
-#[cfg(all(test, feature = "vt-integration-tests"))]
-pub(crate) fn dispatch_recovery_admin_for_test(
-    ledger: PersistentRecoveryLedger,
-    host: RecoveryAdminHostRef,
-    request: crate::RecoveryAdminRequest,
-) -> (crate::RecoveryAdminResponse, bool, PersistentRecoveryLedger) {
-    let requested_seat = match &request {
-        crate::RecoveryAdminRequest::QueryProfile { ref binding } => binding.seat.clone(),
-        crate::RecoveryAdminRequest::InspectVt { seat, .. }
-        | crate::RecoveryAdminRequest::RetryVtDisallocate { seat, .. } => seat.clone(),
-    };
-    let ledger = Arc::new(Mutex::new(ledger));
-    let mut state = SupervisorLoopState::new(
-        SeatRegistry::default(),
-        Arc::new(LinuxSupervisorRecoveryProvider),
-        host,
-        Some(ledger.clone()),
-        None,
-    );
-    let response = state.recovery_admin(request).expect("fixture coordinator");
-    let published_free = state.admission.is_free(&requested_seat);
-    drop(state);
-    let ledger = Arc::try_unwrap(ledger)
-        .expect("fixture ledger sole owner")
-        .into_inner()
-        .expect("fixture ledger mutex");
-    (response, published_free, ledger)
-}
-
-#[cfg(all(test, feature = "supervisor-test-fixtures"))]
-mod admin_tests;
-
-#[cfg(test)]
-mod cancellation_fixtures;
-#[cfg(test)]
-mod v129_recovery_tests;
-#[cfg(test)]
-pub(in crate::launcher) use cancellation_fixtures::{
-    p4_cancel_reserve_supervisor, p4_error_supervisor,
-};
-
-#[cfg(test)]
-mod cancellation_reservation_tests;
+include!("supervisor_loop_layout.rs");

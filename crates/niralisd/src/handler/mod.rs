@@ -41,7 +41,13 @@ where
     U: UserDirectory,
     D: SessionDirectory,
 {
-    pub fn new_with_profile_supervisor(config: Config, login_backend: L, user_directory: U, session_directory: D, profile_supervisor: crate::profile_supervisor::ProfileSupervisorCoordinator) -> Self {
+    pub fn new_with_profile_supervisor(
+        config: Config,
+        login_backend: L,
+        user_directory: U,
+        session_directory: D,
+        profile_supervisor: crate::profile_supervisor::ProfileSupervisorCoordinator,
+    ) -> Self {
         let mut handler = Self::new(config, login_backend, user_directory, session_directory);
         handler.profile_supervisor = profile_supervisor;
         handler
@@ -229,24 +235,4 @@ where
     }
 }
 
-impl<L, U, D> RecoveryAdminHandler for DaemonHandler<L, U, D>
-where
-    L: LoginBackend,
-    U: UserDirectory,
-    D: SessionDirectory,
-{
-    fn handle_recovery_admin(
-        &self,
-        request: niralis_session::RecoveryAdminRequest,
-    ) -> std::result::Result<niralis_session::RecoveryAdminResponse, String> {
-        self.login_backend
-            .recovery_admin(request)
-            .map_err(|error| error.to_string())
-    }
-}
-
-fn discovery_error_response(scope: &str, _error: DiscoveryError) -> NiralisResponse {
-    NiralisResponse::Error {
-        message: format!("failed to discover {scope}"),
-    }
-}
+include!("mod_layout.rs");

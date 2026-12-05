@@ -55,12 +55,12 @@ pub use pam_conversation::{
     PamPrompt, PendingPamPrompt,
 };
 pub use protocol::{
-    ControlTransactionIdentity, PayloadScopeIdentity, PayloadScopeRecoveryReason,
+    ControlTransactionIdentity, PayloadScopeIdentity, PayloadScopeRecoveryReason, ProbeRendezvous,
     SerializedFileIdentity, SessionExecPlan, SessionExecPlanMode, SessionExecPlanValidationError,
     SessionPlanDigestAlgorithm, TerminalVtCleanupResult, TrustedProfileExecContract,
     VtCleanupInspectionFailure, VtCleanupInspectionStage, VtCleanupSnapshot, VtModeSnapshot,
     VtTargetStateSnapshot, WorkerControlRequest, WorkerEnvelope, WorkerErrorCode,
-    ProbeRendezvous, WorkerPamSessionRequest, WorkerRequest, WorkerResponse, WorkerSessionFailureCode,
+    WorkerPamSessionRequest, WorkerRequest, WorkerResponse, WorkerSessionFailureCode,
     WorkerTransactionIdentity, FIXTURE_SUPERVISOR_READ_FD_ENV, FIXTURE_SUPERVISOR_TRANSPORT_ENV,
     FIXTURE_SUPERVISOR_WRITE_FD_ENV, MAX_WORKER_CONTROL_MESSAGE_BYTES, MAX_WORKER_MESSAGE_BYTES,
     SESSION_EXEC_PLAN_CONTRACT_VERSION, TRUSTED_PROFILE_EXEC_CONTRACT_VERSION,

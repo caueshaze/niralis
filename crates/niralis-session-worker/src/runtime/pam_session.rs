@@ -1,3 +1,16 @@
+fn fixture_aware_plan_valid(launch_plan: &niralis_session::SessionExecPlan) -> bool {
+    #[cfg(feature = "worker-test-fixtures")]
+    let allow_fixture_profile = std::env::var_os("NIRALIS_I1C_FIXTURE_ALLOW_PROBE_CAPABILITY")
+        .is_some_and(|v| v == "1");
+    #[cfg(not(feature = "worker-test-fixtures"))]
+    let allow_fixture_profile = false;
+    if allow_fixture_profile && launch_plan.is_trusted_profile() {
+        launch_plan.validate_contract().is_ok()
+    } else {
+        launch_plan.validate().is_ok()
+    }
+}
+
 struct PamSessionLaunch<'a, F, I, G, C, L>
 where
     F: WorkerAuthenticatorFactory,
@@ -13,6 +26,7 @@ where
     logind_resolver: &'a L,
     request: niralis_session::SessionRequest,
     probe_rendezvous: Option<niralis_session::ProbeRendezvous>,
+    expected_verity: Option<[u8; 32]>,
     connection: Option<niralis_session::LoginRequestBinding>,
     pam_service: String,
     password: niralis_session::WorkerSecret,
@@ -50,6 +64,7 @@ fn run_pam_session<
         logind_resolver,
         request,
         probe_rendezvous,
+        expected_verity,
         connection,
         pam_service,
         password,

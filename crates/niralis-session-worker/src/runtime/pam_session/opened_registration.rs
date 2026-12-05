@@ -30,8 +30,7 @@
                 info!(unit = %authoritative_scope.identity().unit_name, "payload scope prepared for supervisor registration");
                 launch_phase_gate.reached(WorkerLaunchPhase::ScopePinnedBeforeAck)?;
                 if let Err(error) = await_payload_scope_ack(
-                    &worker_id,
-                    std::process::id(),
+                    (&worker_id, std::process::id()),
                     &registration_nonce,
                     &login_identity,
                     authoritative_scope.identity(),

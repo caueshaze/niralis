@@ -88,6 +88,7 @@ struct Inner {
     phase: AttemptCancelPhase,
     operation: Option<u64>,
     effect_active: bool,
+    arbiter_reservation_active: bool,
     worker_abort: Option<AbortHook>,
     pam_abort: Option<AbortHook>,
     pending_executable: Option<PendingExecutable>,
@@ -100,6 +101,7 @@ struct Inner {
 struct PendingExecutable {
     fd: std::os::fd::OwnedFd,
     verity_digest: [u8; 32],
+    selection: Option<niralis_discovery::PreparedSessionLaunch>,
     sent: bool,
 }
 
@@ -132,6 +134,7 @@ impl AttemptCancelState {
                 phase: AttemptCancelPhase::PreAdmission,
                 operation: None,
                 effect_active: false,
+                arbiter_reservation_active: false,
                 worker_abort: None,
                 pam_abort: None,
                 pending_executable: None,
@@ -208,6 +211,7 @@ fn outcome_to_phase(outcome: RecoveryOutcome) -> AttemptCancelPhase {
 include!("attempt_cancel_ops.rs");
 include!("attempt_cancel_lifecycle.rs");
 include!("attempt_cancel_disposal.rs");
+include!("attempt_cancel_arbiter.rs");
 include!("attempt_cancel_registry.rs");
 
 #[cfg(test)]

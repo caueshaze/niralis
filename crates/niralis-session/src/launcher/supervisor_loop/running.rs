@@ -3,6 +3,7 @@ use super::*;
 use tracing::{debug, warn};
 
 pub(super) struct RunningRegistration {
+    pub(super) capability_unconfirmed: bool,
     pub(super) admission_transaction: crate::launcher::login_transaction::PendingLaunchTransaction,
     pub(super) runtime_id: RuntimeSessionId,
     pub(super) supervisor_channel: UnixStream,
@@ -37,6 +38,7 @@ impl SupervisorLoopState {
         registration: RunningRegistration,
     ) -> Result<(), SessionError> {
         let RunningRegistration {
+            capability_unconfirmed,
             mut admission_transaction,
             runtime_id,
             supervisor_channel,
@@ -66,6 +68,11 @@ impl SupervisorLoopState {
         let lifecycle_id = admission_transaction.lifecycle_id().to_owned();
         let seat = admission_transaction.seat().to_owned();
         if lifecycle_id != worker_id {
+            if capability_unconfirmed {
+                self.retained_unconfirmed_registration
+                    .push(admission_transaction.pending_lease()?);
+                return Err(SessionError::WorkerRecoveryIncomplete);
+            }
             return Err(SessionError::WorkerProtocolFailed);
         }
         let index = self.pending.iter().position(|entry| {
@@ -82,10 +89,21 @@ impl SupervisorLoopState {
                 )
         });
         let Some(index) = index else {
-            let _ = self.admission.cancel(AdmissionRollbackLease::Pending(
-                admission_transaction.pending_lease()?,
-            ));
-            return Err(SessionError::WorkerProtocolFailed);
+            let lease = admission_transaction.pending_lease()?;
+            if capability_unconfirmed {
+                // Never place this lease in the ordinary retry queue: reaping
+                // a worker alone cannot prove remote or queued FD disposal.
+                self.retained_unconfirmed_registration.push(lease);
+            } else {
+                let _ = self
+                    .admission
+                    .cancel(AdmissionRollbackLease::Pending(lease));
+            }
+            return Err(if capability_unconfirmed {
+                SessionError::WorkerRecoveryIncomplete
+            } else {
+                SessionError::WorkerProtocolFailed
+            });
         };
         let mut entry = self.pending.swap_remove(index);
         let state = entry.record.take_state_for_transition();

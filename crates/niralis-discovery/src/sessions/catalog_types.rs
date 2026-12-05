@@ -52,6 +52,8 @@ pub struct ExecutableIdentity {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedSessionLaunch {
     pub(super) profile: Option<super::profile::TrustedSessionProfile>,
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub(super) fixture_capture: Option<super::profile::FixtureCapture>,
     pub(super) launch_mode: LaunchMode,
     pub(super) active_authority: super::authority::ActiveCatalogAuthority,
     pub(super) authority_id: SessionCatalogAuthorityId,
@@ -142,7 +144,7 @@ impl PreparedSessionLaunch {
     pub fn capture_verified_executable(
         &self,
     ) -> Result<
-        crate::verified_executable::VerifiedExecutable,
+        crate::verified_executable::PreparedVerifiedExecutable,
         crate::verified_executable::VerifiedCaptureError,
     > {
         if self.launch_mode != LaunchMode::TrustedProfile {
@@ -155,10 +157,17 @@ impl PreparedSessionLaunch {
             .profile
             .as_ref()
             .ok_or(crate::verified_executable::VerifiedCaptureError::Rejected)?;
-        let verified = super::profile::capture_verified_executable(profile)?;
+        let verified = super::profile::capture_verified_executable(
+            profile,
+            #[cfg(any(test, feature = "test-fixtures"))]
+            self.fixture_capture.clone(),
+        )?;
         self.active_authority
             .ensure_active(self.authority_id, self.catalog_generation)
             .map_err(|_| crate::verified_executable::VerifiedCaptureError::Rejected)?;
-        Ok(verified)
+        Ok(crate::verified_executable::PreparedVerifiedExecutable::new(
+            verified,
+            self.clone(),
+        ))
     }
 }

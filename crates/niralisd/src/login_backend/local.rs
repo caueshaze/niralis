@@ -72,6 +72,10 @@ where
     S: SessionLauncher,
 {
     fn login(&self, attempt: LoginAttempt) -> Result<StartedSession, LoginBackendError> {
+        // Generic session launchers do not implement profile capability transfer.
+        if attempt.launch_mode != niralis_discovery::LaunchMode::Traditional {
+            return Err(LoginBackendError::InfrastructureFailed);
+        }
         let mut registration = self.attempts.register(&attempt)?;
         let launch_plan = attempt.exec_plan()?;
         let request = UnauthenticatedLoginRequest {

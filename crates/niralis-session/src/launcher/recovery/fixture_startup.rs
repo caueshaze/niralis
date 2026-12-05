@@ -58,7 +58,7 @@ pub(crate) fn prepare_fixture_payload(
             device_minor: 2,
             execution_context: None,
         },
-        target_gid: 1000,
+        target_gid: unsafe { libc::getegid() },
     })
 }
 

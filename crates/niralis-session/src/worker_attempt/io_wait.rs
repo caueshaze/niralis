@@ -95,6 +95,7 @@ fn reap_child(child: &mut Child) -> Result<(), SessionError> {
 /// For a private pre-PAM worker, a successful return is evidence that this
 /// exact Child was observed exited and reaped. No success is inferred from a
 /// kill request or a timeout. Caller must separately close the private channel.
+#[cfg(test)]
 pub(crate) fn kill_and_reap_verified(
     child: &Arc<Mutex<Child>>,
     deadline: Instant,

@@ -58,12 +58,47 @@ impl LoginAttempt {
     }
 
     pub(crate) fn exec_plan(&self) -> std::result::Result<SessionExecPlan, LoginBackendError> {
+        let profile_mode = self.launch_mode == LaunchMode::TrustedProfile
+            || self
+                .consumed_binding
+                .as_ref()
+                .is_some_and(|bound| bound.mode() == LaunchMode::TrustedProfile)
+            || self.prepared_launch.as_ref().is_some_and(|prepared| {
+                prepared.launch_mode() == LaunchMode::TrustedProfile || prepared.profile().is_some()
+            });
+        if profile_mode {
+            let state = self
+                .cancel
+                .as_ref()
+                .ok_or(LoginBackendError::InfrastructureFailed)?;
+            let connection = self
+                .connection
+                .as_ref()
+                .ok_or(LoginBackendError::InfrastructureFailed)?;
+            let prepared = self
+                .prepared_launch
+                .as_ref()
+                .ok_or(LoginBackendError::InfrastructureFailed)?;
+            if !state.has_prepared_executable(prepared)
+                || state.identity().attempt_id != self.attempt_id
+                || state.identity().request_id != connection.request_id
+                || state.ensure_pre_admission().is_err()
+                || state.pending_executable_verity_digest().is_none()
+            {
+                return Err(LoginBackendError::InfrastructureFailed);
+            }
+        }
         let plan = self.contract_exec_plan()?;
         if plan.is_trusted_profile() {
-            return Err(LoginBackendError::InfrastructureFailed);
+            // This only releases a transaction-bound plan to the worker
+            // backend. Transfer and CommitExec still require independent
+            // supervisor authorization; this is not that authorization.
+            plan.validate_contract()
+                .map_err(|_| LoginBackendError::InfrastructureFailed)?;
+        } else {
+            plan.validate()
+                .map_err(|_| LoginBackendError::InfrastructureFailed)?;
         }
-        plan.validate()
-            .map_err(|_| LoginBackendError::InfrastructureFailed)?;
         Ok(plan)
     }
 

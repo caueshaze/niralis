@@ -47,8 +47,31 @@ pub(in crate::sessions) fn capture_at(
     )
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
+pub(in crate::sessions) fn capture_strict_fixture(
+    root: &Path,
+    path: &Path,
+    max: usize,
+    executable: bool,
+    deadline: std::time::Instant,
+) -> Result<super::super::profile_identity::CapturedFile, DiscoveryError> {
+    capture_strict_with_hook(root, path, max, executable, deadline, || {})
+}
+
 #[cfg(test)]
 pub(in crate::sessions) fn capture_strict_test(
+    root: &Path,
+    path: &Path,
+    max: usize,
+    executable: bool,
+    deadline: std::time::Instant,
+    hook: impl FnOnce(),
+) -> Result<super::super::profile_identity::CapturedFile, DiscoveryError> {
+    capture_strict_with_hook(root, path, max, executable, deadline, hook)
+}
+
+#[cfg(any(test, feature = "test-fixtures"))]
+fn capture_strict_with_hook(
     root: &Path,
     path: &Path,
     max: usize,

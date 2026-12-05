@@ -20,8 +20,9 @@ pub(crate) use proc_identity::{
 pub(crate) use types::{
     PreCommitRecordFileIdentity, PreCommitRuntimeAuthority, PreCommitRuntimeBinding,
     PreCommitRuntimeRecord, PreCommitRuntimeStore, WorkerIdentityStatus,
-    CAPABILITY_PRECOMMIT_FORMAT_VERSION, PROFILE_REQUEST_FORMAT_VERSION, DEFAULT_PRECOMMIT_RUNTIME_DIR,
+    CAPABILITY_PRECOMMIT_FORMAT_VERSION, DEFAULT_PRECOMMIT_RUNTIME_DIR,
     DEFAULT_PRECOMMIT_RUNTIME_LOCK, MAX_PRECOMMIT_RECORD_BYTES, PRECOMMIT_FORMAT_VERSION,
+    PROFILE_REQUEST_FORMAT_VERSION,
 };
 
 pub(crate) use secure_open::{open_secure_lock, pin_directory};

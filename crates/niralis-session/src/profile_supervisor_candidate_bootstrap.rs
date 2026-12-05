@@ -32,6 +32,7 @@ impl Candidate {
         if !self.authority_requested
             || self.pending_challenge.is_some()
             || self.rollback_requested
+            || self.handoff_requested
             || std::mem::replace(&mut self.capture_intent_requested, true)
         {
             return Err(denied());
@@ -52,6 +53,7 @@ impl Candidate {
     ) -> io::Result<AuthenticatedProfileRollbackRequest> {
         if !self.authority_requested
             || self.pending_challenge.is_some()
+            || self.handoff_requested
             || proof.attempt_id() != self.binding.attempt
             || std::mem::replace(&mut self.rollback_requested, true)
         {
@@ -242,38 +244,4 @@ pub struct UnboundCandidate { child: Option<Child>, socket: Option<UnixDatagram>
 impl Drop for UnboundCandidate {
     fn drop(&mut self) { if let Some(child) = self.child.as_mut() { let _ = child.kill(); let _ = child.wait(); } }
 }
-impl UnboundCandidate {
-    pub fn pid(&self) -> io::Result<u32> { Ok(self.child.as_ref().ok_or_else(denied)?.id()) }
-    pub fn bind(mut self, binding: AttemptBinding) -> io::Result<Candidate> {
-        if !binding.valid() { return Err(denied()); }
-        let process = self.child.as_mut().ok_or_else(denied)?;
-        let parent = self.socket.as_ref().ok_or_else(denied)?;
-        let uid = self.uid; let gid = self.gid; let strict = self.strict;
-        let result = (|| {
-            let mut challenge = [0u8; 32];
-            if unsafe { libc::getrandom(challenge.as_mut_ptr().cast(), challenge.len(), 0) } != challenge.len() as isize { return Err(denied()); }
-            send(parent, &Frame { version: VERSION, kind: "hello".into(), binding: binding.clone(), challenge })?;
-            let frame = receive(parent, process.id(), uid, gid)?;
-            check(&frame, "ready", &binding, &challenge)?;
-            if strict {
-                let status = std::fs::read_to_string(format!("/proc/{}/status", process.id()))?;
-                if status.len() > 65536 || !strict_status_ok(&status, uid, gid) { return Err(denied()); }
-                require_supervisor_domain(process.id())?;
-            }
-            if process.try_wait()?.is_some() { return Err(denied()); }
-            Ok(())
-        })();
-        result?;
-        Ok(Candidate {
-            child: self.child.take().ok_or_else(denied)?,
-            socket: self.socket.take().ok_or_else(denied)?,
-            binding,
-            uid,
-            gid,
-            authority_requested: false,
-            capture_intent_requested: false,
-            rollback_requested: false,
-            pending_challenge: None,
-        })
-    }
-}
+include!("profile_supervisor_candidate_bootstrap_p2.rs");

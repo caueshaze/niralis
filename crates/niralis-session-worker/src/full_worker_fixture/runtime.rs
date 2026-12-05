@@ -99,6 +99,7 @@ pub fn run_full_worker_fixture(
         "forced-deadline" => FixtureMode::ForcedDeadline,
         "replacement-before-forced-kill" => FixtureMode::ReplacementBeforeForcedKill,
         "bus-loss-after-forced-kill" => FixtureMode::BusLossAfterForcedKill,
+        "profile-probe" => FixtureMode::ProfileProbe,
         _ => return Err(niralis_session::SessionError::WorkerRejected),
     };
     let state = Arc::new(FixtureState::new(mode)?);
@@ -171,6 +172,7 @@ enum FixtureMode {
     ForcedDeadline,
     ReplacementBeforeForcedKill,
     BusLossAfterForcedKill,
+    ProfileProbe,
 }
 
 impl FixtureMode {
@@ -190,12 +192,13 @@ impl FixtureMode {
             | Self::ForcedDeadline
             | Self::ReplacementBeforeForcedKill
             | Self::BusLossAfterForcedKill
-            | Self::LauncherChannel => None,
+            | Self::LauncherChannel
+            | Self::ProfileProbe => None,
         }
     }
 
     fn requires_registration(self) -> bool {
-        self.barrier().is_some() || self == Self::LauncherChannel
+        self.barrier().is_some() || matches!(self, Self::LauncherChannel | Self::ProfileProbe)
     }
 }
 

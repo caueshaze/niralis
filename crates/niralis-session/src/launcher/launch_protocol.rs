@@ -12,6 +12,7 @@ impl WorkerSessionLauncher {
         conversation: Option<std::sync::Arc<dyn crate::PamConversationTransport>>,
         mut pam_authority: Option<&mut crate::PamConversationAuthority>,
         cancel: &crate::AttemptCancelState,
+        allow_fixture_direct_probe: bool,
     ) -> Result<
         (
             Result<crate::WorkerEnvelope<WorkerResponse>, SessionError>,
@@ -108,12 +109,16 @@ impl WorkerSessionLauncher {
                     // The listener cannot be used until record_prepared_scope
                     // completed. No ACK is sent on missing/invalid peer or
                     // while the capability confirmation is not implemented.
-                    if let Err(error) = attempt.gate_direct_probe_after_scope(session_pid, scope_identity.expected_uid, deadline, cancel, || {
+                    if let Err(error) = attempt.gate_direct_probe_after_scope(session_pid, scope_identity.expected_uid, deadline, cancel, allow_fixture_direct_probe, || {
                         self.supervisor.revalidate_prepared_scope(
-                            seat, &worker_id, worker_pid, session_pid, transaction_attempt_id, scope_identity.clone(), registration_nonce.clone(),
+                            seat, &worker_id, (worker_pid, session_pid, transaction_attempt_id), scope_identity.clone(), registration_nonce.clone(),
                         )
                     }) {
                         break Err(error);
+                    }
+                    #[cfg(feature = "supervisor-test-fixtures")]
+                    if allow_fixture_direct_probe {
+                        fire_cancel_hook(&self.test_cancel_hooks.post_transfer);
                     }
                     phase = PendingLaunchPhase::ScopeRegistered {
                         identity: scope_identity,

@@ -58,6 +58,8 @@ impl SessionChildUnixPath {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionChildRuntimeContext {
     pub probe_rendezvous: Option<niralis_session::ProbeRendezvous>,
+    #[serde(default)]
+    pub expected_verity: Option<[u8; 32]>,
     pub home: SessionChildUnixPath,
     pub shell: SessionChildUnixPath,
     pub session_type: String,

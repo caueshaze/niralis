@@ -51,7 +51,7 @@ fn profile_worker_rejects_trusted_profile_without_worker_capability_fd() {
         },
     );
     plan.bind_worker_transaction(&tx, Some(&conn)).unwrap();
-    let request = niralis_session::WorkerPamSessionRequest { probe_rendezvous: None,
+    let request = niralis_session::WorkerPamSessionRequest { probe_rendezvous: None, expected_verity: None,
         request: SessionRequest {
             username: "fixture-user".into(),
             session: SessionInfo {

@@ -82,6 +82,8 @@ impl ValidatedSessionSelection {
             .ensure_active(self.authority_id, self.generation)?;
         Ok(PreparedSessionLaunch {
             profile: None,
+            #[cfg(any(test, feature = "test-fixtures"))]
+            fixture_capture: None,
             launch_mode: LaunchMode::Traditional,
             active_authority: self.active_authority.clone(),
             authority_id: self.authority_id,

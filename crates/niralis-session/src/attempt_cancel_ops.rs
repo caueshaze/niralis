@@ -3,11 +3,53 @@ impl AttemptCancelState {
     /// Caller must have validated fs-verity and transaction binding; this is not
     /// a production authorization to execute. A cancelled capture is closed here
     /// before its recovery can be marked completed.
+    pub fn complete_prepared_executable_capture(
+        &self,
+        operation: u64,
+        captured: niralis_discovery::verified_executable::PreparedVerifiedExecutable,
+    ) -> Result<(), AttemptCancelError> {
+        let (executable, selection) = captured.into_parts();
+        let verity_digest = *executable.verity_digest();
+        self.install_executable_capture(operation, executable.into_file().into(), verity_digest, Some(selection))
+    }
+
+    /// True only for a live, unsent capture paired with this exact active selection.
+    pub fn has_prepared_executable(&self, prepared: &niralis_discovery::PreparedSessionLaunch) -> bool {
+        let Ok(_permit) = prepared.lock_active_authority() else { return false; };
+        let Ok(inner) = self.inner.lock() else { return false; };
+        !terminal(inner.phase) && !is_cancel_active(inner.phase) && inner.operation.is_none()
+            && inner.pending_executable.as_ref().is_some_and(|pending|
+                !pending.sent && pending.selection.as_ref() == Some(prepared))
+    }
+
+    /// Tests may use measured but non-RootOwned fixture descriptors.
+    #[cfg(any(test, feature = "supervisor-test-fixtures"))]
+    pub fn complete_verified_executable_capture(
+        &self,
+        operation: u64,
+        executable: niralis_discovery::verified_executable::VerifiedExecutable,
+    ) -> Result<(), AttemptCancelError> {
+        let verity_digest = *executable.verity_digest();
+        self.install_executable_capture(operation, executable.into_file().into(), verity_digest, None)
+    }
+
+    /// Test fixture only: inject arbitrary descriptors to exercise rejection and cleanup.
+    #[cfg(any(test, feature = "supervisor-test-fixtures"))]
     pub fn complete_executable_capture(
         &self,
         operation: u64,
         fd: std::os::fd::OwnedFd,
         verity_digest: [u8; 32],
+    ) -> Result<(), AttemptCancelError> {
+        self.install_executable_capture(operation, fd, verity_digest, None)
+    }
+
+    fn install_executable_capture(
+        &self,
+        operation: u64,
+        fd: std::os::fd::OwnedFd,
+        verity_digest: [u8; 32],
+        selection: Option<niralis_discovery::PreparedSessionLaunch>,
     ) -> Result<(), AttemptCancelError> {
         let mut x = self
             .inner
@@ -17,9 +59,17 @@ impl AttemptCancelState {
             return Err(AttemptCancelError::IdentityMismatch);
         }
         if x.phase == AttemptCancelPhase::CancelAccepted {
+            use std::os::fd::AsRawFd;
+            let fd_open = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) } >= 0;
             drop(fd);
+            if fd_open && !x.remote_executable_unconfirmed && !x.direct_executable_unconfirmed {
+                x.unsent_executable_disposed_digest = Some(verity_digest);
+            }
             x.operation = None;
-            x.phase = if x.effect_active || x.remote_executable_unconfirmed {
+            x.phase = if x.effect_active
+                || x.arbiter_reservation_active
+                || x.remote_executable_unconfirmed
+            {
                 AttemptCancelPhase::RecoveryInFlight
             } else {
                 AttemptCancelPhase::RecoveryCompleted
@@ -37,6 +87,7 @@ impl AttemptCancelState {
         x.pending_executable = Some(PendingExecutable {
             fd,
             verity_digest,
+            selection,
             sent: false,
         });
         x.unsent_executable_disposed_digest = None;
@@ -111,187 +162,33 @@ impl AttemptCancelState {
             .unwrap_or(true)
     }
 
-    pub fn ensure_pre_admission(&self) -> Result<(), AttemptCancelError> {
-        let mut x = self
-            .inner
+    pub fn pending_executable_verity_digest(&self) -> Option<[u8; 32]> {
+        self.inner
             .lock()
-            .map_err(|_| AttemptCancelError::Terminal)?;
-        if x.phase == AttemptCancelPhase::CancelAccepted
-            && !x.effect_active
-            && !x.remote_executable_unconfirmed
-            && x.operation.is_none()
-        {
-            x.worker_abort = None;
-            x.pam_abort = None;
-            x.phase = AttemptCancelPhase::RecoveryCompleted;
-            return Err(AttemptCancelError::Terminal);
-        }
-        if terminal(x.phase) || is_cancel_active(x.phase) {
-            return Err(AttemptCancelError::Terminal);
-        }
-        if x.phase != AttemptCancelPhase::PreAdmission || x.operation.is_some() {
-            return Err(AttemptCancelError::InvalidTransition);
-        }
-        Ok(())
+            .ok()
+            .and_then(|x| x.pending_executable.as_ref().map(|p| p.verity_digest))
     }
 
-    pub fn begin_operation(&self, operation: u64) -> Result<(), AttemptCancelError> {
-        let mut x = self
-            .inner
-            .lock()
-            .map_err(|_| AttemptCancelError::Terminal)?;
-        if terminal(x.phase) || is_cancel_active(x.phase) {
-            return Err(AttemptCancelError::Terminal);
-        }
-        if (x.pending_executable.is_some()
-            && matches!(
-                x.phase,
-                AttemptCancelPhase::PreAdmission | AttemptCancelPhase::AdmittingReserved
-            ))
-            || x.operation.is_some()
-            || !matches!(
-                x.phase,
-                AttemptCancelPhase::PreAdmission
-                    | AttemptCancelPhase::AdmittingReserved
-                    | AttemptCancelPhase::PayloadPreparationInFlight
-            )
-        {
-            return Err(AttemptCancelError::InvalidTransition);
-        }
-        x.operation = Some(operation);
-        if x.phase == AttemptCancelPhase::PreAdmission {
-            x.phase = AttemptCancelPhase::ReserveInFlight;
-        }
-        Ok(())
-    }
-
-    pub fn complete_operation(
+    #[cfg(feature = "supervisor-test-fixtures")]
+    pub(crate) fn dispose_local_after_probe_send(
         &self,
-        operation: u64,
-        effect_created: bool,
+        expected: AttemptCancelIdentity,
     ) -> Result<(), AttemptCancelError> {
-        let mut x = self
-            .inner
-            .lock()
-            .map_err(|_| AttemptCancelError::Terminal)?;
-        if x.operation != Some(operation) {
+        if expected != self.identity {
             return Err(AttemptCancelError::IdentityMismatch);
         }
-        x.operation = None;
-        if effect_created {
-            x.effect_active = true;
-        }
-        x.phase = if x.phase == AttemptCancelPhase::CancelAccepted || is_cancel_active(x.phase) {
-            if effect_created || x.effect_active || x.remote_executable_unconfirmed {
-                AttemptCancelPhase::RecoveryInFlight
-            } else {
-                AttemptCancelPhase::RecoveryCompleted
-            }
-        } else if x.phase == AttemptCancelPhase::PayloadPreparationInFlight {
-            AttemptCancelPhase::PayloadPreparationInFlight
-        } else if effect_created || x.effect_active {
-            AttemptCancelPhase::AdmittingReserved
-        } else {
-            AttemptCancelPhase::PreAdmission
+        let mut x = self.inner.lock().map_err(|_| AttemptCancelError::Terminal)?;
+        let Some(pending) = x.pending_executable.as_ref() else {
+            return Err(AttemptCancelError::InvalidTransition);
         };
-        Ok(())
-    }
-
-    pub fn fail_operation_indeterminate(&self, operation: u64) -> Result<(), AttemptCancelError> {
-        let mut x = self
-            .inner
-            .lock()
-            .map_err(|_| AttemptCancelError::Terminal)?;
-        if x.operation != Some(operation) {
-            return Err(AttemptCancelError::IdentityMismatch);
-        }
-        x.operation = None;
-        x.worker_abort = None;
-        x.pam_abort = None;
-        x.phase = AttemptCancelPhase::RecoveryIndeterminate;
-        Ok(())
-    }
-
-    pub fn begin_spawn(&self, operation: u64) -> Result<(), AttemptCancelError> {
-        let mut x = self
-            .inner
-            .lock()
-            .map_err(|_| AttemptCancelError::Terminal)?;
-        if terminal(x.phase) {
-            return Err(AttemptCancelError::Terminal);
-        }
-        if is_cancel_active(x.phase) {
-            x.phase = AttemptCancelPhase::RecoveryInFlight;
-            return Err(AttemptCancelError::Terminal);
-        }
-        if x.operation.is_some() || x.phase != AttemptCancelPhase::AdmittingReserved {
+        if !pending.sent {
             return Err(AttemptCancelError::InvalidTransition);
         }
-        x.operation = Some(operation);
-        x.phase = AttemptCancelPhase::SpawnInFlight;
+        // Drop and close the local FD while keeping remote_executable_unconfirmed
+        // true until CommitExec/Started or proven remote+queued disposal.
+        drop(x.pending_executable.take());
         Ok(())
     }
 
-    pub fn complete_spawn(
-        &self,
-        operation: u64,
-        effect_created: bool,
-        worker_abort: Option<AbortHook>,
-    ) -> Result<AttemptCancelPhase, AttemptCancelError> {
-        let (phase, fire_abort) = {
-            let mut x = self
-                .inner
-                .lock()
-                .map_err(|_| AttemptCancelError::Terminal)?;
-            if x.operation != Some(operation) {
-                return Err(AttemptCancelError::IdentityMismatch);
-            }
-            x.operation = None;
-            if effect_created {
-                x.effect_active = true;
-                x.worker_abort = worker_abort;
-            }
-            let fire_abort = if is_cancel_active(x.phase) {
-                x.phase = if effect_created || x.effect_active || x.remote_executable_unconfirmed {
-                    AttemptCancelPhase::RecoveryInFlight
-                } else {
-                    AttemptCancelPhase::RecoveryCompleted
-                };
-                x.worker_abort.take()
-            } else if effect_created {
-                x.phase = AttemptCancelPhase::PayloadPreparationInFlight;
-                None
-            } else {
-                x.phase = if x.effect_active {
-                    AttemptCancelPhase::AdmittingReserved
-                } else {
-                    AttemptCancelPhase::PreAdmission
-                };
-                None
-            };
-            (x.phase, fire_abort)
-        };
-        if let Some(abort) = fire_abort {
-            abort();
-        }
-        Ok(phase)
-    }
-
-    pub fn set_pam_abort_hook(&self, hook: Option<AbortHook>) -> Result<(), AttemptCancelError> {
-        let mut x = self
-            .inner
-            .lock()
-            .map_err(|_| AttemptCancelError::Terminal)?;
-        if terminal(x.phase)
-            || is_cancel_active(x.phase)
-            || matches!(
-                x.phase,
-                AttemptCancelPhase::CommitAuthorized | AttemptCancelPhase::Committed
-            )
-        {
-            return Err(AttemptCancelError::Terminal);
-        }
-        x.pam_abort = hook;
-        Ok(())
-    }
 }
+include!("attempt_cancel_ops_tail.rs");

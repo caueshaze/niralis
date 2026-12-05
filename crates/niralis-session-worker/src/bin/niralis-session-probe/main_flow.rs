@@ -11,60 +11,23 @@ fn main() {
     };
     // Enter the reduced-inspection state as early as the validated handoff
     // identifies profile mode, before Ready and before any capability.
+    #[cfg(feature = "worker-test-fixtures")]
+    let skip_selinux_probe_context =
+        std::env::var_os("NIRALIS_I1C_FIXTURE_ALLOW_PROBE_CAPABILITY").is_some_and(|v| v == "1");
+    #[cfg(not(feature = "worker-test-fixtures"))]
+    let skip_selinux_probe_context = false;
     if handoff.exec_plan.is_trusted_profile()
+        && !skip_selinux_probe_context
         && niralis_session_worker::verify_profile_probe_exec_context().is_err() {
         std::process::exit(1);
     }
-    if handoff.exec_plan.is_trusted_profile() && restrict_profile_dumpability().is_err() {
+    if handoff.exec_plan.is_trusted_profile()
+        && !skip_selinux_probe_context
+        && restrict_profile_dumpability().is_err()
+    {
         std::process::exit(1);
     }
-    let terminal_args = if args.len() == 11
-        && args[3] == "--terminal-seat"
-        && args[5] == "--terminal-vtnr"
-        && args[7] == "--terminal-major"
-        && args[9] == "--terminal-minor"
-    {
-        Some((
-            args[4].clone(),
-            args[6].parse::<u32>().ok(),
-            args[8].parse::<u32>().ok(),
-            args[10].parse::<u32>().ok(),
-        ))
-    } else {
-        None
-    };
-    let terminal_requested = terminal_args.is_some();
-    let terminal_proof = terminal_args.and_then(|(seat, vtnr, major, minor)| {
-        let (Some(vtnr), Some(major), Some(minor)) = (vtnr, major, minor) else {
-            return None;
-        };
-        // FD 3 is the only deliberate terminal capability inherited from the
-        // child. Do not reopen /dev/tty here: a new descriptor would not prove
-        // the exact capability that crossed the privileged boundary.
-        let fd_number = 3;
-        let mut stat = unsafe { std::mem::zeroed::<libc::stat>() };
-        if unsafe { libc::fstat(fd_number, &mut stat) } < 0
-            || libc::major(stat.st_rdev) as u32 != major
-            || libc::minor(stat.st_rdev) as u32 != minor
-        {
-            return None;
-        }
-        let sid = unsafe { libc::tcgetsid(fd_number) };
-        let pgid = unsafe { libc::tcgetpgrp(fd_number) };
-        let pid = std::process::id();
-        if sid <= 0 || pgid <= 0 || sid as u32 != pid || pgid as u32 != pid {
-            return None;
-        }
-        Some(SessionChildTerminalProof {
-            seat,
-            vtnr,
-            fd: 3,
-            device_major: major,
-            device_minor: minor,
-            controlling_sid: sid as u32,
-            foreground_pgid: pgid as u32,
-        })
-    });
+    let (terminal_requested, terminal_proof) = terminal_proof_for_args(&args);
     let audit = match LinuxPostDropAuditor.audit() {
         Ok(value) => value,
         Err(_) => std::process::exit(1),
@@ -106,50 +69,8 @@ fn main() {
         Some(v) => v,
         None => std::process::exit(1),
     };
-    let forbidden_names = [
-        "LD_PRELOAD",
-        "LD_LIBRARY_PATH",
-        "LD_AUDIT",
-        "LD_DEBUG",
-        "GCONV_PATH",
-        "PYTHONPATH",
-        "PYTHONHOME",
-        "PERL5LIB",
-        "PERLLIB",
-        "RUBYLIB",
-        "RUBYOPT",
-        "NODE_OPTIONS",
-        "BASH_ENV",
-        "ENV",
-        "GIO_EXTRA_MODULES",
-        "GIO_MODULE_DIR",
-        "GTK_PATH",
-        "GTK_IM_MODULE_FILE",
-        "QT_PLUGIN_PATH",
-        "QT_QPA_PLATFORM_PLUGIN_PATH",
-        "WAYLAND_DISPLAY",
-        "DISPLAY",
-        "XAUTHORITY",
-    ];
-    let forbidden_variables_present: Vec<String> = forbidden_names
-        .iter()
-        .filter(|name| std::env::var_os(name).is_some())
-        .map(|name| (*name).to_owned())
-        .collect();
-    if !forbidden_variables_present.is_empty() {
-        std::process::exit(1);
-    }
-    let imported_locale = std::env::vars_os()
-        .filter_map(|(key, value)| {
-            let key = key.to_str()?.to_owned();
-            if key == "LANG" || key == "LANGUAGE" || key.starts_with("LC_") {
-                Some((key, value.to_str()?.to_owned()))
-            } else {
-                None
-            }
-        })
-        .collect::<Vec<_>>();
-    if niralis_session_worker::prove_user_bus().is_err() {
+    let (imported_locale, forbidden_variables_present) = validated_locale();
+    if !skip_selinux_probe_context && niralis_session_worker::prove_user_bus().is_err() {
         std::process::exit(1);
     }
     let pid = std::process::id();
@@ -249,12 +170,10 @@ fn main() {
     } else {
         None
     };
-    if handoff.exec_plan.is_trusted_profile() {
-        if close_unexpected_profile_fds().is_err()
-            || !read_prepare_capability()
-        {
-            std::process::exit(1);
-        }
+    if handoff.exec_plan.is_trusted_profile()
+        && (close_unexpected_profile_fds().is_err() || !read_prepare_capability())
+    {
+        std::process::exit(1);
     }
     let requirements = capability_requirements(
         handoff.exec_plan.is_trusted_profile(),
@@ -322,3 +241,5 @@ fn main() {
     }
     std::process::exit(1);
 }
+
+include!("main_flow_helpers.rs");

@@ -69,14 +69,38 @@ pub enum LoginBackendError {
 pub trait LoginBackend: Send + Sync {
     /// Seal legacy profile admission before the child may own it. Failure must
     /// leave the child unable to write; traditional sessions remain unchanged.
-    fn seal_legacy_profile_admission(&self) -> bool { false }
-    fn reserve_authenticated_profile(&self, _request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileRequest) -> niralis_session::profile_supervisor_candidate::ProfileReservationOutcome {
+    fn seal_legacy_profile_admission(&self) -> bool {
+        false
+    }
+    fn reserve_authenticated_profile(
+        &self,
+        _request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileRequest,
+    ) -> niralis_session::profile_supervisor_candidate::ProfileReservationOutcome {
         niralis_session::profile_supervisor_candidate::ProfileReservationOutcome::Indeterminate
     }
     /// Persist capture intent in the single arbiter; closed by default.
-    fn authorize_authenticated_profile_capture(&self, _request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileCaptureIntentRequest) -> Option<niralis_discovery::ProfileCaptureTicket> { None }
+    fn authorize_authenticated_profile_capture(
+        &self,
+        _request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileCaptureIntentRequest,
+    ) -> Option<niralis_discovery::ProfileCaptureTicket> {
+        None
+    }
     /// True only when the arbiter verified the proof and freed the seat.
-    fn rollback_authenticated_profile(&self, _request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileRollbackRequest) -> bool { false }
+    fn rollback_authenticated_profile(
+        &self,
+        _request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileRollbackRequest,
+    ) -> bool {
+        false
+    }
+    /// Receives the single arbiter-held reservation. Backends that cannot own it
+    /// refuse; the reservation then stays retained by the arbiter.
+    fn login_with_profile_handoff(
+        &self,
+        _attempt: LoginAttempt,
+        _handoff: niralis_session::profile_supervisor_candidate::AuthenticatedProfileLaunchHandoff,
+    ) -> std::result::Result<StartedSession, LoginBackendError> {
+        Err(LoginBackendError::InfrastructureFailed)
+    }
     fn login(
         &self,
         attempt: LoginAttempt,
@@ -111,23 +135,40 @@ where
         (**self).login(attempt)
     }
 
+    fn login_with_profile_handoff(
+        &self,
+        attempt: LoginAttempt,
+        handoff: niralis_session::profile_supervisor_candidate::AuthenticatedProfileLaunchHandoff,
+    ) -> std::result::Result<StartedSession, LoginBackendError> {
+        (**self).login_with_profile_handoff(attempt, handoff)
+    }
+
     fn shutdown_sessions(&self) {
         (**self).shutdown_sessions();
     }
     fn seal_legacy_profile_admission(&self) -> bool {
         (**self).seal_legacy_profile_admission()
     }
-    fn authorize_authenticated_profile_capture(&self, request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileCaptureIntentRequest) -> Option<niralis_discovery::ProfileCaptureTicket> {
+    fn authorize_authenticated_profile_capture(
+        &self,
+        request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileCaptureIntentRequest,
+    ) -> Option<niralis_discovery::ProfileCaptureTicket> {
         (**self).authorize_authenticated_profile_capture(request)
     }
-    fn rollback_authenticated_profile(&self, request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileRollbackRequest) -> bool {
+    fn rollback_authenticated_profile(
+        &self,
+        request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileRollbackRequest,
+    ) -> bool {
         (**self).rollback_authenticated_profile(request)
     }
 
     fn seat_generation(&self, seat: &str) -> Option<u64> {
         (**self).seat_generation(seat)
     }
-    fn reserve_authenticated_profile(&self, request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileRequest) -> niralis_session::profile_supervisor_candidate::ProfileReservationOutcome {
+    fn reserve_authenticated_profile(
+        &self,
+        request: niralis_session::profile_supervisor_candidate::AuthenticatedProfileRequest,
+    ) -> niralis_session::profile_supervisor_candidate::ProfileReservationOutcome {
         (**self).reserve_authenticated_profile(request)
     }
 

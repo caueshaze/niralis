@@ -38,6 +38,7 @@ fn spawn_worker(
         .stderr(Stdio::inherit())
         .env_clear()
         .envs(worker_environment.iter().cloned())
+        .env_remove("NIRALIS_WORKER_CAPABILITY_FD")
         .env(
             crate::WORKER_SUPERVISOR_FD_ENV,
             CHILD_SUPERVISOR_FD.to_string(),

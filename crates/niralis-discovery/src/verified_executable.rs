@@ -31,6 +31,34 @@ pub struct VerifiedExecutable {
     measure: [u8; 32],
 }
 
+/// A measured executable paired with the exact catalog selection that
+/// authorized its RootOwned recapture. Only discovery can create this token.
+/// It is not a transfer authorization and is intentionally not clonable.
+pub struct PreparedVerifiedExecutable {
+    executable: VerifiedExecutable,
+    selection: Box<crate::PreparedSessionLaunch>,
+}
+
+impl PreparedVerifiedExecutable {
+    pub(crate) fn new(
+        executable: VerifiedExecutable,
+        selection: crate::PreparedSessionLaunch,
+    ) -> Self {
+        Self {
+            executable,
+            selection: Box::new(selection),
+        }
+    }
+
+    pub fn selection(&self) -> &crate::PreparedSessionLaunch {
+        &self.selection
+    }
+
+    pub fn into_parts(self) -> (VerifiedExecutable, crate::PreparedSessionLaunch) {
+        (self.executable, *self.selection)
+    }
+}
+
 impl VerifiedExecutable {
     /// Reject unsupported formats and files without a SHA-256 verity measurement.
     pub fn measure(file: File) -> io::Result<Self> {
@@ -38,9 +66,14 @@ impl VerifiedExecutable {
         // descriptor enters the probe. Never silently repair a missing flag:
         // the preceding window would already be unproved.
         let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
-        if flags < 0 { return Err(io::Error::last_os_error()); }
+        if flags < 0 {
+            return Err(io::Error::last_os_error());
+        }
         if flags & libc::FD_CLOEXEC == 0 {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "executable descriptor lacks CLOEXEC"));
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "executable descriptor lacks CLOEXEC",
+            ));
         }
         let meta = file.metadata()?;
         if !meta.is_file() || meta.mode() & 0o111 == 0 {
@@ -100,7 +133,9 @@ mod tests {
         assert!(pid >= 0);
         if pid == 0 {
             let raw = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, 32) };
-            if raw < 0 { unsafe { libc::_exit(1) } }
+            if raw < 0 {
+                unsafe { libc::_exit(1) }
+            }
             let duplicated = unsafe { File::from_raw_fd(raw) };
             let rejected = matches!(VerifiedExecutable::measure(duplicated), Err(ref e) if e.kind() == io::ErrorKind::PermissionDenied);
             let closed = unsafe { libc::fcntl(raw, libc::F_GETFD) } == -1;

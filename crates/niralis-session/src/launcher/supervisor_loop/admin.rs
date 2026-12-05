@@ -9,7 +9,9 @@ impl SupervisorLoopState {
         request: crate::RecoveryAdminRequest,
     ) -> Result<crate::RecoveryAdminResponse, SessionError> {
         if let crate::RecoveryAdminRequest::QueryProfile { binding } = &request {
-            return Ok(crate::RecoveryAdminResponse::ProfileRetention { outcome: self.query_profile_request(binding) });
+            return Ok(crate::RecoveryAdminResponse::ProfileRetention {
+                outcome: self.query_profile_request(binding),
+            });
         }
         let Some(ledger) = &self.ledger else {
             return Ok(reject("persistent recovery is unavailable", None));
@@ -18,7 +20,9 @@ impl SupervisorLoopState {
             .lock()
             .map_err(|_| SessionError::PersistentRecoveryUnavailable)?;
         match request {
-            crate::RecoveryAdminRequest::QueryProfile { .. } => unreachable!("profile query handled before ledger lock"),
+            crate::RecoveryAdminRequest::QueryProfile { .. } => {
+                unreachable!("profile query handled before ledger lock")
+            }
             crate::RecoveryAdminRequest::InspectVt { seat, record_id } => {
                 Ok(inspect_request(&ledger, seat, record_id))
             }
