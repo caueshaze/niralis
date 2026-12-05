@@ -1,19 +1,45 @@
-# I1.C offline boundary experiment
+# I1.C offline runtime candidate
 
-This is not a deployable policy or a production proof. Run the offline linker
-against the exact signed openSUSE targeted RPM 20261127-1.1. The default run
-reports the base-policy conflict. `--experiment-base-exception` evaluates an
-explicit, unapproved exception in temporary files only; it never installs policy.
+No installation or loading is performed. Link the exact signed openSUSE targeted
+RPM 20261127-1.1 with `scripts/i1c_policy_link.py --rpm <local.rpm> --output <new-dir>
+--classification-exception`. Unknown package/base hashes or devel versions are
+refused. Revalidate every base update; generated `base_typeattr_*` names are not
+an interface. The exception identifies two complement expressions, verifies
+assertion-only usage and restricts membership to the three named transient types.
+All base and candidate neverallow checks stay enabled.
 
-The exception keeps the three transient types outside `domain`, exempts them
-from two complement sets used by the base's process-type assertions, and keeps
-all neverallow checks enabled. The added assertions reject fork/dyntransition
-and ptrace, and reject outgoing Unix socket writes from the probe. The candidate
-models a separate launcher owner and a dedicated anonymous confirmation pipe.
-Pipe write is a byte channel, not an SCM_RIGHTS channel.
+The candidate consists of the existing Niralis module, `niralis_i1c_probe.te`,
+`boundary.cil`, `runtime.cil`, and socket assertions derived from the pinned class
+inventory. The linker records package/module/source hashes, command results,
+durations, toolchain versions, required-grant queries and nine negative links.
+It writes CIL and binary artifacts for offline reproduction. `candidate.sha256`
+is the reviewed binary identity compiled into the runtime verifier; it is not
+a declaration that the host or lab has this policy loaded. A new output does
+not silently update that reference. `runtime.fc` is a candidate label file only.
 
-This does NOT implement the isolated launcher process, its bootstrap, complete
-runtime permissions, fd inheritance sanitation, confirmation framing, scope
-verification, or a disposal producer. In particular, a declared SELinux type does
-not create exclusive ownership. Those remain required after the base exception
-is reviewed. Do not consume the output as an operational authorization.
+The dedicated owner starts before capture, closes inherited FDs other than the
+bootstrap pipes, drops capabilities, sets NNP/non-dumpability, checks its domain
+and pins the effective policy/status page. It uses discovery's synchronous
+RootOwned recapture, announces the measured digest, and waits for bound peer
+authorization. A private listener accepts once; confirmation returns on an
+anonymous write-only pipe. Neither endpoint nor executable is given to the
+parent. The probe's existing user-bus audit runs in the transient bootstrap
+supervisor domain, before the one-way entry into possession and before Ready.
+
+The candidate arbiter adapter persists disposal-required before authorizing
+send. Rollback excludes committed attempts via the existing cancellation lock,
+kills/pins the exact probe using pidfd, reaps the owner, checks policy continuity,
+and feeds the existing evaluator/witness/store. Policy changes or missing facts
+retain authority. The effective verifier checks a complete policy hash, selinuxfs
+identity, stable seqlock status, enforcing/deny_unknown and a bounded window.
+No four-query approximation or caller-provided boolean authorizes disposal.
+
+Operational launch gates remain closed. The new adapter is not wired into the
+default profile dispatcher. The process integration harness uses real pipes,
+SCM_RIGHTS, fs-verity and process death, with an explicitly synthetic SELinux
+page and local-user capture fixture. It tests durable SeatRegistry cleanup and
+negative retention, not live SELinux enforcement, RootOwned deployment, PAM
+transition or a successful operational compositor launch. These require separate
+validation; this candidate does not close I1.C or make the base exception a
+permanent distribution requirement. The existing evaluator and recovery remain
+the only consumers; no second seat arbiter exists.

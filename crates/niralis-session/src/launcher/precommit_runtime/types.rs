@@ -53,6 +53,14 @@ pub(crate) struct CapabilityDisposalBinding {
 }
 
 impl CapabilityDisposalBinding {
+    pub(crate) fn from_owner(owner: &crate::i1c_owner::OwnedCapture, probe_pid: u32) -> Self {
+        Self {
+            binding: owner.binding(),
+            verity_digest: owner.verity_digest(),
+            probe_pid,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn fixture(binding: [u8; 32], verity_digest: [u8; 32], probe_pid: u32) -> Self {
         Self {

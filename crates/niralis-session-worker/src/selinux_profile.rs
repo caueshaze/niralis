@@ -28,40 +28,52 @@ fn profile_selinux_library() -> Result<Library, SelinuxError> {
     Ok(library)
 }
 
-// Apply only immediately before exec of the fixed probe. The profile gate is
-// still closed elsewhere; this never modifies PAM's retained final context.
-pub(crate) fn set_profile_probe_exec_context() -> Result<(), SelinuxError> {
+// Bootstrap runs in the already classified transient supervisor domain. It
+// owns no executable capability and performs the unchanged user-bus audit.
+pub(crate) fn prepare_profile_probe_bootstrap() -> Result<(), SelinuxError> {
     let library = profile_selinux_library()?;
     unsafe {
-        let getcon = library
-            .get::<unsafe extern "C" fn(*mut *mut libc::c_char) -> libc::c_int>(b"getcon\0")
+        let getcon = library.get::<unsafe extern "C" fn(*mut *mut libc::c_char) -> libc::c_int>(b"getcon\0")
             .map_err(|_| SelinuxError::Unavailable)?;
-        let getexec = library
-            .get::<unsafe extern "C" fn(*mut *mut libc::c_char) -> libc::c_int>(b"getexeccon\0")
+        let getexec = library.get::<unsafe extern "C" fn(*mut *mut libc::c_char) -> libc::c_int>(b"getexeccon\0")
             .map_err(|_| SelinuxError::Unavailable)?;
-        let check = library
-            .get::<unsafe extern "C" fn(*const libc::c_char) -> libc::c_int>(
-                b"security_check_context\0",
-            )
+        let set = library.get::<unsafe extern "C" fn(*const libc::c_char) -> libc::c_int>(b"setexeccon\0")
             .map_err(|_| SelinuxError::Unavailable)?;
-        let set = library
-            .get::<unsafe extern "C" fn(*const libc::c_char) -> libc::c_int>(b"setexeccon\0")
-            .map_err(|_| SelinuxError::Unavailable)?;
-        if read_context(*getexec)?.is_some() {
-            return Err(SelinuxError::InvalidContext);
-        }
-        let current = read_context(*getcon)?.ok_or(SelinuxError::QueryFailed)?;
-        let target = profile_probe_context(&current)?;
+        if read_context(*getexec)?.is_some() { return Err(SelinuxError::InvalidContext); }
+        let target = profile_probe_context(&read_context(*getcon)?.ok_or(SelinuxError::QueryFailed)?)?
+            .replace(":niralis_i1c_probe_t:", ":niralis_i1c_supervisor_t:");
         let target_c = CString::new(target.as_bytes()).map_err(|_| SelinuxError::InvalidContext)?;
-        if check(target_c.as_ptr()) != 0 || set(target_c.as_ptr()) != 0 {
-            return Err(SelinuxError::ApplyFailed);
-        }
-        if read_context(*getexec).ok().flatten().as_deref() != Some(target.as_str()) {
-            let _ = set(std::ptr::null());
+        if set(target_c.as_ptr()) != 0 || read_context(*getexec)?.as_deref() != Some(&target) {
             return Err(SelinuxError::ApplyFailed);
         }
     }
     Ok(())
+}
+
+/// One-way entry after the bootstrap audits and before Ready or any endpoint.
+/// The kernel checks existing tracers at this transition. The target domain
+/// has no dyntransition, fork, socket-write or external ptrace permission.
+pub fn enter_profile_possession_domain() -> Result<(), SelinuxError> {
+    if std::fs::read_dir("/proc/self/task").map_err(|_| SelinuxError::QueryFailed)?.count() != 1 {
+        return Err(SelinuxError::QueryFailed);
+    }
+    let library = profile_selinux_library()?;
+    unsafe {
+        let getcon = library.get::<unsafe extern "C" fn(*mut *mut libc::c_char) -> libc::c_int>(b"getcon\0")
+            .map_err(|_| SelinuxError::Unavailable)?;
+        let set = library.get::<unsafe extern "C" fn(*const libc::c_char) -> libc::c_int>(b"setcon\0")
+            .map_err(|_| SelinuxError::Unavailable)?;
+        let current = read_context(*getcon)?.ok_or(SelinuxError::QueryFailed)?;
+        let parts: Vec<_> = current.splitn(4, ':').collect();
+        if parts.len() != 4 || parts[2] != "niralis_i1c_supervisor_t" {
+            return Err(SelinuxError::InvalidContext);
+        }
+        let source = format!("{}:{}:niralis_t:{}", parts[0], parts[1], parts[3]);
+        let target = profile_probe_context(&source)?;
+        let target = CString::new(target).map_err(|_| SelinuxError::InvalidContext)?;
+        if set(target.as_ptr()) != 0 { return Err(SelinuxError::ApplyFailed); }
+    }
+    verify_profile_probe_exec_context()
 }
 
 // Called by the profile probe after exec, before readiness. No pathname or

@@ -20,6 +20,7 @@ mod admin_support;
 pub(super) mod admission;
 #[cfg(test)]
 mod admission_tests;
+pub(in crate::launcher) mod owned_disposal;
 use admission::{RecoveryAdmissionState, SeatRegistry};
 use tracing::info;
 

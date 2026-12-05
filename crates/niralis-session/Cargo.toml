@@ -91,3 +91,8 @@ required-features = ["supervisor-test-fixtures"]
 [[bin]]
 name = "niralis-profile-supervisor"
 path = "src/bin/niralis-profile-supervisor.rs"
+
+[[bin]]
+name = "fixture-capability-owner"
+path = "src/bin/fixture-capability-owner.rs"
+required-features = ["supervisor-test-fixtures"]

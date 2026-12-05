@@ -204,31 +204,22 @@ struct DirectProbeConfirmation {
 }
 
 fn transfer_and_confirm_direct_probe(
-    mut stream: UnixStream, _authorization: DirectScopeTransferAuthorization,
+    stream: UnixStream, _authorization: DirectScopeTransferAuthorization,
     state: &crate::AttemptCancelState, binding: &[u8; 32], pid: u32,
     deadline: Instant,
 ) -> Result<(), SessionError> {
-    use std::io::Read;
     let measure = state.send_executable_to_probe(state.identity(), &stream, binding)
         .map_err(|_| SessionError::WorkerRecoveryIncomplete)?;
-    // A successful send and a valid confirmation still do not prove disposal.
-    stream.set_read_timeout(Some(Duration::from_millis(50)))
+    let reader = crate::confirmation_pipe::ConfirmationReader::transfer_writer(&stream, binding)
         .map_err(|_| SessionError::WorkerRecoveryIncomplete)?;
-    let mut bytes = Vec::new();
-    let mut buffer = [0u8; 512];
-    loop {
-        if state.is_cancellation_requested() { return Err(SessionError::LoginCancelled); }
-        if Instant::now() >= deadline { return Err(SessionError::WorkerTimedOut); }
-        match stream.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(n) => {
-                if bytes.len() + n > 4096 { return Err(SessionError::WorkerProtocolFailed); }
-                bytes.extend_from_slice(&buffer[..n]);
-            }
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => continue,
-            Err(_) => return Err(SessionError::WorkerRecoveryIncomplete),
-        }
-    }
+    let mut interrupted = None;
+    let bytes = reader.read(|| {
+        interrupted = if state.is_cancellation_requested() { Some(SessionError::LoginCancelled) }
+            else if Instant::now() >= deadline { Some(SessionError::WorkerTimedOut) } else { None };
+        if interrupted.is_some() { Err(std::io::Error::other("transfer interrupted")) } else { Ok(()) }
+    }).map_err(|error| interrupted.unwrap_or(if error.kind() == std::io::ErrorKind::InvalidData {
+        SessionError::WorkerProtocolFailed
+    } else { SessionError::WorkerRecoveryIncomplete }))?;
     let confirmation: DirectProbeConfirmation = serde_json::from_slice(&bytes)
         .map_err(|_| SessionError::WorkerProtocolFailed)?;
     if confirmation.version != 7 || confirmation.binding != *binding

@@ -36,7 +36,8 @@ class I1CPolicySourceTests(unittest.TestCase):
 
     def test_actual_policy_queries_do_not_open_the_transfer_gate(self):
         source = (ROOT / "crates/niralis-session/src/worker_attempt/process/selinux_preconditions.rs").read_text()
-        gate = (ROOT / "crates/niralis-session/src/worker_attempt/process/types.rs").read_text()
+        gate = "\n".join(path.read_text() for path in sorted(
+            (ROOT / "crates/niralis-session/src/worker_attempt/process").glob("types*.rs")))
         self.assertIn("security_getenforce", source)
         self.assertIn("getpidcon", source)
         self.assertIn("selinux_check_access", source)
@@ -46,7 +47,7 @@ class I1CPolicySourceTests(unittest.TestCase):
         for permission in ("ptrace", "fork", "dyntransition"):
             self.assertIn(f'c"{permission}"', source)
         self.assertIn("LiveProbePidfd::open(session_pid)", gate)
-        self.assertLess(gate.index("verify_effective_selinux_probe_preconditions(session_pid)"), gate.index("require_live_scope_transfer_authorization()?"))
+        self.assertLess(gate.index("verify_effective_selinux_probe_preconditions(session_pid)"), gate.index("gate_direct_probe_transfer(peer,"))
         direct = (ROOT / "crates/niralis-session/src/worker_attempt/process/direct_probe.rs").read_text()
         self.assertIn("fn require_live_scope_transfer_authorization()", direct)
         self.assertIn("Err(SessionError::WorkerRecoveryIncomplete)", direct)

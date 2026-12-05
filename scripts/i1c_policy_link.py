@@ -5,11 +5,13 @@ import bz2
 import difflib
 import hashlib
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import time
+from i1c_policy_classification import apply_classification_exception, validate_membership
 
 RPM_SHA = '42f559878f38ebd0d49a412d0c0ef005584041a79c4738a568d8dcaae3123902'
 BASE_SHA = '5b2e067306cd5ebf92fc2285398bc260b9bfba572ebc430bc93f17448e2f1427'
@@ -30,7 +32,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--rpm', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--experiment-base-exception', action='store_true')
+    parser.add_argument('--classification-exception', action='store_true',
+                        help='Apply approved I1.C candidate exception offline only')
     args = parser.parse_args()
     rpm = args.rpm.resolve()
     if digest(rpm.read_bytes()) != RPM_SHA:
@@ -83,32 +86,82 @@ def main():
                             str(REPO/'scripts/i1c_policy_compile.c'), '-lsepol', '-o', 'compile'], work)
         (work/'baseline.cil').write_text(base+niralis+probe)
         run('baseline-link', ['./compile', 'baseline.cil', 'baseline.policy'], work, expected=1)
-        if not args.experiment_base_exception:
-            print('BASE_REVIEW_REQUIRED: neverallow conflicts logged; no exception applied.')
+        if not args.classification_exception:
+            print('CLASSIFICATION_REQUIRED: no exception selected; baseline conflicts logged.')
             return 3
-        changed = replace_once(base, '(typeattributeset base_typeattr_6 (not (domain unlabeled_t ) ))',
-            '(typeattributeset base_typeattr_6 (not (domain unlabeled_t niralis_i1c_transient_domain ) ))')
-        changed = replace_once(changed, '(typeattributeset base_typeattr_3 (not (domain ) ))',
-            '(typeattributeset base_typeattr_3 (not (domain niralis_i1c_transient_domain ) ))')
+        overlay = (REPO/'selinux/i1c-offline/boundary.cil').read_text()
+        changed = apply_classification_exception(base, overlay)
         (out/'base-exception.patch').write_text(''.join(difflib.unified_diff(
             base.splitlines(True), changed.splitlines(True),
             fromfile='opensuse-20261127/base.cil', tofile='experiment/base.cil')))
-        probe = replace_once(probe, '(read write create getattr connect getopt setopt shutdown)',
-                              '(read create getattr connect getopt setopt shutdown)')
         overlay = (REPO/'selinux/i1c-offline/boundary.cil').read_text()
-        candidate = changed+niralis+probe+overlay
+        runtime = (REPO/'selinux/i1c-offline/runtime.cil').read_text()
+        sockets = re.findall(r'^\(class ([a-z0-9_]+_socket) ', base, re.M)
+        if len(sockets) < 30:
+            raise ValueError('Unexpected socket class inventory')
+        assertions = []
+        for socket in sockets:
+            assertions.append(f'(neverallow niralis_i1c_probe_t niralis_i1c_all_types ({socket} (write append)))')
+            if socket != 'unix_stream_socket':
+                for carrier in ('probe', 'owner'):
+                    assertions.append(f'(neverallow niralis_i1c_{carrier}_t niralis_i1c_all_types ({socket} (create)))')
+        assertions = '\n'.join(assertions)+'\n'
+        (out/'socket-assertions.cil').write_text(assertions)
+        candidate = changed+niralis+probe+overlay+runtime+assertions
+        (out/'runtime.cil').write_text(runtime)
+        validate_membership(candidate)
         (work/'candidate.cil').write_text(candidate)
         (out/'boundary.cil').write_text(overlay)
         run('candidate-link', ['./compile', 'candidate.cil', 'candidate.policy'], work)
         for kind in ['probe', 'owner']:
             run(kind+'-allows', ['sesearch', '-A', '-s', 'niralis_i1c_'+kind+'_t', 'candidate.policy'], work)
+        required = [
+            ('owner-entry', 'niralis_t', 'niralis_i1c_owner_t', 'process', 'transition'),
+            ('bootstrap-entry', 'niralis_t', 'niralis_i1c_supervisor_t', 'process2', 'nnp_transition'),
+            ('possession-entry', 'niralis_i1c_supervisor_t', 'niralis_i1c_probe_t', 'process', 'dyntransition'),
+            ('capture-read', 'niralis_i1c_owner_t', 'bin_t', 'file', 'read'),
+            ('capture-lease', 'niralis_i1c_owner_t', 'bin_t', 'file', 'lock'),
+            ('capture-measure', 'niralis_i1c_owner_t', 'bin_t', 'file', 'ioctl'),
+            ('rendezvous', 'niralis_i1c_probe_t', 'niralis_i1c_owner_t', 'unix_stream_socket', 'connectto'),
+            ('owner-send', 'niralis_i1c_owner_t', 'niralis_i1c_owner_t', 'unix_stream_socket', 'write'),
+            ('receive-fd', 'niralis_i1c_probe_t', 'niralis_i1c_owner_t', 'fd', 'use'),
+            ('confirm-write', 'niralis_i1c_probe_t', 'niralis_i1c_confirmation_t', 'fifo_file', 'write'),
+            ('confirm-read', 'niralis_i1c_owner_t', 'niralis_i1c_confirmation_t', 'fifo_file', 'read'),
+            ('final-transition', 'niralis_i1c_probe_t', 'unconfined_t', 'process', 'transition'),
+            ('final-nnp', 'niralis_i1c_probe_t', 'unconfined_t', 'process2', 'nnp_transition'),
+        ]
+        for name, source, target, cls, permission in required:
+            grants = run('require-'+name, ['sesearch', '-A', '-s', source, '-t', target,
+                          '-c', cls, '-p', permission, 'candidate.policy'], work)
+            if not grants.strip():
+                raise ValueError('Missing runtime permission: '+name)
+        for rule in ['(policycap nnp_nosuid_transition)', '(roletype unconfined_r unconfined_t)',
+                     '(roleallow system_r unconfined_r)']:
+            if rule not in candidate:
+                raise ValueError('Missing final transition prerequisite: '+rule)
         for name, rule in [('fork', '(allow niralis_i1c_probe_t self (process (fork)))'),
                            ('socket-write', '(allow niralis_i1c_probe_t self (unix_stream_socket (write)))'),
-                           ('ptrace', '(allow niralis_t niralis_i1c_probe_t (process (ptrace)))')]:
+                           ('ptrace', '(allow niralis_t niralis_i1c_probe_t (process (ptrace)))'),
+                           ('owner-fork', '(allow niralis_i1c_owner_t self (process (fork)))'),
+                           ('owner-export', '(allow niralis_t niralis_i1c_owner_t (fd (use)))'),
+                           ('owner-connect', '(allow niralis_i1c_owner_t niralis_t (unix_stream_socket (connectto)))'),
+                           ('other-client', '(allow niralis_t niralis_i1c_owner_t (unix_stream_socket (connectto)))'),
+                           ('probe-escape', '(allow niralis_i1c_probe_t niralis_t (process (transition)))'),
+                           ('owner-policy-change', '(allow niralis_i1c_owner_t security_t (security (setenforce)))')]:
             (work/'negative.cil').write_text(candidate+'\n'+rule+'\n')
             run('reject-'+name, ['./compile', 'negative.cil', 'negative.policy'], work, expected=1)
         (out/'candidate.sha256').write_text(digest((work/'candidate.policy').read_bytes())+'\n')
-        print('OFFLINE_EXPERIMENT_PASS; base exception unapproved; runtime permissions incomplete.')
+        source_paths = [REPO/'scripts/i1c_policy_link.py', REPO/'scripts/i1c_policy_classification.py',
+                        REPO/'scripts/i1c_policy_compile.c', REPO/'selinux/niralis.te',
+                        REPO/'selinux/niralis.fc', REPO/'selinux/niralis_i1c_probe.te',
+                        REPO/'selinux/niralis_i1c_probe.fc', REPO/'selinux/i1c-offline/boundary.cil',
+                        REPO/'selinux/i1c-offline/runtime.cil', REPO/'selinux/i1c-offline/runtime.fc']
+        (out/'sources.json').write_text(json.dumps({str(p.relative_to(REPO)):digest(p.read_bytes())
+                                                   for p in source_paths}, indent=2)+'\n')
+        run('toolchain', ['rpm', '-q', 'libsepol2', 'libsepol-devel', 'checkpolicy', 'setools-console'], work)
+        shutil.copyfile(work/'candidate.policy', out/'candidate.policy')
+        shutil.copyfile(work/'candidate.cil', out/'candidate.cil')
+        print('OFFLINE_CANDIDATE_PASS; runtime grants/assertions linked; operational gates remain closed.')
     return 0
 
 

@@ -155,23 +155,15 @@ fn startup_quiescence() -> io::Result<StartupQuiescence> {
 
 pub fn prestart_confined(path: &Path, uid: u32, gid: u32) -> io::Result<UnboundCandidate> {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::os::unix::fs::MetadataExt;
     static ATTEMPTED: AtomicBool = AtomicBool::new(false);
     if ATTEMPTED.swap(true, Ordering::SeqCst) { return Err(denied()); }
     if uid == 0 || gid == 0 || uid == unsafe { libc::geteuid() } || gid == unsafe { libc::getegid() } || !path.is_absolute() { return Err(denied()); }
-    let mut part = Some(path);
-    let mut executable = true;
-    while let Some(node) = part {
-        let m = std::fs::symlink_metadata(node)?;
-        if m.file_type().is_symlink() || m.uid() != 0 || m.mode() & 0o022 != 0
-            || (executable && (!m.is_file() || m.mode() & 0o111 == 0))
-            || (!executable && !m.is_dir()) { return Err(denied()); }
-        executable = false;
-        part = node.parent();
-    }
+    require_root_owned_program(path)?;
     let _quiescence = startup_quiescence()?;
     prestart(path, uid, gid, true, false)
 }
+
+include!("profile_supervisor_program.rs");
 
 fn require_supervisor_domain(pid: u32) -> io::Result<()> {
     use std::ffi::CStr;

@@ -1,4 +1,5 @@
 mod precommit_runtime;
+pub(crate) use precommit_runtime::CapabilityDisposalBinding;
 pub(crate) mod recovery;
 mod recovery_admin_host;
 mod seat_discovery;

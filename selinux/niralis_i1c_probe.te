@@ -1,20 +1,20 @@
-policy_module(niralis_i1c_probe, 0.1.0)
+policy_module(niralis_i1c_probe, 0.2.0)
 
-# EXPERIMENTAL, NON-INSTALLED CANDIDATE. It grants the explicit transitions
-# and narrow operations below but is not a complete runnable or safe boundary.
+# NON-INSTALLED CANDIDATE. Link only with i1c-offline/{boundary,runtime}.cil
+# and the reviewed classification exception; operational validation is separate.
 # Refpolicy attributes and base modules may add permissions; linked-policy
 # analysis and deployment verification are mandatory. No default path label
 # or automatic transition is installed by this module.
 
-# Neither domain uses the domain-type macro: the base `domain` attribute would grant
+# Neither transient uses the domain-type macro: the base `domain` attribute would grant
 # fork, dyntransition and ptrace-class permissions that the probe must not hold.
 type niralis_i1c_supervisor_t;
 role system_r types niralis_i1c_supervisor_t;
 type niralis_i1c_probe_t;
 role system_r types niralis_i1c_probe_t;
 
-# OFFLINE CANDIDATE ONLY. The child must explicitly select the probe context
-# for a trusted profile before exec; no default type_transition is added, so
+# OFFLINE CANDIDATE ONLY. The child selects the supervisor bootstrap context
+# before exec, then the probe enters possession before Ready; no default type_transition is added, so
 # the existing traditional path remains in niralis_t. This source is not
 # installed; the child selects this pending context only for a trusted profile.
 gen_require(`
@@ -32,8 +32,8 @@ allow niralis_i1c_probe_t tmpfs_t:file { getattr read };
 
 # Direct profile rendezvous. This does not prove the socket cannot be used by
 # other domains; the linked policy and deployment must establish that fact.
-allow niralis_i1c_probe_t self:unix_stream_socket { create connect read write getattr getopt setopt shutdown };
-allow niralis_i1c_probe_t niralis_t:unix_stream_socket connectto;
+allow niralis_i1c_probe_t self:unix_stream_socket { create connect read getattr getopt setopt shutdown };
+
 
 # Explicit PAM handoff for the concrete previously observed unconfined_t user
 # domain only. Other PAM targets remain unsupported and must be refused.
@@ -43,8 +43,6 @@ corecmd_bin_spec_domtrans(niralis_i1c_probe_t, unconfined_t)
 domain_subj_id_change_exemption(niralis_i1c_probe_t)
 domain_role_change_exemption(niralis_i1c_probe_t)
 role_transition system_r unconfined_t unconfined_r;
-allow unconfined_t niralis_i1c_probe_t:fd use;
-allow unconfined_t niralis_i1c_probe_t:fifo_file rw_file_perms;
 allow unconfined_t niralis_i1c_probe_t:process sigchld;
 
 # Candidate supervisor executable has its own label. The transition applies
@@ -58,3 +56,15 @@ libs_use_ld_so(niralis_i1c_supervisor_t)
 libs_use_shared_libs(niralis_i1c_supervisor_t)
 allow niralis_i1c_supervisor_t niralis_t:fd use;
 allow niralis_i1c_supervisor_t niralis_t:unix_dgram_socket { read write getattr getopt setopt };
+
+# Pre-possession probe bootstrap: user bus audit, then one-way domain entry.
+# The bootstrap cannot use owner descriptors or receive executable capabilities.
+spec_domtrans_pattern(niralis_t, niralis_exec_t, niralis_i1c_supervisor_t)
+allow niralis_i1c_supervisor_t niralis_exec_t:file entrypoint;
+allow niralis_i1c_supervisor_t tmpfs_t:file { getattr read };
+allow niralis_i1c_supervisor_t self:unix_stream_socket { create connect read write getattr getopt setopt shutdown };
+userdom_search_user_home_dirs(niralis_i1c_supervisor_t)
+userdom_search_user_tmp_dirs(niralis_i1c_supervisor_t)
+dbus_write_session_tmp_sock_files(niralis_i1c_supervisor_t)
+dbus_stream_connect_session_bus(niralis_i1c_supervisor_t)
+dbus_chat_session_bus(niralis_i1c_supervisor_t)
