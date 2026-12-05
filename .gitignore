@@ -71,3 +71,9 @@ Thumbs.db
 /selinux/*.mod
 /selinux/*.pp
 /selinux/tmp/
+
+# Agents
+.agents/
+.codex/
+AGENTS.md
+GEMINI.md
