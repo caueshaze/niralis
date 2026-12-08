@@ -1396,6 +1396,31 @@ impl PendingLifecycleLease {
         &self.seat
     }
 
+    pub(in crate::launcher) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub(in crate::launcher) fn mark_direct_transfer_possible(
+        &mut self,
+        attempt: crate::attempt_cancel::AttemptCancelIdentity,
+        transfer: CapabilityDisposalBinding,
+    ) -> Result<(), SessionError> {
+        self.precommit_runtime
+            .as_mut()
+            .ok_or(SessionError::PersistentRecoveryUnavailable)?
+            .mark_direct_transfer_possible(attempt, transfer)
+    }
+
+    pub(in crate::launcher) fn persist_direct_disposal_proof(
+        &mut self,
+        proof: &crate::attempt_cancel::DirectCapabilityDisposalProof,
+    ) -> Result<(), SessionError> {
+        self.precommit_runtime
+            .as_mut()
+            .ok_or(SessionError::PersistentRecoveryUnavailable)?
+            .persist_direct_disposal_proof(proof)
+    }
+
     fn remove_precommit_runtime(&mut self) -> Result<(), SessionError> {
         let Some(binding) = self.precommit_runtime.as_ref() else {
             return Ok(());

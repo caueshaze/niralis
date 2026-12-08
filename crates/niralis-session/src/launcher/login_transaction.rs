@@ -348,6 +348,9 @@ impl PendingLaunchTransaction {
             .take()
             .ok_or(SessionError::WorkerProtocolFailed)
     }
+    pub(in crate::launcher) fn pending_lease_mut(&mut self) -> Option<&mut PendingLifecycleLease> {
+        self.pending_lease.as_mut()
+    }
     pub(in crate::launcher) fn commit(
         mut self,
         controller: &mut impl AdmissionCommitter,

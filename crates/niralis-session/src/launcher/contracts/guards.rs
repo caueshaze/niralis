@@ -103,4 +103,10 @@ impl PendingSupervisorGuard {
             .take()
             .expect("pending guard owns login transaction")
     }
+
+    fn pending_lease_mut(&mut self) -> Option<&mut supervisor_loop::admission::PendingLifecycleLease> {
+        self.transaction
+            .as_mut()
+            .and_then(|transaction| transaction.pending_lease_mut())
+    }
 }

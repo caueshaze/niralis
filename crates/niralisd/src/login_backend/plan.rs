@@ -79,11 +79,13 @@ impl LoginAttempt {
                 .prepared_launch
                 .as_ref()
                 .ok_or(LoginBackendError::InfrastructureFailed)?;
-            if !state.has_prepared_executable(prepared)
+            let has_executable = state.has_prepared_executable(prepared)
+                && state.pending_executable_verity_digest().is_some();
+            let has_owner_selection = state.has_prepared_owner_selection(prepared);
+            if (!has_executable && !has_owner_selection)
                 || state.identity().attempt_id != self.attempt_id
                 || state.identity().request_id != connection.request_id
                 || state.ensure_pre_admission().is_err()
-                || state.pending_executable_verity_digest().is_none()
             {
                 return Err(LoginBackendError::InfrastructureFailed);
             }

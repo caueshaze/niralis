@@ -19,6 +19,8 @@ pub struct OwnedCapture {
     attempt: Option<crate::AttemptCancelIdentity>,
     #[cfg(any(test, feature = "supervisor-test-fixtures"))]
     fixture_binary: Option<std::path::PathBuf>,
+    #[cfg(any(test, feature = "supervisor-test-fixtures"))]
+    fixture_probe_binary: Option<std::path::PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -41,18 +43,42 @@ impl OwnedCapture {
             return Err(rejected());
         }
         crate::profile_supervisor_candidate::require_root_owned_program(executable)?;
-        let capture = prepared
-            .owner_recapture_request()
-            .map_err(io::Error::other)?;
-        let permit = prepared.lock_active_authority().map_err(io::Error::other)?;
         let policy = EffectivePolicyWindow::open()?;
-        let mut child = Command::new(executable)
+        let child = Command::new(executable)
             .arg(std::process::id().to_string())
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
+        Self::spawn_and_handshake(
+            child,
+            prepared,
+            binding,
+            policy,
+            #[cfg(any(test, feature = "supervisor-test-fixtures"))]
+            None,
+            #[cfg(any(test, feature = "supervisor-test-fixtures"))]
+            None,
+        )
+    }
+
+    fn spawn_and_handshake(
+        mut child: Child,
+        prepared: niralis_discovery::PreparedSessionLaunch,
+        binding: [u8; 32],
+        policy: EffectivePolicyWindow,
+        #[cfg(any(test, feature = "supervisor-test-fixtures"))] fixture_binary: Option<
+            std::path::PathBuf,
+        >,
+        #[cfg(any(test, feature = "supervisor-test-fixtures"))] fixture_probe_binary: Option<
+            std::path::PathBuf,
+        >,
+    ) -> io::Result<Self> {
+        let capture = prepared
+            .owner_recapture_request()
+            .map_err(io::Error::other)?;
+        let permit = prepared.lock_active_authority().map_err(io::Error::other)?;
         let output = child.stdout.take().ok_or_else(rejected)?;
         let mut owner = Self {
             child,
@@ -69,7 +95,9 @@ impl OwnedCapture {
             selection: None,
             attempt: None,
             #[cfg(any(test, feature = "supervisor-test-fixtures"))]
-            fixture_binary: None,
+            fixture_binary,
+            #[cfg(any(test, feature = "supervisor-test-fixtures"))]
+            fixture_probe_binary,
         };
         #[derive(Serialize)]
         struct Capture {
@@ -110,12 +138,22 @@ impl OwnedCapture {
     fn require_label(&self, pid: u32, expected: &str) -> io::Result<()> {
         #[cfg(any(test, feature = "supervisor-test-fixtures"))]
         if let Some(binary) = &self.fixture_binary {
-            if std::fs::read_link(format!("/proc/{pid}/exe"))? != *binary {
-                return Err(rejected());
+            match std::fs::read_link(format!("/proc/{pid}/exe")) {
+                Ok(exe) if exe == *binary => return Ok(()),
+                Ok(_) => return Err(rejected()),
+                // Non-dumpable owner processes deny /proc/pid/exe to non-root
+                // callers; our own spawned child identity was already pinned.
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied && pid == self.child.id() => {
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
             }
-            return Ok(());
         }
         require_label(pid, expected)
+    }
+
+    pub(crate) fn has_started_transfer(&self) -> bool {
+        self.probe.is_some()
     }
 
     pub fn rendezvous(&self, attempt_id: u64) -> crate::ProbeRendezvous {
@@ -205,20 +243,7 @@ fn rejected() -> io::Error {
     )
 }
 
-impl Drop for OwnedCapture {
-    fn drop(&mut self) {
-        drop(self.child.stdin.take());
-        // Best-effort termination is never proof. Only rollback's confirmed
-        // wait and pidfd exit under the policy window can produce a witness.
-        let _ = self.child.kill();
-        let deadline = Instant::now() + Duration::from_millis(50);
-        while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-}
-
 include!("client_transfer.rs");
 
-#[cfg(all(test, feature = "supervisor-test-fixtures"))]
+#[cfg(feature = "supervisor-test-fixtures")]
 include!("client_fixture.rs");

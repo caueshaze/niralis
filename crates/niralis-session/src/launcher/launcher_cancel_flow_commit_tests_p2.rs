@@ -94,7 +94,7 @@ fn retained_probe_capability_keeps_seat_blocked_conservatively() {
     });
     let mut attempt = WorkerAttempt::fixture_sent_capability(Arc::clone(&child));
     let (outcome, result) =
-        abort_attempt_and_rollback_pending(&mut attempt, &mut guard, &state, true);
+        abort_attempt_and_rollback_pending(&mut attempt, &mut guard, &mut None, &state, true);
     assert_eq!(outcome, crate::RecoveryOutcome::Indeterminate);
     assert_eq!(result, Err(SessionError::WorkerRecoveryIncomplete));
     assert!(guard.is_none());

@@ -4,7 +4,6 @@ use super::profile_identity::CaptureIdentity;
 use crate::verified_executable::VerifiedExecutable;
 use crate::{DiscoveryError, LaunchMode, PreparedSessionLaunch};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -15,6 +14,9 @@ pub struct OwnerRecaptureRequest {
     path: PathBuf,
     identity: CaptureIdentity,
     content_digest: [u8; 32],
+    #[cfg(any(test, feature = "test-fixtures"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fixture_strict_root: Option<PathBuf>,
 }
 
 impl PreparedSessionLaunch {
@@ -30,11 +32,21 @@ impl PreparedSessionLaunch {
             .profile
             .as_ref()
             .ok_or(DiscoveryError::SessionSelectionChanged)?;
+        #[cfg(any(test, feature = "test-fixtures"))]
+        let fixture_strict_root = match &self.fixture_capture {
+            None => None,
+            Some(super::profile::FixtureCapture::Strict(root)) => Some(root.clone()),
+            Some(super::profile::FixtureCapture::Permissive(_)) => {
+                return Err(DiscoveryError::SessionSelectionChanged);
+            }
+        };
         Ok(OwnerRecaptureRequest {
             version: 1,
             path: profile.executable.clone(),
             identity: profile.executable_captured_identity.clone(),
             content_digest: profile.executable_digest.bytes,
+            #[cfg(any(test, feature = "test-fixtures"))]
+            fixture_strict_root,
         })
     }
 }
@@ -46,9 +58,25 @@ impl OwnerRecaptureRequest {
         if self.version != 1 || Instant::now() >= deadline {
             return Err(DiscoveryError::SessionSelectionChanged);
         }
+        #[cfg(any(test, feature = "test-fixtures"))]
+        let capture = match &self.fixture_strict_root {
+            Some(root) => super::profile_file::capture_strict_fixture(
+                root,
+                &self.path,
+                256 * 1024 * 1024,
+                true,
+                deadline,
+            )?,
+            None => super::profile_file::capture(&self.path, 256 * 1024 * 1024, true, deadline)?,
+        };
+        #[cfg(not(any(test, feature = "test-fixtures")))]
         let capture = super::profile_file::capture(&self.path, 256 * 1024 * 1024, true, deadline)?;
         let identity = CaptureIdentity::new(&capture.metadata, capture.mount_id);
-        let digest: [u8; 32] = Sha256::digest(&capture.bytes).into();
+        let digest = super::profile::digest(
+            &capture.bytes,
+            super::profile_identity::DigestDomain::Executable,
+        )
+        .bytes;
         if identity != self.identity
             || digest != self.content_digest
             || !capture.intact_at(&self.path)

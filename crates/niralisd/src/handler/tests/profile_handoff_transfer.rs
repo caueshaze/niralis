@@ -139,6 +139,7 @@ fn launcher(env: &Env, mutate: impl FnOnce(&mut WorkerSessionLauncher)) -> Worke
         })
         .unwrap();
     launcher.enable_fixture_direct_probe_capability();
+    launcher.set_fixture_capability_owner_path(t.join("fixture-capability-owner"));
     mutate(&mut launcher);
     launcher.seal_legacy_profile_admission().unwrap();
     launcher
@@ -193,6 +194,10 @@ fn real_selection_bound_to_plan_reaches_launcher_and_probe_with_single_reservati
         "{response:?}"
     );
     assert_eq!(state.phase(), AttemptCancelPhase::Committed);
+    assert_eq!(
+        state.request_cancel(),
+        niralis_session::CancellationRequest::RejectedCommitted
+    );
     // One reservation only: the seat is held by the running session, and the
     // arbiter did not create a second admission for the launcher.
     assert!(!launcher.fixture_reserve_traditional("seat0", "second-authority"));

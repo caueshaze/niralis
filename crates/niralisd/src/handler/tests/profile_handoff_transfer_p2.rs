@@ -46,7 +46,7 @@ fn lost_registration_reply_retains_the_single_reservation() {
 }
 
 #[test]
-fn cancel_after_transfer_before_registration_is_indeterminate_and_retained() {
+fn cancel_after_transfer_before_registration_rolls_back_and_frees_seat() {
     let env = strict_env();
     let launcher = launcher(&env, |_| {});
     let (tx, rx) = std::sync::mpsc::channel::<niralis_session::AttemptCancelState>();
@@ -63,8 +63,41 @@ fn cancel_after_transfer_before_registration_is_indeterminate_and_retained() {
     let (response, state) = run(&env, &launcher, true, |s| tx.send(s.clone()).unwrap());
     assert!(!matches!(response, NiralisResponse::LoginOk { .. }));
     assert_ne!(state.phase(), AttemptCancelPhase::Committed);
+    assert_eq!(state.phase(), AttemptCancelPhase::RecoveryCompleted);
+    assert!(launcher.fixture_reserve_traditional("seat0", "after-cancel-rollback"));
+}
+
+#[test]
+fn cancel_after_transfer_before_started_rolls_back_and_frees_seat() {
+    let env = strict_env();
+    let launcher = launcher(&env, |_| {});
+    let (tx, rx) = std::sync::mpsc::channel::<niralis_session::AttemptCancelState>();
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(rx));
+    let hook_slot = slot.clone();
+    launcher.fixture_on_after_transfer(Box::new(move || {
+        let state = hook_slot
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        state.request_cancel();
+    }));
+    let (response, state) = run(&env, &launcher, true, |s| tx.send(s.clone()).unwrap());
+    assert!(!matches!(response, NiralisResponse::LoginOk { .. }));
+    assert_ne!(state.phase(), AttemptCancelPhase::Committed);
+    assert_eq!(state.phase(), AttemptCancelPhase::RecoveryCompleted);
+    assert!(launcher.fixture_reserve_traditional("seat0", "after-transfer-cancel"));
+}
+
+#[test]
+fn mismatch_registration_after_commit_retains_the_single_reservation() {
+    let env = strict_env();
+    let launcher = launcher(&env, |l| l.fixture_mismatch_registration());
+    let (response, state) = run(&env, &launcher, true, |_| {});
+    assert!(!matches!(response, NiralisResponse::LoginOk { .. }));
+    assert_ne!(state.phase(), AttemptCancelPhase::Committed);
     assert_ne!(state.phase(), AttemptCancelPhase::RecoveryCompleted);
-    assert!(!launcher.fixture_reserve_traditional("seat0", "after-cancel-window"));
+    assert!(!launcher.fixture_reserve_traditional("seat0", "after-mismatch-reg"));
 }
 
 #[test]

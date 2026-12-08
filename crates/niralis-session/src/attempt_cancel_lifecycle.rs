@@ -5,6 +5,7 @@ impl AttemptCancelState {
             .lock()
             .map_err(|_| AttemptCancelError::Terminal)?;
         if x.pending_executable.is_some()
+            || x.pending_owner_selection.is_some()
             || x.arbiter_reservation_active
             || x.remote_executable_unconfirmed
             || terminal(x.phase)
@@ -48,7 +49,12 @@ impl AttemptCancelState {
             .inner
             .lock()
             .map_err(|_| AttemptCancelError::Terminal)?;
-        if x.pending_executable.is_some() || x.operation.is_some() || x.arbiter_reservation_active || x.remote_executable_unconfirmed {
+        if x.pending_executable.is_some()
+            || x.pending_owner_selection.is_some()
+            || x.operation.is_some()
+            || x.arbiter_reservation_active
+            || x.remote_executable_unconfirmed
+        {
             return Err(AttemptCancelError::InvalidTransition);
         }
         if terminal(x.phase) || x.phase == AttemptCancelPhase::CommitAuthorized {
@@ -78,34 +84,14 @@ impl AttemptCancelState {
     /// transferred capability uncertain until the supervisor owns the session.
     #[cfg(feature = "supervisor-test-fixtures")]
     pub(crate) fn begin_fixture_probe_commit(&self) -> Result<(), AttemptCancelError> {
-        let mut x = self.inner.lock().map_err(|_| AttemptCancelError::Terminal)?;
-        if x.pending_executable.is_some() || x.operation.is_some() || x.arbiter_reservation_active
-            || !x.remote_executable_unconfirmed || !x.direct_executable_unconfirmed
-            || !matches!(x.phase, AttemptCancelPhase::PreAdmission | AttemptCancelPhase::PayloadPreparationInFlight)
-        {
-            return Err(AttemptCancelError::InvalidTransition);
-        }
-        x.worker_abort = None;
-        x.pam_abort = None;
-        x.phase = AttemptCancelPhase::CommitAuthorized;
-        Ok(())
+        self.begin_owned_probe_commit()
     }
 
     /// Called only after successful supervisor registration; it transfers
     /// lifecycle responsibility, and is not a proof of global FD disposal.
     #[cfg(feature = "supervisor-test-fixtures")]
     pub(crate) fn complete_fixture_probe_commit(&self) -> Result<(), AttemptCancelError> {
-        let mut x = self.inner.lock().map_err(|_| AttemptCancelError::Terminal)?;
-        if x.operation.is_some() || x.pending_executable.is_some()
-            || !x.remote_executable_unconfirmed || !x.direct_executable_unconfirmed
-            || x.phase != AttemptCancelPhase::CommitAuthorized
-        {
-            return Err(AttemptCancelError::InvalidTransition);
-        }
-        x.remote_executable_unconfirmed = false;
-        x.direct_executable_unconfirmed = false;
-        x.phase = AttemptCancelPhase::Committed;
-        Ok(())
+        self.complete_owned_probe_commit()
     }
 
     pub fn complete_commit(&self) -> Result<(), AttemptCancelError> {

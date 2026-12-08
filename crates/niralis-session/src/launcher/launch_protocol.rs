@@ -10,9 +10,10 @@ impl WorkerSessionLauncher {
         transaction_generation: u64,
         transaction_attempt_id: u64,
         conversation: Option<std::sync::Arc<dyn crate::PamConversationTransport>>,
-        mut pam_authority: Option<&mut crate::PamConversationAuthority>,
         cancel: &crate::AttemptCancelState,
         allow_fixture_direct_probe: bool,
+        owned_capture: &mut Option<crate::i1c_owner::OwnedCapture>,
+        pending_guard: &mut Option<PendingSupervisorGuard>,
     ) -> Result<
         (
             Result<crate::WorkerEnvelope<WorkerResponse>, SessionError>,
@@ -87,7 +88,7 @@ impl WorkerSessionLauncher {
                     // Preparation is only a request to enter the rendezvous phase.
                     // record_prepared_scope must succeed before it can be sent;
                     // it does not authorize the subsequent ACK or CommitExec.
-                    if attempt.has_direct_probe() {
+                    if attempt.has_direct_probe() || owned_capture.is_some() {
                         if cancel.is_cancellation_requested() {
                             break Err(SessionError::LoginCancelled);
                         }
@@ -109,11 +110,22 @@ impl WorkerSessionLauncher {
                     // The listener cannot be used until record_prepared_scope
                     // completed. No ACK is sent on missing/invalid peer or
                     // while the capability confirmation is not implemented.
-                    if let Err(error) = attempt.gate_direct_probe_after_scope(session_pid, scope_identity.expected_uid, deadline, cancel, allow_fixture_direct_probe, || {
-                        self.supervisor.revalidate_prepared_scope(
-                            seat, &worker_id, (worker_pid, session_pid, transaction_attempt_id), scope_identity.clone(), registration_nonce.clone(),
-                        )
-                    }) {
+                    if let Err(error) = dispatch_probe_transfer_after_scope(
+                        attempt,
+                        &self.supervisor,
+                        owned_capture,
+                        pending_guard,
+                        cancel,
+                        seat,
+                        &worker_id,
+                        worker_pid,
+                        session_pid,
+                        transaction_attempt_id,
+                        &scope_identity,
+                        &registration_nonce,
+                        deadline,
+                        allow_fixture_direct_probe,
+                    ) {
                         break Err(error);
                     }
                     #[cfg(feature = "supervisor-test-fixtures")]
@@ -156,10 +168,14 @@ impl WorkerSessionLauncher {
                     if !matches!(phase, PendingLaunchPhase::Preparing) {
                         break Err(SessionError::WorkerProtocolFailed);
                     }
+                    let pam_authority = pending_guard
+                        .as_mut()
+                        .and_then(|guard| guard.transaction.as_mut())
+                        .and_then(|transaction| transaction.conversation_mut());
                     if let Err(error) = forward_pam_prompt(
                         attempt, event_worker_id, expected_worker_pid, transaction, prompt,
                         &worker_id, worker_pid, seat, transaction_generation, transaction_attempt_id,
-                        deadline, conversation.as_ref(), pam_authority.as_deref_mut(), cancel,
+                        deadline, conversation.as_ref(), pam_authority, cancel,
                     ) {
                         break Err(error);
                     }
@@ -230,18 +246,4 @@ impl WorkerSessionLauncher {
     }
 }
 
-fn valid_transaction(
-    identity: &crate::WorkerTransactionIdentity,
-    worker_id: &str,
-    seat: &str,
-    generation: u64,
-    attempt_id: u64,
-    stage: &str,
-) -> bool {
-    identity.transaction_id == worker_id
-        && identity.lifecycle_id == worker_id
-        && identity.admission_attempt_id == attempt_id
-        && identity.seat == seat
-        && identity.seat_generation == generation
-        && identity.stage == stage
-}
+include!("launch_protocol_p2.rs");

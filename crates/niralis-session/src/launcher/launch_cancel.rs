@@ -161,9 +161,12 @@ fn kill_and_finish_attempt(attempt: &mut WorkerAttempt) {
 fn finish_capability_or_retain(
     attempt: &mut WorkerAttempt,
     pending_guard: &mut Option<PendingSupervisorGuard>,
+    owned_capture: &mut Option<crate::i1c_owner::OwnedCapture>,
     cancel: &crate::AttemptCancelState,
 ) -> Result<(), SessionError> {
     kill_and_finish_attempt(attempt);
+    let lease = pending_guard.as_mut().and_then(|guard| guard.pending_lease_mut());
+    supervisor_loop::owned_disposal::rollback_owned_capture_if_unconfirmed(owned_capture, lease, cancel);
     if !cancel.remote_executable_unconfirmed() {
         return Ok(());
     }
@@ -178,10 +181,11 @@ fn finish_capability_or_retain(
 fn abort_attempt_and_rollback_pending(
     attempt: &mut WorkerAttempt,
     pending_guard: &mut Option<PendingSupervisorGuard>,
+    owned_capture: &mut Option<crate::i1c_owner::OwnedCapture>,
     cancel: &crate::AttemptCancelState,
     cancelled: bool,
 ) -> (crate::RecoveryOutcome, Result<(), SessionError>) {
-    if finish_capability_or_retain(attempt, pending_guard, cancel).is_err() {
+    if finish_capability_or_retain(attempt, pending_guard, owned_capture, cancel).is_err() {
         return (
             crate::RecoveryOutcome::Indeterminate,
             Err(SessionError::WorkerRecoveryIncomplete),
@@ -219,9 +223,10 @@ fn abort_spawned_reserved_attempt(
 fn abort_non_started_attempt(
     attempt: &mut WorkerAttempt,
     pending_guard: &mut Option<PendingSupervisorGuard>,
+    owned_capture: &mut Option<crate::i1c_owner::OwnedCapture>,
     cancel: &crate::AttemptCancelState,
 ) -> SessionError {
-    if finish_capability_or_retain(attempt, pending_guard, cancel).is_err() {
+    if finish_capability_or_retain(attempt, pending_guard, owned_capture, cancel).is_err() {
         return SessionError::WorkerRecoveryIncomplete;
     }
     if pending_guard.is_some() {

@@ -226,7 +226,7 @@ impl WorkerSessionLauncher {
         let allow_fixture_direct_probe = self.fixture_allow_direct_probe_capability;
         #[cfg(not(feature = "supervisor-test-fixtures"))]
         let allow_fixture_direct_probe = false;
-        if requires_pending_lifecycle {
+        let mut owned_capture = if requires_pending_lifecycle {
             if let WorkerRequest::PamSession(request) = &mut request {
                 *request.transaction = crate::WorkerTransactionIdentity {
                     transaction_id: worker_id.clone(),
@@ -247,11 +247,79 @@ impl WorkerSessionLauncher {
                         err
                     });
                 }
-                if requires_profile_capability {
-                    request.expected_verity = cancel.pending_executable_verity_digest();
+                if requires_profile_capability && cancel.has_any_owner_selection() {
+                    if cancel.is_cancellation_requested() {
+                        let outcome = rollback_reserved_seat(&mut seat_reservation, &cancel, true);
+                        return Err(map_cancel_recovery_error(outcome));
+                    }
+                    let Some(prepared) = cancel.take_pending_owner_selection() else {
+                        let outcome = rollback_reserved_seat(&mut seat_reservation, &cancel, false);
+                        return Err(if matches!(outcome, crate::RecoveryOutcome::Indeterminate) {
+                            SessionError::WorkerRecoveryIncomplete
+                        } else {
+                            SessionError::WorkerProtocolFailed
+                        });
+                    };
+                    let binding = match crate::capability_transport::worker_binding(request) {
+                        Ok(binding) => binding,
+                        Err(_) => {
+                            let outcome = rollback_reserved_seat(&mut seat_reservation, &cancel, false);
+                            return Err(if matches!(outcome, crate::RecoveryOutcome::Indeterminate) {
+                                SessionError::WorkerRecoveryIncomplete
+                            } else {
+                                SessionError::WorkerProtocolFailed
+                            });
+                        }
+                    };
+                    #[cfg(feature = "supervisor-test-fixtures")]
+                    let owner_res = if allow_fixture_direct_probe {
+                        crate::i1c_owner::OwnedCapture::fixture_spawn_prepared(
+                            &self.capability_owner_path,
+                            &self.session_probe_path,
+                            prepared,
+                            binding,
+                        )
+                    } else {
+                        crate::i1c_owner::OwnedCapture::spawn(
+                            &self.capability_owner_path,
+                            prepared,
+                            binding,
+                        )
+                    };
+                    #[cfg(not(feature = "supervisor-test-fixtures"))]
+                    let owner_res = crate::i1c_owner::OwnedCapture::spawn(
+                        &self.capability_owner_path,
+                        prepared,
+                        binding,
+                    );
+                    match owner_res {
+                        Ok(owner) => {
+                            request.probe_rendezvous = Some(owner.rendezvous(transaction_attempt_id));
+                            request.expected_verity = Some(owner.verity_digest());
+                            Some(owner)
+                        }
+                        Err(_) => {
+                            let cancelled = cancel.is_cancellation_requested();
+                            let outcome = rollback_reserved_seat(&mut seat_reservation, &cancel, cancelled);
+                            return Err(if cancelled {
+                                map_cancel_recovery_error(outcome)
+                            } else {
+                                SessionError::WorkerRecoveryIncomplete
+                            });
+                        }
+                    }
+                } else {
+                    if requires_profile_capability {
+                        request.expected_verity = cancel.pending_executable_verity_digest();
+                    }
+                    None
                 }
+            } else {
+                None
             }
-        }
+        } else {
+            None
+        };
         let connection_binding = match &request {
             WorkerRequest::PamSession(request) => request.connection.clone(),
             WorkerRequest::PrepareSession { .. } => None,
@@ -333,7 +401,7 @@ impl WorkerSessionLauncher {
                         true,
                     ));
                 }
-                return Err(abort_non_started_attempt(&mut attempt, &mut None, &cancel));
+                return Err(abort_non_started_attempt(&mut attempt, &mut None, &mut None, &cancel));
             }
             Ok(_) => {}
         }
@@ -523,7 +591,12 @@ impl WorkerSessionLauncher {
             if cancel.complete_operation(pending_op, true).is_err()
                 || cancel.is_cancellation_requested()
             {
-                return Err(abort_non_started_attempt(&mut attempt, &mut guard, &cancel));
+                return Err(abort_non_started_attempt(
+                    &mut attempt,
+                    &mut guard,
+                    &mut owned_capture,
+                    &cancel,
+                ));
             }
             guard
         } else {
@@ -533,6 +606,7 @@ impl WorkerSessionLauncher {
             return Err(abort_non_started_attempt(
                 &mut attempt,
                 &mut pending_guard,
+                &mut owned_capture,
                 &cancel,
             ));
         }
@@ -541,16 +615,19 @@ impl WorkerSessionLauncher {
             return Err(abort_non_started_attempt(
                 &mut attempt,
                 &mut pending_guard,
+                &mut owned_capture,
                 &cancel,
             ));
         }
         if requires_profile_capability && !allow_fixture_direct_probe {
             // Operational profile execution stays fail-closed here: abort the
             // unstarted attempt cleanly and roll back without sending an FD.
+            drop(owned_capture.take());
             let cancelled = cancel.is_cancellation_requested();
             let (outcome, recovery) = abort_attempt_and_rollback_pending(
                 &mut attempt,
                 &mut pending_guard,
+                &mut owned_capture,
                 &cancel,
                 cancelled,
             );
@@ -563,10 +640,6 @@ impl WorkerSessionLauncher {
                 SessionError::WorkerRecoveryIncomplete
             });
         }
-        let pam_authority = pending_guard
-            .as_mut()
-            .and_then(|guard| guard.transaction.as_mut())
-            .and_then(|transaction| transaction.conversation_mut());
         let (response_result, phase) = match self.wait_launch_response(
             &mut attempt,
             deadline,
@@ -576,9 +649,10 @@ impl WorkerSessionLauncher {
             transaction_generation,
             transaction_attempt_id,
             conversation,
-            pam_authority,
             &cancel,
             allow_fixture_direct_probe,
+            &mut owned_capture,
+            &mut pending_guard,
         ) {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -588,6 +662,7 @@ impl WorkerSessionLauncher {
                 let (outcome, recovery) = abort_attempt_and_rollback_pending(
                     &mut attempt,
                     &mut pending_guard,
+                    &mut owned_capture,
                     &cancel,
                     cancelled,
                 );
@@ -677,6 +752,7 @@ impl WorkerSessionLauncher {
                     let (outcome, _) = abort_attempt_and_rollback_pending(
                         &mut attempt,
                         &mut pending_guard,
+                        &mut owned_capture,
                         &cancel,
                         cancelled,
                     );
@@ -697,25 +773,36 @@ impl WorkerSessionLauncher {
                 )) => {
                     #[cfg(any(test, feature = "supervisor-test-fixtures"))]
                     fire_cancel_hook(&self.test_cancel_hooks.pre_commit);
+                    let using_owned_capture = owned_capture.is_some();
                     #[cfg(feature = "supervisor-test-fixtures")]
-                    let commit_result = if requires_profile_capability && allow_fixture_direct_probe {
+                    let commit_result = if using_owned_capture {
+                        cancel.begin_owned_probe_commit()
+                    } else if requires_profile_capability && allow_fixture_direct_probe {
                         cancel.begin_fixture_probe_commit()
                     } else {
                         cancel.begin_commit()
                     };
                     #[cfg(not(feature = "supervisor-test-fixtures"))]
-                    let commit_result = cancel.begin_commit();
+                    let commit_result = if using_owned_capture {
+                        cancel.begin_owned_probe_commit()
+                    } else {
+                        cancel.begin_commit()
+                    };
                     if commit_result.is_err() {
                         return Err(abort_non_started_attempt(
                             &mut attempt,
                             &mut pending_guard,
+                            &mut owned_capture,
                             &cancel,
                         ));
                     }
+                    // CommitAuthorized is irrevocable; never roll back owned_capture after it.
+                    let _ = owned_capture.take();
                     if let Err(error) = consume_pending_conversation(&mut pending_guard) {
                         let (outcome, _) = abort_attempt_and_rollback_pending(
                             &mut attempt,
                             &mut pending_guard,
+                            &mut owned_capture,
                             &cancel,
                             false,
                         );
@@ -776,13 +863,19 @@ impl WorkerSessionLauncher {
                             pending_guard.take();
                             attempt.retain_by_supervisor();
                             #[cfg(feature = "supervisor-test-fixtures")]
-                            let completion = if requires_profile_capability && allow_fixture_direct_probe {
+                            let completion = if using_owned_capture {
+                                cancel.complete_owned_probe_commit()
+                            } else if requires_profile_capability && allow_fixture_direct_probe {
                                 cancel.complete_fixture_probe_commit()
                             } else {
                                 cancel.complete_commit()
                             };
                             #[cfg(not(feature = "supervisor-test-fixtures"))]
-                            let completion = cancel.complete_commit();
+                            let completion = if using_owned_capture {
+                                cancel.complete_owned_probe_commit()
+                            } else {
+                                cancel.complete_commit()
+                            };
                             if completion.is_err() {
                                 return Err(SessionError::WorkerRecoveryIncomplete);
                             }
@@ -822,8 +915,13 @@ impl WorkerSessionLauncher {
         attempt.finish();
         if cancelled_before_wait || cancel.is_cancellation_requested() {
             if pending_guard.is_some() {
-                let (outcome, _) =
-                    abort_attempt_and_rollback_pending(&mut attempt, &mut pending_guard, &cancel, true);
+                let (outcome, _) = abort_attempt_and_rollback_pending(
+                    &mut attempt,
+                    &mut pending_guard,
+                    &mut owned_capture,
+                    &cancel,
+                    true,
+                );
                 return Err(map_cancel_recovery_error(outcome));
             }
             let _ = cancel.begin_recovery();
@@ -833,8 +931,13 @@ impl WorkerSessionLauncher {
 
         if response_result.is_err() || status_result.is_err() {
             if pending_guard.is_some() {
-                let (outcome, recovery) =
-                    abort_attempt_and_rollback_pending(&mut attempt, &mut pending_guard, &cancel, false);
+                let (outcome, recovery) = abort_attempt_and_rollback_pending(
+                    &mut attempt,
+                    &mut pending_guard,
+                    &mut owned_capture,
+                    &cancel,
+                    false,
+                );
                 return Err(
                     if recovery.is_ok() && !matches!(outcome, crate::RecoveryOutcome::Indeterminate) {
                         SessionError::WorkerDiedAndWasRecovered
@@ -852,8 +955,13 @@ impl WorkerSessionLauncher {
         if !writer_failed {
             if let Err(error) = writer_result {
                 if pending_guard.is_some() {
-                    let (outcome, recovery) =
-                        abort_attempt_and_rollback_pending(&mut attempt, &mut pending_guard, &cancel, false);
+                    let (outcome, recovery) = abort_attempt_and_rollback_pending(
+                        &mut attempt,
+                        &mut pending_guard,
+                        &mut owned_capture,
+                        &cancel,
+                        false,
+                    );
                     return Err(
                         if recovery.is_ok() && !matches!(outcome, crate::RecoveryOutcome::Indeterminate) {
                             error
@@ -873,7 +981,11 @@ impl WorkerSessionLauncher {
         // transferred descriptor and all queued copies have been discarded.
         if cancel.remote_executable_unconfirmed() {
             let _ = abort_attempt_and_rollback_pending(
-                &mut attempt, &mut pending_guard, &cancel, cancel.is_cancellation_requested(),
+                &mut attempt,
+                &mut pending_guard,
+                &mut owned_capture,
+                &cancel,
+                cancel.is_cancellation_requested(),
             );
             return Err(SessionError::WorkerRecoveryIncomplete);
         }

@@ -169,14 +169,16 @@ impl AttemptCancelState {
             let executable_digest = pending.verity_digest;
             drop(pending);
             x.unsent_executable_disposed_digest = None;
-            x.executable_capture_disallowed = true;
+            x.pending_owner_selection.take();
+        x.executable_capture_disallowed = true;
             return Ok(LocalExecutableDisposalProof {
                 identity: self.identity,
                 executable_digest,
             });
         }
         if let Some(executable_digest) = x.unsent_executable_disposed_digest.take() {
-            x.executable_capture_disallowed = true;
+            x.pending_owner_selection.take();
+        x.executable_capture_disallowed = true;
             return Ok(LocalExecutableDisposalProof {
                 identity: self.identity,
                 executable_digest,
@@ -204,6 +206,7 @@ impl AttemptCancelState {
         {
             return Err(AttemptCancelError::InvalidTransition);
         }
+        x.pending_owner_selection.take();
         x.executable_capture_disallowed = true;
         Ok(NoExecutableCapturedProof {
             identity: self.identity,

@@ -91,10 +91,13 @@ impl AttemptCancelState {
             if terminal(x.phase) || is_cancel_active(x.phase) || x.operation.is_some() {
                 return false;
             }
-            let Some(pending) = x.pending_executable.as_ref().filter(|p| !p.sent) else {
-                return false;
-            };
-            let Some(selection) = pending.selection.clone() else {
+            let Some(selection) = x
+                .pending_executable
+                .as_ref()
+                .filter(|p| !p.sent)
+                .and_then(|p| p.selection.clone())
+                .or_else(|| x.pending_owner_selection.clone())
+            else {
                 return false;
             };
             selection
@@ -127,8 +130,10 @@ impl AttemptCancelState {
         !terminal(x.phase)
             && !is_cancel_active(x.phase)
             && x.operation.is_none()
-            && x.pending_executable
+            && (x
+                .pending_executable
                 .as_ref()
                 .is_some_and(|p| !p.sent && p.selection.as_ref() == Some(&selection))
+                || x.pending_owner_selection.as_ref() == Some(&selection))
     }
 }

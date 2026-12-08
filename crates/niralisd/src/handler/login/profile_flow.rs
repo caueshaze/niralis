@@ -32,6 +32,10 @@ enum CaptureResult {
         niralis_discovery::verified_executable::PreparedVerifiedExecutable,
         niralis_protocol::SessionInfo,
     ),
+    OwnerSelection(
+        Box<niralis_discovery::PreparedSessionLaunch>,
+        niralis_protocol::SessionInfo,
+    ),
     Indeterminate,
 }
 
@@ -127,12 +131,23 @@ where
         return retain(state);
     };
     let mut ticket = Some(ticket);
+    let use_owner_transfer = handler.profile_supervisor.launch_transfer_enabled();
     let result = ticket.as_ref().expect("ticket").run_scoped(|| {
         match handler
             .session_directory
             .resolve_session_launch(session, mode)
         {
             Ok(Some(resolved)) => match resolved.payload {
+                PreparedLaunchPayload::TrustedProfile {
+                    prepared_launch,
+                    session: session_info,
+                } if use_owner_transfer => {
+                    if prepared_launch.owner_recapture_request().is_ok() {
+                        CaptureResult::OwnerSelection(Box::new(prepared_launch), session_info)
+                    } else {
+                        CaptureResult::NoCapture
+                    }
+                }
                 PreparedLaunchPayload::TrustedProfile {
                     prepared_launch,
                     session: session_info,
@@ -154,6 +169,23 @@ where
         CaptureResult::Indeterminate => return retain(state),
         CaptureResult::NoCapture => {
             let _ = state.complete_operation(operation, false);
+            state
+                .prove_no_captured_executable_for_rollback(identity)
+                .map(|proof| ProfileRollbackDisposalProof::PostIntentNoCapture { proof })
+        }
+        CaptureResult::OwnerSelection(selection, session_info) => {
+            let selection = *selection;
+            if state
+                .complete_prepared_owner_selection(operation, selection.clone())
+                .is_err()
+            {
+                return retain(state);
+            }
+            let owned = ticket.take().expect("ticket");
+            match transfer_to_launcher(handler, request, state, session_info, selection, owned) {
+                Transfer::Done(response) => return response,
+                Transfer::Fallback(owned) => ticket = Some(owned),
+            }
             state
                 .prove_no_captured_executable_for_rollback(identity)
                 .map(|proof| ProfileRollbackDisposalProof::PostIntentNoCapture { proof })
