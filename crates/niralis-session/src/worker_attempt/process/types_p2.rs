@@ -109,7 +109,8 @@ impl WorkerAttempt {
     ) -> Result<Self, SessionError> {
         let direct_probe = match &request {
             WorkerRequest::PamSession(pam)
-                if pam.expected_launch_mode == crate::SessionExecPlanMode::TrustedProfile =>
+                if pam.expected_launch_mode == crate::SessionExecPlanMode::TrustedProfile
+                    && pam.probe_rendezvous.is_none() =>
             {
                 let binding = crate::capability_transport::worker_binding(pam)
                     .map_err(|_| SessionError::WorkerProtocolFailed)?;

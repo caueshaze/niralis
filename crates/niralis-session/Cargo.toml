@@ -6,7 +6,7 @@ version.workspace = true
 
 [features]
 integration-test-control = []
-supervisor-test-fixtures = ["integration-test-control"]
+supervisor-test-fixtures = ["integration-test-control", "niralis-discovery/test-fixtures"]
 systemd-integration-tests = []
 vt-integration-tests = []
 

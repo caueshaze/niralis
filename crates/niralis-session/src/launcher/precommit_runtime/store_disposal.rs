@@ -6,12 +6,14 @@ impl PreCommitRuntimeStore {
         attempt: crate::attempt_cancel::AttemptCancelIdentity,
         transfer: CapabilityDisposalBinding,
     ) -> io::Result<PreCommitRuntimeBinding> {
+        let Some(request) = binding.record.profile_request.as_ref() else {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "disposal authority unavailable"));
+        };
         if !binding.record.capability_attempt
-            || binding.record.profile_request.is_none()
             || binding.record.handoff_committed
             || binding.record.worker_pid.is_none()
             || attempt.request_id == 0
-            || attempt.attempt_id != binding.record.admission_attempt_id
+            || attempt.attempt_id != request.attempt
             || transfer.binding() == [0; 32]
             || transfer.verity_digest() == [0; 32]
             || transfer.probe_pid() == 0
@@ -45,7 +47,7 @@ impl PreCommitRuntimeStore {
             || binding.record.disposal_transfer.is_none_or(|transfer| {
                 !transfer.matches(proof.binding(), proof.verity_digest(), proof.probe_pid())
             })
-            || proof.attempt().attempt_id != binding.record.admission_attempt_id
+            || proof.attempt().attempt_id != request.attempt
             || proof.scope() != request
             || proof.binding() == [0; 32]
             || proof.verity_digest() == [0; 32]
@@ -92,8 +94,7 @@ impl PreCommitRuntimeStore {
                     && record.disposal_transfer.is_some_and(|transfer| {
                         transfer.matches(proof.binding, proof.verity_digest, proof.probe_pid)
                     })
-                    && proof.attempt_id == record.admission_attempt_id
-                    && proof.scope.attempt == proof.attempt_id
+                    && proof.attempt_id == proof.scope.attempt
                     && proof.scope.seat == record.seat
                     && proof.scope.lifecycle == record.lifecycle_id
                     && proof.scope.generation.wrapping_add(1) == record.seat_generation
@@ -137,7 +138,6 @@ pub(super) fn disposal_record_invalid(record: &PreCommitRuntimeRecord) -> bool {
                     !transfer.matches(proof.binding, proof.verity_digest, proof.probe_pid)
                 })
                 || proof.attempt_id == 0
-                || proof.attempt_id != record.admission_attempt_id
                 || scope != Some(&proof.scope)
                 || proof.scope.attempt != proof.attempt_id
                 || proof.scope.seat != record.seat

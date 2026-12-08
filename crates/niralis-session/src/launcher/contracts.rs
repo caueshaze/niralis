@@ -35,6 +35,7 @@ pub struct WorkerSessionLauncher {
     worker_path: PathBuf,
     session_child_path: PathBuf,
     session_probe_path: PathBuf,
+    capability_owner_path: PathBuf,
     timeout: Duration,
     worker_environment: Vec<(String, String)>,
     supervisor: Arc<WorkerSupervisor>,

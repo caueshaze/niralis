@@ -96,6 +96,7 @@ impl WorkerSessionLauncher {
             worker_path,
             session_child_path,
             session_probe_path,
+            capability_owner_path: PathBuf::from("/usr/libexec/niralis-capability-owner"),
             timeout,
             worker_environment,
             supervisor: Arc::new(WorkerSupervisor::new()),
@@ -147,6 +148,7 @@ impl WorkerSessionLauncher {
             worker_path,
             session_child_path,
             session_probe_path,
+            capability_owner_path: PathBuf::from("/usr/libexec/niralis-capability-owner"),
             timeout,
             worker_environment,
             supervisor: Arc::new(WorkerSupervisor::new_with_persistent_ledger(
@@ -226,6 +228,7 @@ impl WorkerSessionLauncher {
             worker_path,
             session_child_path,
             session_probe_path,
+            capability_owner_path: PathBuf::from("/usr/libexec/niralis-capability-owner"),
             timeout,
             worker_environment,
             supervisor: Arc::new(

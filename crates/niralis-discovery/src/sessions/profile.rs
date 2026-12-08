@@ -123,7 +123,7 @@ pub(super) fn is_valid_profile_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
-fn digest(bytes: &[u8], domain: DigestDomain) -> Sha256Digest {
+pub(in crate::sessions) fn digest(bytes: &[u8], domain: DigestDomain) -> Sha256Digest {
     let tag: &[u8] = match domain {
         DigestDomain::Profile => b"niralis:i1a:profile:sha256:v1\0",
         DigestDomain::Executable => b"niralis:i1a:executable:sha256:v1\0",

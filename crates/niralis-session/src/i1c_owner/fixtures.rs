@@ -22,6 +22,13 @@ pub fn run_fixture() -> io::Result<()> {
             }
             Ok(())
         }
+        Some("capture") => {
+            bootstrap::sanitize()?;
+            let bootstrap = bootstrap::Bootstrap {
+                policy: EffectivePolicyWindow::fixture(),
+            };
+            runtime::run(bootstrap)
+        }
         Some("owner") => {
             let path = args.get(2).ok_or_else(|| io::Error::other("path"))?.clone();
             // Descriptors are removed before the executable is opened here.

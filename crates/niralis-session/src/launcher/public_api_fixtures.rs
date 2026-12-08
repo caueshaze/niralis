@@ -16,6 +16,11 @@ impl WorkerSessionLauncher {
     }
 
     #[cfg(feature = "supervisor-test-fixtures")]
+    pub fn set_fixture_capability_owner_path(&mut self, path: PathBuf) {
+        self.capability_owner_path = path;
+    }
+
+    #[cfg(feature = "supervisor-test-fixtures")]
     pub fn fixture_drop_registration_reply(&mut self) {
         self.worker_environment.push(("NIRALIS_TEST_DROP_REGISTER_REPLY".into(), "1".into()));
     }
@@ -104,6 +109,7 @@ impl WorkerSessionLauncher {
             worker_path,
             session_child_path,
             session_probe_path,
+            capability_owner_path: PathBuf::from("/usr/libexec/niralis-capability-owner"),
             timeout,
             worker_environment,
             supervisor: Arc::new(WorkerSupervisor::new_with_persistent_ledger(
@@ -156,6 +162,7 @@ impl WorkerSessionLauncher {
             worker_path,
             session_child_path,
             session_probe_path,
+            capability_owner_path: PathBuf::from("/usr/libexec/niralis-capability-owner"),
             timeout,
             worker_environment,
             supervisor: Arc::new(WorkerSupervisor::new_with_persistent_ledger_fixture(provider, ledger, discover_fixture_seat)),

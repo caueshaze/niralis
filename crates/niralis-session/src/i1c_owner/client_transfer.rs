@@ -1,3 +1,16 @@
+impl Drop for OwnedCapture {
+    fn drop(&mut self) {
+        drop(self.child.stdin.take());
+        // Best-effort termination is never proof. Only rollback's confirmed
+        // wait and pidfd exit under the policy window can produce a witness.
+        let _ = self.child.kill();
+        let deadline = Instant::now() + Duration::from_millis(50);
+        while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
 impl OwnedCapture {
     /// Called only after the sole arbiter durably marks this exact transfer.
     /// The callback cannot receive or export a descriptor: it sees only binding.
@@ -21,7 +34,7 @@ impl OwnedCapture {
         if raw < 0 {return Err(io::Error::last_os_error());}
         let pidfd = unsafe {OwnedFd::from_raw_fd(raw as i32)};
         require_live(&pidfd)?;
-        self.require_label(pid,"niralis_i1c_probe_t")?;
+        require_probe_label(self, pid, "niralis_i1c_probe_t")?;
         require_live(&pidfd)?;
         self.policy.check()?;
         // No byte authorizing send has left the parent yet.
@@ -79,6 +92,21 @@ impl OwnedCapture {
             exact_probe_and_carriers_terminated:true,no_export_invariant_held:true,
         }.prove().map_err(|_| rejected())
     }
+}
+
+fn require_probe_label(_owner: &OwnedCapture, pid: u32, expected: &str) -> io::Result<()> {
+    #[cfg(any(test, feature = "supervisor-test-fixtures"))]
+    if let Some(binary) = _owner
+        .fixture_probe_binary
+        .as_ref()
+        .or(_owner.fixture_binary.as_ref())
+    {
+        if std::fs::read_link(format!("/proc/{pid}/exe"))? != *binary {
+            return Err(rejected());
+        }
+        return Ok(());
+    }
+    require_label(pid, expected)
 }
 
 fn require_live(pidfd:&OwnedFd) -> io::Result<()> {

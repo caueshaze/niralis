@@ -116,7 +116,7 @@ impl AttemptCancelState {
         }
         if x.phase != AttemptCancelPhase::PreAdmission
             || x.operation.is_some()
-            || x.pending_executable.is_none()
+            || (x.pending_executable.is_none() && x.pending_owner_selection.is_none())
         {
             return Err(AttemptCancelError::InvalidTransition);
         }
