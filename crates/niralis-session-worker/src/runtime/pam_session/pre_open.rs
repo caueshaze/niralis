@@ -1,5 +1,8 @@
 {
-    let plan_valid = fixture_aware_plan_valid(&launch_plan);
+    let has_owned_capability = probe_rendezvous.is_some()
+        && expected_verity.is_some()
+        && !control_path.as_os_str().is_empty();
+    let plan_valid = fixture_aware_plan_valid(&launch_plan, has_owned_capability);
     if launch_plan.validate_for_expected_mode(expected_launch_mode).is_err()
         || launch_plan
         .validate_for_worker_transaction(&login_identity, connection.as_ref())

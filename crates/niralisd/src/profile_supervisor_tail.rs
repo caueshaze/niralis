@@ -33,12 +33,12 @@ impl ProfileSupervisorCoordinator {
     pub(crate) fn arbiter_enabled(&self) -> bool {
         #[cfg(test)]
         {
-            self.fixture_arbiter
+            self.fixture_arbiter || self.operational_enabled
         }
         #[cfg(not(test))]
         {
-            false
-        } // deployment and cleanup proofs remain outstanding
+            self.operational_enabled
+        }
     }
     pub(crate) fn request_authority(
         &self,
@@ -101,11 +101,11 @@ impl ProfileSupervisorCoordinator {
         // transfer, migration or recovery; production must remain closed.
         #[cfg(test)]
         {
-            self.fixture_resolution
+            self.fixture_resolution || self.operational_enabled
         }
         #[cfg(not(test))]
         {
-            false
+            self.operational_enabled
         }
     }
     pub(crate) fn still_alive(&self) -> bool {

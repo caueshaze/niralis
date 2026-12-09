@@ -129,6 +129,14 @@ impl WorkerSessionLauncher {
         })
     }
 
+    pub fn with_capability_owner_path(mut self, path: PathBuf) -> Result<Self, SessionError> {
+        if !path.is_absolute() {
+            return Err(SessionError::InvalidWorkerPath);
+        }
+        self.capability_owner_path = path;
+        Ok(self)
+    }
+
     pub fn new_persistent(
         worker_path: PathBuf,
         session_child_path: PathBuf,

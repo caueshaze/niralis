@@ -177,6 +177,9 @@ impl SupervisorLoopState {
                             return Ok(reject("VT state changed after administrative ioctl", None));
                         }
                         ledger
+                            .operation_intent(&record_id, "vt_disallocate", id)
+                            .map_err(|_| SessionError::PersistentRecoveryUnavailable)?;
+                        ledger
                             .operation_retained(&record_id, id)
                             .map_err(|_| SessionError::PersistentRecoveryUnavailable)?;
                         ledger
@@ -222,7 +225,11 @@ impl SupervisorLoopState {
                         })
                     }
                     Err(error) => {
-                        let errno = libc::EIO;
+                        let errno = match error {
+                            SupervisorRecoveryError::VtOpenFailed(errno)
+                            | SupervisorRecoveryError::VtKernelRestoreFailed(errno) => errno,
+                            _ => libc::EIO,
+                        };
                         ledger
                             .finish_vt_recovery_attempt(
                                 &record_id,

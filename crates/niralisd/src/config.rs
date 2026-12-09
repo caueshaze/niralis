@@ -23,10 +23,26 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct TrustedProfileConfig {
+    pub session: String,
+    pub path: PathBuf,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct ProfileSupervisorConfig {
     pub executable: PathBuf,
     pub uid: u32,
     pub gid: u32,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_capability_owner_path")]
+    pub capability_owner: PathBuf,
+    #[serde(default)]
+    pub profiles: Vec<TrustedProfileConfig>,
+}
+
+fn default_capability_owner_path() -> PathBuf {
+    PathBuf::from("/usr/libexec/niralis-capability-owner")
 }
 
 #[derive(Debug, Clone, Deserialize)]

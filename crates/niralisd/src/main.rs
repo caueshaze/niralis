@@ -83,7 +83,24 @@ fn build_session_directory(config: &Config) -> MainResult<Box<dyn SessionDirecto
             SessionSourceTrustPolicy::Permissive
         },
     });
-    Ok(Box::new(directory.load_catalog()?))
+    let mut catalog = directory.load_catalog()?;
+    if let Some(supervisor) = config.profile_supervisor.as_ref().filter(|s| s.enabled) {
+        for profile in &supervisor.profiles {
+            let session_id = catalog
+                .entries()
+                .iter()
+                .find(|entry| entry.session.id == profile.session)
+                .map(|entry| entry.session_id)
+                .ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        format!("configured profile session '{}' not found", profile.session),
+                    )
+                })?;
+            catalog.register_trusted_profile(session_id, &profile.path)?;
+        }
+    }
+    Ok(Box::new(catalog))
 }
 
 fn init_logging(log_level: &str) -> MainResult<()> {

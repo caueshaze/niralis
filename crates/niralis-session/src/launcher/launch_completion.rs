@@ -83,6 +83,7 @@ impl WorkerSessionLauncher {
         };
         let requires_pending_lifecycle = matches!(&request, WorkerRequest::PamSession(_));
         let requires_profile_capability = matches!(&request, WorkerRequest::PamSession(pam) if pam.expected_launch_mode == crate::SessionExecPlanMode::TrustedProfile);
+        let has_profile_handoff = profile_handoff.is_some();
         if requires_profile_capability && profile_handoff.is_none() {
             let allowed = self.legacy_profile_gate.lock().map(|mut gate| gate.begin()).unwrap_or(false);
             if !allowed {
@@ -226,6 +227,8 @@ impl WorkerSessionLauncher {
         let allow_fixture_direct_probe = self.fixture_allow_direct_probe_capability;
         #[cfg(not(feature = "supervisor-test-fixtures"))]
         let allow_fixture_direct_probe = false;
+        let allow_owned_profile =
+            allow_fixture_direct_probe || (has_profile_handoff && cancel.has_any_owner_selection());
         let mut owned_capture = if requires_pending_lifecycle {
             if let WorkerRequest::PamSession(request) = &mut request {
                 *request.transaction = crate::WorkerTransactionIdentity {
@@ -236,7 +239,7 @@ impl WorkerSessionLauncher {
                     seat_generation: transaction_generation,
                     stage: crate::WORKER_TRANSACTION_STAGE_RESERVED.to_owned(),
                 };
-                if let Err(err) = bind_and_validate_pam_launch_plan(request, allow_fixture_direct_probe) {
+                if let Err(err) = bind_and_validate_pam_launch_plan(request, allow_owned_profile) {
                     let cancelled = cancel.is_cancellation_requested();
                     let outcome = rollback_reserved_seat(&mut seat_reservation, &cancel, cancelled);
                     return Err(if cancelled {
@@ -619,8 +622,8 @@ impl WorkerSessionLauncher {
                 &cancel,
             ));
         }
-        if requires_profile_capability && !allow_fixture_direct_probe {
-            // Operational profile execution stays fail-closed here: abort the
+        if requires_profile_capability && !allow_fixture_direct_probe && owned_capture.is_none() {
+            // Unowned profile execution stays fail-closed here: abort the
             // unstarted attempt cleanly and roll back without sending an FD.
             drop(owned_capture.take());
             let cancelled = cancel.is_cancellation_requested();
@@ -1018,7 +1021,7 @@ impl WorkerSessionLauncher {
 
 fn bind_and_validate_pam_launch_plan(
     request: &mut crate::WorkerPamSessionRequest,
-    allow_fixture_direct_probe: bool,
+    allow_trusted_profile: bool,
 ) -> Result<(), SessionError> {
     request
         .launch_plan
@@ -1032,14 +1035,12 @@ fn bind_and_validate_pam_launch_plan(
         .launch_plan
         .validate_for_worker_transaction(&request.transaction, request.connection.as_ref())
         .map_err(|_| SessionError::WorkerProtocolFailed)?;
-    #[cfg(feature = "supervisor-test-fixtures")]
-    if allow_fixture_direct_probe && request.launch_plan.is_trusted_profile() {
+    if allow_trusted_profile && request.launch_plan.is_trusted_profile() {
         return request
             .launch_plan
             .validate_contract()
             .map_err(|_| SessionError::WorkerProtocolFailed);
     }
-    let _ = allow_fixture_direct_probe;
     request
         .launch_plan
         .validate()

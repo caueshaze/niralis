@@ -55,6 +55,9 @@ pub fn run_worker_process_with_dependencies<
             let allow_fixture_profile = false;
             if request.expected_launch_mode == niralis_session::SessionExecPlanMode::TrustedProfile
                 && !allow_fixture_profile
+                && (request.probe_rendezvous.is_none()
+                    || request.expected_verity.is_none()
+                    || request.control_path.as_os_str().is_empty())
             {
                 write_envelope(
                     writer,
