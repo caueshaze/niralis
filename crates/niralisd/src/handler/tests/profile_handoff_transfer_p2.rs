@@ -111,3 +111,66 @@ fn cancel_before_handoff_releases_without_launcher_effects() {
     assert_ne!(state.phase(), AttemptCancelPhase::Committed);
     assert!(launcher.fixture_reserve_traditional("seat0", "after-precancel"));
 }
+
+#[test]
+fn normal_path_authenticated_profile_reaches_owned_capture_without_fixture_probe_flag() {
+    let env = strict_env();
+    let t = target_debug();
+    let launcher = WorkerSessionLauncher::new_profile_arbiter_fixture(
+        niralis_session::PersistentSupervisorFixtureOptions {
+            worker_path: t.join("fixture-full-worker"),
+            session_child_path: PathBuf::from("/bin/true"),
+            session_probe_path: t.join("niralis-session-probe"),
+            timeout: Duration::from_secs(10),
+            worker_environment: vec![(
+                "NIRALIS_FULL_WORKER_FIXTURE_MODE".into(),
+                "profile-probe".into(),
+            )],
+            recovery_dir: env.root.path().join("recovery"),
+            recovery_lock: env.root.path().join("recovery.lock"),
+            mode: niralis_session::SupervisorFixtureBoundaryMode::AlreadyEmpty,
+        },
+    )
+    .unwrap()
+    .with_capability_owner_path(t.join("niralis-capability-owner"))
+    .unwrap();
+    launcher.seal_legacy_profile_admission().unwrap();
+    // Do NOT call enable_fixture_direct_probe_capability() and do NOT set
+    // NIRALIS_I1C_FIXTURE_ALLOW_PROBE_CAPABILITY: the normal path must reach
+    // OwnedCapture::spawn and fail closed on RootOwned/EffectivePolicyWindow.
+    let (response, state) = run(&env, &launcher, true, |_| {});
+    assert!(matches!(response, NiralisResponse::Error { .. }));
+    assert_eq!(state.phase(), AttemptCancelPhase::RecoveryFailed);
+    assert!(launcher.fixture_reserve_traditional("seat0", "after-normal-owner-fail"));
+}
+
+#[test]
+fn profile_supervisor_config_defaults_disabled_and_parses_explicit_opt_in() {
+    let disabled: crate::config::ProfileSupervisorConfig = toml::from_str(
+        r#"
+        executable = "/usr/libexec/niralis-profile-supervisor"
+        uid = 999
+        gid = 999
+        "#,
+    )
+    .unwrap();
+    assert!(!disabled.enabled);
+    assert!(disabled.profiles.is_empty());
+
+    let enabled: crate::config::ProfileSupervisorConfig = toml::from_str(
+        r#"
+        executable = "/usr/libexec/niralis-profile-supervisor"
+        uid = 999
+        gid = 999
+        enabled = true
+        capability_owner = "/usr/libexec/niralis-capability-owner"
+        [[profiles]]
+        session = "niri"
+        path = "/etc/niralis/profiles/niri.json"
+        "#,
+    )
+    .unwrap();
+    assert!(enabled.enabled);
+    assert_eq!(enabled.profiles.len(), 1);
+    assert_eq!(enabled.profiles[0].session, "niri");
+}

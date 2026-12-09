@@ -24,14 +24,20 @@ pub fn build_worker_session_launcher(config: &Config) -> Result<WorkerSessionLau
         validate_trusted_executable(&config.session.child_path, ExecutableRole::Child)?;
         validate_trusted_executable(&config.session.probe_path, ExecutableRole::Probe)?;
     }
-    new_worker_launcher(
+    let mut launcher = new_worker_launcher(
         config.session.worker_path.clone(),
         config.session.child_path.clone(),
         config.session.probe_path.clone(),
         Duration::from_secs(config.session.worker_timeout_seconds),
         real_graphical_gate_environment(),
     )
-    .map_err(|error| map_worker_launcher_error(error, &config.session.worker_path))
+    .map_err(|error| map_worker_launcher_error(error, &config.session.worker_path))?;
+    if let Some(supervisor) = config.profile_supervisor.as_ref().filter(|s| s.enabled) {
+        launcher = launcher
+            .with_capability_owner_path(supervisor.capability_owner.clone())
+            .map_err(|error| map_worker_launcher_error(error, &supervisor.capability_owner))?;
+    }
+    Ok(launcher)
 }
 
 /// Feature-only constructor used by the physical PreviousBoot smoke binary.

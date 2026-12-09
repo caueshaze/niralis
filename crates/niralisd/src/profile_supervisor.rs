@@ -6,6 +6,7 @@ use std::sync::Mutex;
 
 pub struct ProfileSupervisorCoordinator {
     state: Mutex<State>,
+    operational_enabled: bool,
     // Only the test harness can project resolution after fixture preflight.
     // No production value can assert the still-missing policy/FD proof.
     #[cfg(test)]
@@ -26,6 +27,7 @@ impl ProfileSupervisorCoordinator {
     pub fn disabled() -> Self {
         Self {
             state: Mutex::new(State::Unavailable),
+            operational_enabled: false,
             #[cfg(test)]
             fixture_resolution: false,
             #[cfg(test)]
@@ -40,19 +42,21 @@ impl ProfileSupervisorCoordinator {
         let Some(config) = config else {
             return Self::disabled();
         };
-        let state = match niralis_session::profile_supervisor_candidate::prestart_confined(
-            &config.executable,
-            config.uid,
-            config.gid,
-        ) {
-            Ok(candidate) => State::Prepared(candidate),
-            Err(error) => {
-                tracing::warn!(%error, "profile supervisor bootstrap failed; profile remains closed");
-                State::Unavailable
-            }
-        };
+        let (state, operational_enabled) =
+            match niralis_session::profile_supervisor_candidate::prestart_confined(
+                &config.executable,
+                config.uid,
+                config.gid,
+            ) {
+                Ok(candidate) => (State::Prepared(candidate), config.enabled),
+                Err(error) => {
+                    tracing::warn!(%error, "profile supervisor bootstrap failed; profile remains closed");
+                    (State::Unavailable, false)
+                }
+            };
         Self {
             state: Mutex::new(state),
+            operational_enabled,
             #[cfg(test)]
             fixture_resolution: false,
             #[cfg(test)]
@@ -67,6 +71,7 @@ impl ProfileSupervisorCoordinator {
     pub(crate) fn from_fixture(candidate: UnboundCandidate) -> Self {
         Self {
             state: Mutex::new(State::Prepared(candidate)),
+            operational_enabled: false,
             fixture_resolution: true,
             fixture_arbiter: false,
             fixture_capture: false,
@@ -78,6 +83,7 @@ impl ProfileSupervisorCoordinator {
     pub(crate) fn from_fixture_closed(candidate: UnboundCandidate) -> Self {
         Self {
             state: Mutex::new(State::Prepared(candidate)),
+            operational_enabled: false,
             fixture_resolution: false,
             fixture_arbiter: false,
             fixture_capture: false,
@@ -89,6 +95,7 @@ impl ProfileSupervisorCoordinator {
     pub(crate) fn from_arbiter_fixture(candidate: UnboundCandidate) -> Self {
         Self {
             state: Mutex::new(State::Prepared(candidate)),
+            operational_enabled: false,
             fixture_resolution: true,
             fixture_arbiter: true,
             fixture_capture: false,
@@ -100,6 +107,7 @@ impl ProfileSupervisorCoordinator {
     pub(crate) fn from_integrated_arbiter_fixture(candidate: UnboundCandidate) -> Self {
         Self {
             state: Mutex::new(State::Prepared(candidate)),
+            operational_enabled: false,
             fixture_resolution: true,
             fixture_arbiter: true,
             fixture_capture: true,
@@ -118,11 +126,11 @@ impl ProfileSupervisorCoordinator {
     pub(crate) fn launch_transfer_enabled(&self) -> bool {
         #[cfg(test)]
         {
-            self.fixture_transfer
+            self.fixture_transfer || self.operational_enabled
         }
         #[cfg(not(test))]
         {
-            false
+            self.operational_enabled
         }
     }
     pub(crate) fn request_launch_handoff(
@@ -146,11 +154,11 @@ impl ProfileSupervisorCoordinator {
     pub(crate) fn capture_enabled(&self) -> bool {
         #[cfg(test)]
         {
-            self.fixture_capture
+            self.fixture_capture || self.operational_enabled
         }
         #[cfg(not(test))]
         {
-            false
+            self.operational_enabled
         }
     }
     pub(crate) fn request_capture_intent(

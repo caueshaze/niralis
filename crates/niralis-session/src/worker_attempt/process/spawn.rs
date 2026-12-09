@@ -75,6 +75,7 @@ fn spawn_worker(
             {
                 return Err(std::io::Error::last_os_error());
             }
+            sanitize_inherited_fds_cloexec()?;
             if let (Some(read_fd), Some(write_fd)) = (fixture_child_read_fd, fixture_child_write_fd)
             {
                 for fd in [read_fd, write_fd] {
@@ -109,6 +110,37 @@ fn spawn_worker(
             Err(SessionError::WorkerSpawnFailed)
         }
     }
+}
+
+fn sanitize_inherited_fds_cloexec() -> std::io::Result<()> {
+    // Set FD_CLOEXEC on all descriptors >= 4 before any fixture transport FDs
+    // are explicitly unmarked so ambient FDs (such as FD 6) never leak across execve.
+    let rc = unsafe {
+        libc::close_range(4, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC as libc::c_int)
+    };
+    if rc == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    if err.raw_os_error() != Some(libc::ENOSYS) {
+        return Err(err);
+    }
+    let open_max = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) };
+    let limit = if open_max > 4 {
+        (open_max as i32).min(65536)
+    } else {
+        4096
+    };
+    for fd in 4..limit {
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if flags >= 0
+            && (flags & libc::FD_CLOEXEC) == 0
+            && unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 fn create_fixture_supervisor_transport() -> Result<SpawnedFixtureSupervisorTransport, SessionError>

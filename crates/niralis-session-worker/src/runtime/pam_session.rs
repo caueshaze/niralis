@@ -1,10 +1,13 @@
-fn fixture_aware_plan_valid(launch_plan: &niralis_session::SessionExecPlan) -> bool {
+fn fixture_aware_plan_valid(
+    launch_plan: &niralis_session::SessionExecPlan,
+    has_owned_capability: bool,
+) -> bool {
     #[cfg(feature = "worker-test-fixtures")]
     let allow_fixture_profile = std::env::var_os("NIRALIS_I1C_FIXTURE_ALLOW_PROBE_CAPABILITY")
         .is_some_and(|v| v == "1");
     #[cfg(not(feature = "worker-test-fixtures"))]
     let allow_fixture_profile = false;
-    if allow_fixture_profile && launch_plan.is_trusted_profile() {
+    if (allow_fixture_profile || has_owned_capability) && launch_plan.is_trusted_profile() {
         launch_plan.validate_contract().is_ok()
     } else {
         launch_plan.validate().is_ok()

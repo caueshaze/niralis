@@ -101,4 +101,39 @@ mod verified_reap_tests {
         drop(held);
         assert!(kill_and_reap_verified(&shared, Instant::now() + Duration::from_secs(3)).is_ok());
     }
+
+    #[test]
+    fn spawn_worker_sanitizes_explicitly_open_non_cloexec_fd6() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let worker = root.path().join("worker.sh");
+        std::fs::write(&worker, "#!/bin/sh\ntest ! -e /proc/self/fd/6\n").unwrap();
+        std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut fds = [0; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            let _ = unsafe { libc::dup2(fds[0], 6) };
+            let flags = unsafe { libc::fcntl(6, libc::F_GETFD) };
+            if flags >= 0 {
+                let _ = unsafe { libc::fcntl(6, libc::F_SETFD, flags & !libc::FD_CLOEXEC) };
+            }
+            let ok = spawn_worker(&worker, &[], false)
+                .and_then(|(mut child, supervisor, _)| {
+                    let status = child.wait().map_err(|_| SessionError::WorkerIoFailed)?;
+                    drop(supervisor);
+                    Ok(status.success())
+                })
+                .unwrap_or(false);
+            unsafe { libc::_exit(if ok { 0 } else { 1 }) };
+        }
+        unsafe {
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
+    }
 }
