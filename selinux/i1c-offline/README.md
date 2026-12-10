@@ -15,7 +15,9 @@ durations, toolchain versions, required-grant queries and nine negative links.
 It writes CIL and binary artifacts for offline reproduction. `candidate.sha256`
 is the reviewed binary identity compiled into the runtime verifier; it is not
 a declaration that the host or lab has this policy loaded. A new output does
-not silently update that reference. `runtime.fc` is a candidate label file only.
+not silently update that reference. `scripts/i1c_policy_verify.py` fails when
+versioned sources, the linked artifact or `candidate.sha256` diverge; run it
+after every relink and source change. `runtime.fc` is a candidate label file only.
 
 The dedicated owner starts before capture, closes inherited FDs other than the
 bootstrap pipes, drops capabilities, sets NNP/non-dumpability, checks its domain
