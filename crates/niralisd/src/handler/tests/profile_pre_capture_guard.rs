@@ -194,7 +194,13 @@ fn injected_prestarted_process_reaches_real_entry_once_under_concurrency() {
     for binding in &bindings {
         super::super::transactions::finish(&handler.transactions, binding, false);
     }
-    assert_eq!(unsafe { libc::kill(child_pid as i32, libc::SIGKILL) }, 0);
+    // S3 fallthrough: a bound attempt that never runs the arbiter finishes
+    // Failed, tearing the child down fail-closed instead of leaking it.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while unsafe { libc::kill(child_pid as i32, 0) } == 0 && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert_eq!(unsafe { libc::kill(child_pid as i32, 0) }, -1);
     let retry = LoginRequestBinding {
         connection_id: "retry-after-death".into(),
         connection_epoch: 2,

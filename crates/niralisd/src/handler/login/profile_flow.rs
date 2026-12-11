@@ -14,6 +14,7 @@ use niralis_session::{AttemptCancelState, RecoveryOutcome};
 use zeroize::Zeroizing;
 
 use super::{session_unavailable, DaemonHandler, LoginBackend};
+use crate::profile_supervisor::FinishOutcome;
 
 pub(super) struct ProfileRequest<'a> {
     pub(super) username: String,
@@ -54,19 +55,18 @@ where
 {
     let operation = niralis_session::next_cancel_operation_id();
     let supervisor_binding = request.supervisor_binding.clone();
+    let finish_supervisor = |outcome: FinishOutcome| {
+        handler
+            .profile_supervisor
+            .finish_attempt(&supervisor_binding, outcome)
+    };
     if state.begin_operation(operation).is_err() {
-        handler.profile_supervisor.finish_attempt(
-            &supervisor_binding,
-            crate::profile_supervisor::FinishOutcome::Failed,
-        );
+        finish_supervisor(FinishOutcome::Failed);
         return session_unavailable();
     }
     let retain = |state: &AttemptCancelState| {
         let _ = state.fail_operation_indeterminate(operation);
-        handler.profile_supervisor.finish_attempt(
-            &supervisor_binding,
-            crate::profile_supervisor::FinishOutcome::Failed,
-        );
+        finish_supervisor(FinishOutcome::Failed);
         session_unavailable()
     };
     let (session, mode) = (request.session, request.mode);
@@ -117,14 +117,9 @@ where
         } else {
             let _ = state.fail_operation_indeterminate(operation);
         }
-        handler.profile_supervisor.finish_attempt(
-            &supervisor_binding,
-            if released && acknowledged {
-                crate::profile_supervisor::FinishOutcome::RolledBackReleased
-            } else {
-                crate::profile_supervisor::FinishOutcome::Failed
-            },
-        );
+        handler
+            .profile_supervisor
+            .finish_rollback(&supervisor_binding, released, acknowledged);
         session_unavailable()
     };
     let identity = state.identity();

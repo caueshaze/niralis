@@ -77,50 +77,6 @@ impl Candidate {
         self.rollback_released = released;
         Ok(())
     }
-    fn exchange(&mut self, kind: &str, reply_kind: &str) -> io::Result<[u8; 32]> {
-        let result = self.exchange_inner(kind, reply_kind);
-        if result.is_err() { self.dead = true; }
-        result
-    }
-    fn exchange_inner(&mut self, kind: &str, reply_kind: &str) -> io::Result<[u8; 32]> {
-        self.require_alive()?;
-        let mut challenge = [0u8; 32];
-        if unsafe { libc::getrandom(challenge.as_mut_ptr().cast(), challenge.len(), 0) } != challenge.len() as isize {
-            return Err(denied());
-        }
-        send(&self.transport.socket, &Frame { version: VERSION, kind: kind.into(), binding: self.binding.clone(), challenge })?;
-        let reply = receive(&self.transport.socket, self.transport.child.id(), self.transport.uid, self.transport.gid)?;
-        check(&reply, reply_kind, &self.binding, &challenge)?;
-        self.require_alive()?;
-        Ok(challenge)
-    }
-    fn complete_exchange(&mut self, kind: &str, reply_kind: &str, challenge: [u8; 32]) -> io::Result<()> {
-        let result = self.complete_exchange_inner(kind, reply_kind, challenge);
-        if result.is_err() { self.dead = true; }
-        result
-    }
-    fn complete_exchange_inner(&mut self, kind: &str, reply_kind: &str, challenge: [u8; 32]) -> io::Result<()> {
-        self.require_alive()?;
-        send(&self.transport.socket, &Frame { version: VERSION, kind: kind.into(), binding: self.binding.clone(), challenge })?;
-        let reply = receive(&self.transport.socket, self.transport.child.id(), self.transport.uid, self.transport.gid)?;
-        check(&reply, reply_kind, &self.binding, &challenge)?;
-        self.require_alive()
-    }
-    pub fn require_alive(&mut self) -> io::Result<()> {
-        let result = self.transport.require_alive();
-        if result.is_err() { self.dead = true; }
-        result
-    }
-    pub fn disconnect(mut self) { let _ = self.transport.socket.shutdown(std::net::Shutdown::Both); let _ = self.transport.child.kill(); let _ = self.transport.child.wait(); }
-    pub fn disconnect_and_wait(mut self) -> io::Result<()> {
-        self.transport.socket.shutdown(std::net::Shutdown::Both)?;
-        let end = std::time::Instant::now() + Duration::from_secs(4);
-        loop {
-            if self.transport.child.try_wait()?.is_some() { return Ok(()); }
-            if std::time::Instant::now() >= end { return Err(denied()); }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
 }
 
 fn strict_status_ok(status: &str, uid: u32, gid: u32) -> bool {
@@ -180,7 +136,7 @@ pub fn prestart_confined(path: &Path, uid: u32, gid: u32) -> io::Result<UnboundC
     if uid == 0 || gid == 0 || uid == unsafe { libc::geteuid() } || gid == unsafe { libc::getegid() } || !path.is_absolute() { return Err(denied()); }
     require_root_owned_program(path)?;
     let _quiescence = startup_quiescence()?;
-    prestart(path, uid, gid, true, false)
+    prestart(path, uid, gid, true, false, None)
 }
 
 include!("profile_supervisor_program.rs");
@@ -210,7 +166,7 @@ fn require_supervisor_domain(pid: u32) -> io::Result<()> {
     Ok(())
 }
 
-fn prestart(path: &Path, uid: u32, gid: u32, strict: bool, wrong_version: bool) -> io::Result<UnboundCandidate> {
+fn prestart(path: &Path, uid: u32, gid: u32, strict: bool, wrong_version: bool, extra_arg: Option<&str>) -> io::Result<UnboundCandidate> {
     if !path.is_absolute() { return Err(denied()); }
     let (parent, child_socket) = UnixDatagram::pair()?;
     enable_credentials(&parent)?; enable_credentials(&child_socket)?;
@@ -219,6 +175,7 @@ fn prestart(path: &Path, uid: u32, gid: u32, strict: bool, wrong_version: bool) 
     let mut command = Command::new(path);
     command.env_clear().stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     if strict { command.arg("strict"); }
+    if let Some(extra) = extra_arg { command.arg(extra); }
     unsafe { command.pre_exec(move || {
         if strict && (libc::setgroups(0, std::ptr::null()) != 0 || libc::setgid(gid) != 0 || libc::setuid(uid) != 0) {
             return Err(io::Error::last_os_error());

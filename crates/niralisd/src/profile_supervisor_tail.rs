@@ -70,6 +70,17 @@ impl ProfileSupervisorCoordinator {
     /// attempt is Busy, a concurrent bind is rejected without touching the
     /// active context. Any failure to bind closes the profile path.
     pub(crate) fn bind_once(&self, binding: AttemptBinding) -> bool {
+        // Authentication and identity alone cannot prove intervention, FD
+        // transfer, migration or recovery; production must remain closed.
+        // The gate is checked before any hello exchange so a refused bind
+        // never installs (or leaks) a Bound context.
+        #[cfg(test)]
+        let gate_open = self.fixture_resolution || self.operational_enabled;
+        #[cfg(not(test))]
+        let gate_open = self.operational_enabled;
+        if !gate_open {
+            return false;
+        }
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
@@ -90,16 +101,7 @@ impl ProfileSupervisorCoordinator {
             State::Closed => return false,
         };
         *state = State::Bound(bound);
-        // Authentication and identity alone cannot prove intervention, FD
-        // transfer, migration or recovery; production must remain closed.
-        #[cfg(test)]
-        {
-            self.fixture_resolution || self.operational_enabled
-        }
-        #[cfg(not(test))]
-        {
-            self.operational_enabled
-        }
+        true
     }
     /// Close out the active attempt. A clean terminal outcome (matching
     /// binding, live context, completed handoff/rollback exchange, no
@@ -112,7 +114,7 @@ impl ProfileSupervisorCoordinator {
             return false;
         };
         let prior = std::mem::replace(&mut *state, State::Closed);
-        let State::Bound(candidate) = prior else {
+        let State::Bound(mut candidate) = prior else {
             *state = prior;
             return false;
         };
@@ -121,6 +123,7 @@ impl ProfileSupervisorCoordinator {
             return false;
         }
         let clean = !candidate.is_dead()
+            && candidate.peek_alive()
             && match outcome {
                 FinishOutcome::Committed => candidate.handoff_completed(),
                 FinishOutcome::RolledBackReleased => {
@@ -138,6 +141,24 @@ impl ProfileSupervisorCoordinator {
             }
             Err(_) => false,
         }
+    }
+    /// Rollback terminal: Idle only when the backend released the seat with
+    /// disposal proof (`released`) and the child ack completed
+    /// (`acknowledged`); every other combination latches Closed.
+    pub(crate) fn finish_rollback(
+        &self,
+        binding: &AttemptBinding,
+        released: bool,
+        acknowledged: bool,
+    ) -> bool {
+        self.finish_attempt(
+            binding,
+            if released && acknowledged {
+                FinishOutcome::RolledBackReleased
+            } else {
+                FinishOutcome::Failed
+            },
+        )
     }
     /// Liveness peek only: never consumes or modifies an attempt context.
     pub(crate) fn still_alive(&self) -> bool {

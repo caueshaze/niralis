@@ -94,10 +94,13 @@ impl Candidate {
     /// Consumed authority objects stay consumed; only the transport (child,
     /// socket, pinned credentials) crosses into the next attempt.
     pub fn into_transport(self) -> io::Result<CandidateTransport> {
-        if self.dead || (!self.handoff_completed && !self.rollback_completed) {
+        if self.dead || (!self.handoff_completed && !self.rollback_released) {
             return Err(denied());
         }
-        let Candidate { transport, .. } = self;
+        let Candidate { mut transport, .. } = self;
+        if !transport.peek_alive() {
+            return Err(denied());
+        }
         transport.no_pending_messages()?;
         Ok(transport)
     }
@@ -127,5 +130,61 @@ impl Candidate {
             binding: self.binding.clone(),
             ticket,
         })
+    }
+}
+
+impl Candidate {
+    fn exchange(&mut self, kind: &str, reply_kind: &str) -> io::Result<[u8; 32]> {
+        let result = self.exchange_inner(kind, reply_kind);
+        if result.is_err() { self.dead = true; }
+        result
+    }
+    fn exchange_inner(&mut self, kind: &str, reply_kind: &str) -> io::Result<[u8; 32]> {
+        self.require_alive()?;
+        let mut challenge = [0u8; 32];
+        if unsafe { libc::getrandom(challenge.as_mut_ptr().cast(), challenge.len(), 0) } != challenge.len() as isize {
+            return Err(denied());
+        }
+        send(&self.transport.socket, &Frame { version: VERSION, kind: kind.into(), binding: self.binding.clone(), challenge })?;
+        let reply = receive(&self.transport.socket, self.transport.child.id(), self.transport.uid, self.transport.gid)?;
+        check(&reply, reply_kind, &self.binding, &challenge)?;
+        self.require_alive()?;
+        Ok(challenge)
+    }
+    fn complete_exchange(&mut self, kind: &str, reply_kind: &str, challenge: [u8; 32]) -> io::Result<()> {
+        let result = self.complete_exchange_inner(kind, reply_kind, challenge);
+        if result.is_err() { self.dead = true; }
+        result
+    }
+    fn complete_exchange_inner(&mut self, kind: &str, reply_kind: &str, challenge: [u8; 32]) -> io::Result<()> {
+        self.require_alive()?;
+        send(&self.transport.socket, &Frame { version: VERSION, kind: kind.into(), binding: self.binding.clone(), challenge })?;
+        let reply = receive(&self.transport.socket, self.transport.child.id(), self.transport.uid, self.transport.gid)?;
+        check(&reply, reply_kind, &self.binding, &challenge)?;
+        self.require_alive()
+    }
+    pub fn require_alive(&mut self) -> io::Result<()> {
+        let result = self.transport.require_alive();
+        if result.is_err() { self.dead = true; }
+        result
+    }
+    pub fn disconnect(mut self) { let _ = self.transport.socket.shutdown(std::net::Shutdown::Both); let _ = self.transport.child.kill(); let _ = self.transport.child.wait(); }
+    pub fn disconnect_and_wait(mut self) -> io::Result<()> {
+        self.transport.socket.shutdown(std::net::Shutdown::Both)?;
+        // AF_UNIX datagram shutdown does not wake a blocked receiver, so a
+        // graceful EOF exit is not guaranteed; after a short grace, kill
+        // and require a reaped exit before reporting success.
+        let start = std::time::Instant::now();
+        let end = start + Duration::from_secs(4);
+        let mut killed = false;
+        loop {
+            if self.transport.child.try_wait()?.is_some() { return Ok(()); }
+            if !killed && start.elapsed() >= Duration::from_millis(200) {
+                let _ = self.transport.child.kill();
+                killed = true;
+            }
+            if std::time::Instant::now() >= end { return Err(denied()); }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
