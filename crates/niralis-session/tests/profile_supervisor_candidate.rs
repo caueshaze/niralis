@@ -198,3 +198,4 @@ include!("profile_supervisor_candidate/part3.rs");
 include!("profile_supervisor_candidate/part2.rs");
 
 include!("profile_supervisor_candidate/handoff_tests.rs");
+include!("profile_supervisor_candidate/characterization_tests.rs");
