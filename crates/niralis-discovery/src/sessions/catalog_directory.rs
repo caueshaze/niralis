@@ -2,13 +2,32 @@ use niralis_protocol::SessionInfo;
 
 use super::authority::{ActiveLaunchPermit, LaunchMode, LaunchModeSelector, ResolvedSessionLaunch};
 use super::catalog::SessionCatalog;
-use super::catalog_types::PreparedSessionLaunch;
+use super::catalog_types::{PreparedSessionLaunch, SessionId, ValidatedSessionEntry};
 use super::{ResolvedSessionLaunchSpec, SessionDirectory};
 use crate::DiscoveryError;
 
-impl SessionDirectory for SessionCatalog {
-    fn configured_session_id(&self, name: &str) -> Result<Option<String>, DiscoveryError> {
+impl SessionCatalog {
+    /// Resolve a stable configured session name to the validated opaque
+    /// `SessionId` of this catalog snapshot.
+    ///
+    /// The configured name is the desktop-entry id (file stem, e.g.
+    /// `niri`); it is not the public randomized catalog id exposed in
+    /// `SessionInfo::id`. Matching is unique-or-error: zero matches yield
+    /// `None`, more than one yields `DuplicateSessionIdentity`.
+    pub fn session_id_for_configured_name(
+        &self,
+        name: &str,
+    ) -> Result<Option<SessionId>, DiscoveryError> {
         self.ensure_active()?;
+        Ok(self
+            .find_unique_by_configured_name(name)?
+            .map(|entry| entry.session_id))
+    }
+
+    fn find_unique_by_configured_name(
+        &self,
+        name: &str,
+    ) -> Result<Option<&ValidatedSessionEntry>, DiscoveryError> {
         let mut matches = self
             .entries
             .iter()
@@ -19,7 +38,16 @@ impl SessionDirectory for SessionCatalog {
         if matches.next().is_some() {
             return Err(DiscoveryError::DuplicateSessionIdentity);
         }
-        Ok(Some(entry.session.id.clone()))
+        Ok(Some(entry))
+    }
+}
+
+impl SessionDirectory for SessionCatalog {
+    fn configured_session_id(&self, name: &str) -> Result<Option<String>, DiscoveryError> {
+        self.ensure_active()?;
+        Ok(self
+            .find_unique_by_configured_name(name)?
+            .map(|entry| entry.session.id.clone()))
     }
 
     fn list_sessions(&self) -> Result<Vec<SessionInfo>, DiscoveryError> {
