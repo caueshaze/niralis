@@ -29,6 +29,18 @@ enum State {
     /// One attempt context is active (Busy).
     Bound(Candidate),
 }
+
+/// Terminal outcome of one supervisor attempt, as proven by the handler.
+/// Only `Committed` (handoff consumed by the launcher) and
+/// `RolledBackReleased` (backend released with disposal proof and the
+/// rollback ack completed) may return the transport to Idle; an ack alone
+/// is never proof of disposal or consumption.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FinishOutcome {
+    Committed,
+    RolledBackReleased,
+    Failed,
+}
 impl ProfileSupervisorCoordinator {
     pub fn disabled() -> Self {
         Self {

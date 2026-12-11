@@ -110,6 +110,7 @@ pub struct Candidate {
     handoff_requested: bool,
     handoff_completed: bool,
     rollback_completed: bool,
+    rollback_released: bool,
     dead: bool,
     pending_challenge: Option<[u8; 32]>,
 }

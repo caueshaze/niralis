@@ -5,6 +5,7 @@ impl Candidate {
     pub fn peek_alive(&mut self) -> bool { self.transport.peek_alive() }
     pub fn handoff_completed(&self) -> bool { self.handoff_completed }
     pub fn rollback_completed(&self) -> bool { self.rollback_completed }
+    pub fn rollback_released(&self) -> bool { self.rollback_released }
     pub fn request_authority(&mut self) -> io::Result<AuthenticatedProfileRequest> {
         self.authenticated_authority(ProfileOperation::Reserve)
     }
@@ -73,6 +74,7 @@ impl Candidate {
         let kind = if released { "rollback-released" } else { "rollback-retained" };
         self.complete_exchange(kind, "rollback-received", challenge)?;
         self.rollback_completed = true;
+        self.rollback_released = released;
         Ok(())
     }
     fn exchange(&mut self, kind: &str, reply_kind: &str) -> io::Result<[u8; 32]> {

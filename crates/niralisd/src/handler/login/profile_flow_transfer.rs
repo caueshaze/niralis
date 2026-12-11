@@ -60,6 +60,10 @@ where
         Err(_) => {
             // Operation state is unknown; retain rather than guess.
             let _ = state.fail_operation_indeterminate(op);
+            handler.profile_supervisor.finish_attempt(
+                &request.supervisor_binding,
+                crate::profile_supervisor::FinishOutcome::Failed,
+            );
             return Transfer::Done(session_unavailable());
         }
     }
@@ -68,6 +72,10 @@ where
         .request_launch_handoff(&request.supervisor_binding, ticket)
     else {
         let _ = state.fail_without_cancel(RecoveryOutcome::Indeterminate);
+        handler.profile_supervisor.finish_attempt(
+            &request.supervisor_binding,
+            crate::profile_supervisor::FinishOutcome::Failed,
+        );
         return Transfer::Done(session_unavailable());
     };
     let attempt = crate::login_backend::LoginAttempt {
@@ -88,6 +96,14 @@ where
     if result.is_err() {
         let _ = state.fail_without_cancel(RecoveryOutcome::Failed);
     }
+    handler.profile_supervisor.finish_attempt(
+        &request.supervisor_binding,
+        if result.is_ok() {
+            crate::profile_supervisor::FinishOutcome::Committed
+        } else {
+            crate::profile_supervisor::FinishOutcome::Failed
+        },
+    );
     Transfer::Done(super::map_backend_login_result(
         handler,
         result,
