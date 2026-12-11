@@ -1,3 +1,5 @@
+use super::*;
+
 impl ProfileCaptureTicket {
     pub fn run_scoped<T>(&self, work: impl FnOnce() -> T) -> T {
         struct ResetGuard(Option<u64>);

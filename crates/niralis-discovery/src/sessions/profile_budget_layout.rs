@@ -66,4 +66,8 @@ pub struct ProfileCaptureTicket {
     generation: u64,
 }
 
-include!("profile_budget_p2.rs");
+#[path = "profile_budget_impl.rs"]
+mod profile_budget_impl;
+
+pub use profile_budget_impl::try_fence_profile_captures;
+pub(super) use profile_budget_impl::Permit;
