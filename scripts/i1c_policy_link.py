@@ -126,6 +126,7 @@ def main():
             ('bootstrap-execute', 'niralis_i1c_supervisor_t', 'niralis_i1c_supervisor_exec_t', 'file', 'execute'),
             ('bootstrap-root-search', 'niralis_i1c_supervisor_t', 'root_t', 'dir', 'search'),
             ('bootstrap-etc-getattr', 'niralis_i1c_supervisor_t', 'etc_t', 'file', 'getattr'),
+            ('bootstrap-etc-read', 'niralis_i1c_supervisor_t', 'etc_t', 'file', 'read'),
             ('bootstrap-getsched', 'niralis_i1c_supervisor_t', 'niralis_i1c_supervisor_t', 'process', 'getsched'),
             ('daemon-supervisor-dir-read', 'niralis_t', 'niralis_i1c_supervisor_t', 'dir', 'read'),
             ('init-supervisor-search', 'init_t', 'niralis_i1c_supervisor_t', 'dir', 'search'),

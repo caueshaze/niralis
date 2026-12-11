@@ -30,11 +30,11 @@
 ; attribute by design) needs dir search on root_t (AVC search root_t:dir x15
 ; at supervisor exec, permissive=0, readfix iteration 2).
 (allow niralis_i1c_supervisor_t root_t (dir (search)))
-; The loader stats /etc/ld.so.cache before mapping libraries (AVC getattr
-; etc_t:file, readfix iteration 3) and libc startup queries its own scheduling
-; attributes (AVC getsched self:process). Both fall back gracefully but are
-; denials under Enforcing at every supervisor start.
-(allow niralis_i1c_supervisor_t etc_t (file (getattr)))
+; The loader stats then reads/maps /etc/ld.so.cache (AVCs getattr then read
+; etc_t:file, readfix iterations 3 and final1) and libc startup queries its
+; own scheduling attributes (AVC getsched self:process). All fall back
+; gracefully but are denials under Enforcing at every supervisor start.
+(allow niralis_i1c_supervisor_t etc_t (file (getattr read)))
 (allow niralis_i1c_supervisor_t self (process (getsched)))
 ; Prestart exchanges length-prefixed JSON frames over a SOCK_DGRAM
 ; socketpair with SO_PASSCRED (candidate.rs send/recv). The kernel checks
