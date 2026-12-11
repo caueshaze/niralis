@@ -123,6 +123,7 @@ def main():
             ('bootstrap-rlimitinh', 'niralis_t', 'niralis_i1c_supervisor_t', 'process', 'rlimitinh'),
             ('bootstrap-map', 'niralis_i1c_supervisor_t', 'niralis_i1c_supervisor_exec_t', 'file', 'map'),
             ('bootstrap-read', 'niralis_i1c_supervisor_t', 'niralis_i1c_supervisor_exec_t', 'file', 'read'),
+            ('bootstrap-execute', 'niralis_i1c_supervisor_t', 'niralis_i1c_supervisor_exec_t', 'file', 'execute'),
             ('bootstrap-parent-sendto', 'niralis_t', 'niralis_t', 'unix_dgram_socket', 'sendto'),
             ('bootstrap-child-sendto', 'niralis_i1c_supervisor_t', 'niralis_t', 'unix_dgram_socket', 'sendto'),
             ('possession-entry', 'niralis_i1c_supervisor_t', 'niralis_i1c_probe_t', 'process', 'dyntransition'),
