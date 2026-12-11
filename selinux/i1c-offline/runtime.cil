@@ -119,8 +119,9 @@
 (allow niralis_t niralis_i1c_owner_t (file (read open getattr)))
 (allow niralis_t niralis_i1c_supervisor_t (process (sigkill signal getattr)))
 ; The daemon also lists /proc/<supervisor-pid>/fd when auditing the live
-; candidate (AVC read supervisor_t:dir name=fd, readfix iteration 4).
-(allow niralis_t niralis_i1c_supervisor_t (dir (search getattr read)))
+; candidate (AVCs read then open supervisor_t:dir name=fd, readfix
+; iterations 4 and final4).
+(allow niralis_t niralis_i1c_supervisor_t (dir (search getattr read open)))
 (allow niralis_t niralis_i1c_supervisor_t (file (read open getattr)))
 (allow niralis_t niralis_i1c_probe_t (dir (search getattr)))
 (allow niralis_t niralis_i1c_probe_t (file (read open getattr)))
@@ -137,5 +138,5 @@
 (allow init_t niralis_i1c_supervisor_t (dir (search)))
 (allow init_t niralis_i1c_supervisor_t (process (signal)))
 ; Systemd also reads /proc/<supervisor-pid>/{stat,comm,cgroup} while stopping
-; the daemon cgroup (AVC read supervisor_t:file, final2 boot).
-(allow init_t niralis_i1c_supervisor_t (file (read)))
+; the daemon cgroup (AVCs read then open supervisor_t:file, final2/final4).
+(allow init_t niralis_i1c_supervisor_t (file (read open)))
