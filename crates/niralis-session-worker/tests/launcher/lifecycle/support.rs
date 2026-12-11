@@ -98,20 +98,6 @@ fn require_af_unix_test_environment() -> bool {
     }
 }
 
-fn controlled_launcher_real_socketpair(bin: &str) -> WorkerSessionLauncher {
-    let mut launcher = WorkerSessionLauncher::new(
-        PathBuf::from(bin),
-        PathBuf::from("/usr/libexec/niralis-session-child"),
-        PathBuf::from("/usr/libexec/niralis-session-probe"),
-        Duration::from_secs(2),
-        Vec::new(),
-    )
-    .expect("controlled launcher should build");
-    launcher.use_supervisor_test_fixture_for_test();
-    launcher.use_inherited_supervisor_control_for_test();
-    launcher
-}
-
 #[test]
 fn worker_launcher_returns_started_session() {
     let launcher = launcher_for(env!("CARGO_BIN_EXE_niralis-session-worker"));
