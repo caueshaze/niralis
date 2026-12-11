@@ -17,8 +17,12 @@
 ; 2026-12-10, permissive=0). The loader in supervisor_t also maps its own
 ; entrypoint file. The refpolicy domtrans macro only dontaudits this trio,
 ; which does not cover the quiesced, credential-dropping prestart path.
+; The kernel binfmt loader reads the ELF under the new domain during exec,
+; so supervisor_t also needs file read on its own entrypoint (AVC
+; permissive=0, 2026-12-10 operational revalidation; entrypoint/map were
+; already granted). No other permission on this pair is granted.
 (allow niralis_t niralis_i1c_supervisor_t (process (noatsecure siginh rlimitinh)))
-(allow niralis_i1c_supervisor_t niralis_i1c_supervisor_exec_t (file (map)))
+(allow niralis_i1c_supervisor_t niralis_i1c_supervisor_exec_t (file (map read)))
 ; Prestart exchanges length-prefixed JSON frames over a SOCK_DGRAM
 ; socketpair with SO_PASSCRED (candidate.rs send/recv). The kernel checks
 ; unix_dgram_socket sendto on each send: parent side proven by AVC
