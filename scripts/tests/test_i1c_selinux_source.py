@@ -36,8 +36,10 @@ class I1CPolicySourceTests(unittest.TestCase):
 
     def test_actual_policy_queries_do_not_open_the_transfer_gate(self):
         source = (ROOT / "crates/niralis-session/src/worker_attempt/process/selinux_preconditions.rs").read_text()
+        process_dir = ROOT / "crates/niralis-session/src/worker_attempt/process"
         gate = "\n".join(path.read_text() for path in sorted(
-            (ROOT / "crates/niralis-session/src/worker_attempt/process").glob("types*.rs")))
+            list(process_dir.glob("types*.rs"))
+            + [process_dir / "worker_attempt_impl.rs", process_dir / "worker_attempt_probe_gate.rs"]))
         self.assertIn("security_getenforce", source)
         self.assertIn("getpidcon", source)
         self.assertIn("selinux_check_access", source)
