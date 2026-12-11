@@ -138,5 +138,6 @@
 (allow init_t niralis_i1c_supervisor_t (dir (search)))
 (allow init_t niralis_i1c_supervisor_t (process (signal)))
 ; Systemd also reads /proc/<supervisor-pid>/{stat,comm,cgroup} while stopping
-; the daemon cgroup (AVCs read then open supervisor_t:file, final2/final4).
-(allow init_t niralis_i1c_supervisor_t (file (read open)))
+; the daemon cgroup (AVCs read, open, then getattr+ioctl supervisor_t:file,
+; final2/final4/final5 boots, each layer exposed as the previous was granted).
+(allow init_t niralis_i1c_supervisor_t (file (read open getattr ioctl)))
