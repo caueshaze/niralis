@@ -59,11 +59,34 @@ impl EffectivePolicyWindow {
         guard.initial = guard.snapshot()?;
         // Pin the complete linked artifact, not four selected AV decisions.
         // This candidate hash must be regenerated/reviewed on every base change.
+        //
+        // The kernel readback at /sys/fs/selinux/policy is a re-serialization
+        // of the loaded policydb (policydb_to_image), not the file bytes:
+        // entry order follows kernel hashtab iteration and boolean slots
+        // carry current values. Byte-equality with the linked file is
+        // therefore unattainable in general (operational validation
+        // 2026-12-10: identical length/headers, rule sets identical under
+        // sediff, bytes permuted throughout). The binding is instead:
+        // the installed file load_policy loads must hash to the reviewed
+        // digest, and the kernel image header (version/config/counts)
+        // must match that file's header exactly. Root/policy
+        // administration remains the approved trust authority for the
+        // initial load; the status sequence below pins continuity for
+        // the whole window.
         let expected = include_str!("../../../selinux/i1c-offline/candidate.sha256").trim();
         let mut file = File::open("/sys/fs/selinux/policy")?.take(64 * 1024 * 1024 + 1);
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        if bytes.len() > 64 * 1024 * 1024 || format!("{:x}", Sha256::digest(&bytes)) != expected {
+        let mut kernel_bytes = Vec::new();
+        file.read_to_end(&mut kernel_bytes)?;
+        let kernel_header = parse_policy_image_header(&kernel_bytes).ok_or_else(rejected)?;
+        let installed_path = installed_policy_path(kernel_header.version);
+        let mut installed = File::open(&installed_path)
+            .map_err(|_| rejected())?
+            .take(64 * 1024 * 1024 + 1);
+        let mut file_bytes = Vec::new();
+        installed
+            .read_to_end(&mut file_bytes)
+            .map_err(|_| rejected())?;
+        if !verify_effective_binding(&kernel_bytes, &file_bytes, expected) {
             return Err(rejected());
         }
         guard.check()?;
@@ -118,6 +141,8 @@ impl Drop for EffectivePolicyWindow {
     }
 }
 
+include!("i1c_policy_binding.rs");
+
 fn rejected() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
@@ -166,51 +191,5 @@ impl EffectivePolicyWindow {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn change_and_restore_poison_the_entire_window() {
-        let mut words = [1u32, 4, 1, 7, 1];
-        let mut guard = std::mem::ManuallyDrop::new(EffectivePolicyWindow {
-            page: words.as_mut_ptr().cast(),
-            initial: Status {
-                sequence: 4,
-                enforcing: 1,
-                policyload: 7,
-                deny_unknown: 1,
-            },
-            failed: false,
-            opened: std::time::Instant::now(),
-        });
-        assert!(guard.check().is_ok());
-        words[1] = 8; // permissive then enforcing again, same policy bytes.
-        assert!(guard.check().is_err());
-        words[1] = 4;
-        assert!(guard.check().is_err());
-        assert_eq!(words[1], 4);
-    }
-    #[test]
-    fn rejects_odd_unknown_permissive_and_reloaded_snapshots() {
-        for words in [
-            [1, 5, 1, 7, 1],
-            [2, 4, 1, 7, 1],
-            [1, 4, 0, 7, 1],
-            [1, 4, 1, 8, 1],
-            [1, 4, 1, 7, 0],
-        ] {
-            let mut words = words;
-            let mut guard = std::mem::ManuallyDrop::new(EffectivePolicyWindow {
-                page: words.as_mut_ptr().cast(),
-                initial: Status {
-                    sequence: 4,
-                    enforcing: 1,
-                    policyload: 7,
-                    deny_unknown: 1,
-                },
-                failed: false,
-                opened: std::time::Instant::now(),
-            });
-            assert!(guard.check().is_err());
-        }
-    }
-}
+#[path = "i1c_policy_window_tests.rs"]
+mod tests;

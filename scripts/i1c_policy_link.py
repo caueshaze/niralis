@@ -118,6 +118,12 @@ def main():
         required = [
             ('owner-entry', 'niralis_t', 'niralis_i1c_owner_t', 'process', 'transition'),
             ('bootstrap-entry', 'niralis_t', 'niralis_i1c_supervisor_t', 'process2', 'nnp_transition'),
+            ('bootstrap-noatsecure', 'niralis_t', 'niralis_i1c_supervisor_t', 'process', 'noatsecure'),
+            ('bootstrap-siginh', 'niralis_t', 'niralis_i1c_supervisor_t', 'process', 'siginh'),
+            ('bootstrap-rlimitinh', 'niralis_t', 'niralis_i1c_supervisor_t', 'process', 'rlimitinh'),
+            ('bootstrap-map', 'niralis_i1c_supervisor_t', 'niralis_i1c_supervisor_exec_t', 'file', 'map'),
+            ('bootstrap-parent-sendto', 'niralis_t', 'niralis_t', 'unix_dgram_socket', 'sendto'),
+            ('bootstrap-child-sendto', 'niralis_i1c_supervisor_t', 'niralis_t', 'unix_dgram_socket', 'sendto'),
             ('possession-entry', 'niralis_i1c_supervisor_t', 'niralis_i1c_probe_t', 'process', 'dyntransition'),
             ('capture-read', 'niralis_i1c_owner_t', 'bin_t', 'file', 'read'),
             ('capture-lease', 'niralis_i1c_owner_t', 'bin_t', 'file', 'lock'),

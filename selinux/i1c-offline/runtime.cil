@@ -11,6 +11,21 @@
 (allow niralis_i1c_owner_t niralis_t (fifo_file (read write getattr)))
 (allow niralis_i1c_owner_t self (process (getattr getcap setcap)))
 ; Bootstrap audits user bus in supervisor_t, then enters before Ready/capture.
+; prestart_confined blocks all signals (startup_quiescence), drops uid/gid in
+; pre_exec and inherits rlimits across the domain transition; the kernel
+; therefore requires siginh/rlimitinh/noatsecure on top of transition (AVCs
+; 2026-12-10, permissive=0). The loader in supervisor_t also maps its own
+; entrypoint file. The refpolicy domtrans macro only dontaudits this trio,
+; which does not cover the quiesced, credential-dropping prestart path.
+(allow niralis_t niralis_i1c_supervisor_t (process (noatsecure siginh rlimitinh)))
+(allow niralis_i1c_supervisor_t niralis_i1c_supervisor_exec_t (file (map)))
+; Prestart exchanges length-prefixed JSON frames over a SOCK_DGRAM
+; socketpair with SO_PASSCRED (candidate.rs send/recv). The kernel checks
+; unix_dgram_socket sendto on each send: parent side proven by AVC
+; niralis_t->niralis_t sendto; child side is the same send() call in
+; run_child over the inherited FD 3 (peer socket labelled by niralis_t).
+(allow niralis_t niralis_t (unix_dgram_socket (sendto)))
+(allow niralis_i1c_supervisor_t niralis_t (unix_dgram_socket (sendto)))
 (allow niralis_i1c_supervisor_t self (process (setcurrent getcap getsession getpgid)))
 (allow niralis_i1c_supervisor_t niralis_i1c_probe_t (process (dyntransition)))
 (allow niralis_i1c_probe_t self (process (getcap getsession getpgid)))
