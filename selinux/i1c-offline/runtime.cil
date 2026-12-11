@@ -70,6 +70,14 @@
 (allow niralis_i1c_supervisor_t var_run_t (lnk_file (read)))
 (allow niralis_i1c_probe_t var_run_t (lnk_file (read)))
 (allow niralis_i1c_probe_t var_run_t (dir (search)))
+; Final exec transition probe_t -> unconfined_t follows the same
+; prestart pattern (signals blocked, rlimits inherited, AT_SECURE
+; suppressed around the setexec-only transition): the kernel denied
+; noatsecure/rlimitinh/siginh on the execveat, and the new domain's
+; use of inherited probe-labelled fds (AVCs permissive=0, first
+; production probe execveat).
+(allow niralis_i1c_probe_t unconfined_t (process (noatsecure siginh rlimitinh)))
+(allow unconfined_t niralis_i1c_probe_t (fd (use)))
 (allow niralis_i1c_probe_t etc_t (file (getattr read open map)))
 (allow niralis_i1c_probe_t security_t (filesystem (getattr)))
 (allow niralis_i1c_probe_t proc_t (file (read)))
@@ -191,9 +199,15 @@
 (typeattribute niralis_i1c_not_possession_probe)
 (typeattributeset niralis_i1c_not_possession_probe (not (niralis_i1c_probe_t)))
 (neverallow niralis_i1c_supervisor_t niralis_i1c_not_possession_probe (process (transition dyntransition)))
-; No final-domain FD-use grant is needed: all possession FDs are CLOEXEC or
-; closed before exec. Successful execution can never be rollback evidence.
-(neverallow niralis_i1c_not_probe niralis_i1c_probe_t (fd (use)))
+; Final-domain FD use is limited to the approved exec successor: the
+; SCM_RIGHTS-received executable descriptor carries the probe label and
+; the kernel checks fd use by the post-exec credentials at execveat, so
+; unconfined_t (excluded from other_exec_target by design) is excepted
+; here and nowhere else. Successful execution can never be rollback
+; evidence.
+(typeattribute niralis_i1c_not_probe_no_final)
+(typeattributeset niralis_i1c_not_probe_no_final (not (niralis_i1c_probe_t unconfined_t)))
+(neverallow niralis_i1c_not_probe_no_final niralis_i1c_probe_t (fd (use)))
 (neverallow niralis_i1c_probe_t niralis_i1c_all_types (io_uring (sqpoll override_creds)))
 (neverallow niralis_i1c_owner_t niralis_i1c_all_types (io_uring (sqpoll override_creds)))
 ; Label/enforcing queries performed by bootstrap and possession verification.
