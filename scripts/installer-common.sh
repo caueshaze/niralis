@@ -18,6 +18,8 @@ ni_check_fresh_install_guard() {
     local path
     for path in /usr/sbin/niralisd /usr/bin/niralisd /usr/bin/niralisctl /usr/local/bin/niralisctl \
         /usr/libexec/niralis-session-worker /usr/libexec/niralis-session-child /usr/libexec/niralis-session-probe \
+        /usr/libexec/niralis-capability-owner /usr/libexec/niralis-profile-supervisor \
+        /usr/share/niralis/i1c/candidate.policy \
         /etc/systemd/system/niralisd.service /usr/lib/systemd/system/niralisd.service \
         /etc/pam.d/niralis /usr/lib/tmpfiles.d/niralis.conf /etc/tmpfiles.d/niralis.conf \
         /run/niralis /run/niralis-admission /var/lib/niralis /var/lib/niralis/recovery; do

@@ -23,11 +23,22 @@ Options:
   --skip-build              Reuse existing target/release artifacts.
   --restart                 Restart niralisd after installation.
                             Do not use while a graphical session is active.
+  --trusted-profile         Opt-in: also install niralis-capability-owner and
+                            niralis-profile-supervisor to /usr/libexec and
+                            stage the reviewed I1.C candidate policy at
+                            /usr/share/niralis/i1c/candidate.policy.
+                            Default off. Staging never loads the candidate
+                            policy and never enables TrustedProfile; loading
+                            and profile opt-in remain manual operator acts.
+  --dry-run                 Print the installation plan and exit without
+                            building, testing, or modifying anything.
   --interactive             Ask the options interactively.
   -h, --help                Show this help.
 
 SELinux is not modified unless --selinux is supplied. The persistent ledger
-directory is always provisioned as root:root with mode 0700.
+directory is always provisioned as root:root with mode 0700. This installer
+never creates or overwrites /etc/niralis/niralis.toml; TrustedProfile stays
+disabled unless the operator sets enabled = true there explicitly.
 EOF
 }
 
@@ -43,6 +54,8 @@ run_tests=true
 run_format_check=true
 run_build=true
 restart=false
+trusted_profile=false
+dry_run=false
 interactive=false
 arguments_supplied=$#
 
@@ -106,6 +119,8 @@ while (($#)); do
         --skip-format-check) run_format_check=false ;;
         --skip-build) run_build=false ;;
         --restart) restart=true ;;
+        --trusted-profile) trusted_profile=true ;;
+        --dry-run) dry_run=true ;;
         --interactive) interactive=true ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; die "unknown option: $1" ;;
@@ -113,8 +128,9 @@ while (($#)); do
     shift
 done
 
-if [[ "$interactive" == true ]] ||
-    [[ "$arguments_supplied" -eq 0 && -t 0 && -t 1 ]]; then
+if [[ "$dry_run" == false ]] &&
+    { [[ "$interactive" == true ]] ||
+    [[ "$arguments_supplied" -eq 0 && -t 0 && -t 1 ]]; }; then
     interactive_menu
 fi
 
@@ -123,6 +139,63 @@ cd "$repo_root"
 
 if [[ ! -f Cargo.toml || ! -d crates ]]; then
     die "not a Niralis repository: $repo_root"
+fi
+
+candidate_policy=target/i1c-offline/artifact/candidate.policy
+expected_candidate_hash=''
+[[ -f selinux/i1c-offline/candidate.sha256 ]] &&
+    expected_candidate_hash="$(cat selinux/i1c-offline/candidate.sha256)"
+
+check_trusted_profile_inputs() {
+    local tp_artifact actual
+    for tp_artifact in \
+        target/release/niralis-capability-owner \
+        target/release/niralis-profile-supervisor; do
+        [[ -x "$tp_artifact" ]] ||
+            die "TrustedProfile staging requires built artifact: $tp_artifact"
+    done
+    [[ -n "$expected_candidate_hash" ]] ||
+        die 'missing versioned candidate hash: selinux/i1c-offline/candidate.sha256'
+    [[ -f "$candidate_policy" ]] ||
+        die "TrustedProfile staging requires the linked candidate at $candidate_policy (see selinux/i1c-offline/README.md); refusing to invent one"
+    actual="$(sha256sum "$candidate_policy" | awk '{print $1}')" ||
+        die 'cannot hash candidate policy artifact'
+    [[ "$actual" == "$expected_candidate_hash" ]] ||
+        die "candidate policy SHA-256 mismatch: got $actual, expected $expected_candidate_hash"
+}
+
+if "$dry_run"; then
+    printf '%s\n' 'Niralis local installation plan (dry run; nothing will change):'
+    printf '  pull=%s format_check=%s tests=%s build=%s restart=%s selinux=%s trusted_profile=%s\n' \
+        "$pull" "$run_format_check" "$run_tests" "$run_build" "$restart" \
+        "$install_selinux" "$trusted_profile"
+    printf '%s\n' \
+        '  install target/release/niralisd -> /usr/sbin/niralisd' \
+        '  install target/release/niralisctl -> /usr/bin/niralisctl' \
+        '  install target/release/niralis-session-worker -> /usr/libexec/niralis-session-worker' \
+        '  install target/release/niralis-session-child -> /usr/libexec/niralis-session-child' \
+        '  install target/release/niralis-session-probe -> /usr/libexec/niralis-session-probe' \
+        '  install systemd/niralisd.service -> /etc/systemd/system/niralisd.service' \
+        '  install systemd/tmpfiles.d/niralis.conf -> /usr/lib/tmpfiles.d/niralis.conf' \
+        '  install config/pam/niralis -> /etc/pam.d/niralis' \
+        '  install Niri session-environment drop-in -> /etc/systemd/user/niri.service.d/'
+    if "$install_selinux"; then
+        printf '%s\n' '  selinux: semodule -i selinux/niralis.pp (base policy only; I1.C candidate is never loaded here)'
+    else
+        printf '%s\n' '  selinux: skipped'
+    fi
+    if "$trusted_profile"; then
+        check_trusted_profile_inputs
+        printf '%s\n' \
+            '  install target/release/niralis-capability-owner -> /usr/libexec/niralis-capability-owner' \
+            '  install target/release/niralis-profile-supervisor -> /usr/libexec/niralis-profile-supervisor' \
+            "  stage $candidate_policy -> /usr/share/niralis/i1c/candidate.policy (SHA-256 verified; NOT loaded)"
+        printf '%s\n' '  trusted_profile: staged only; /etc/niralis/niralis.toml untouched, enabled remains false by default'
+    else
+        printf '%s\n' '  trusted_profile: skipped (no capability-owner/profile-supervisor/candidate staging)'
+    fi
+    printf '%s\n' 'Dry run complete: no build, no test, no privileged command, no modification.'
+    exit 0
 fi
 
 if "$pull"; then
@@ -153,6 +226,9 @@ for artifact in "${artifacts[@]}"; do
     [[ -f "$artifact" ]] || die "missing release artifact: $artifact; remove --skip-build or build it first"
     [[ -x "$artifact" ]] || die "release artifact is not executable: $artifact"
 done
+if "$trusted_profile"; then
+    check_trusted_profile_inputs
+fi
 
 if ((EUID == 0)); then
     NI_PRIV=()
@@ -224,6 +300,11 @@ install_artifact target/release/niralisctl /usr/bin/niralisctl
 install_artifact target/release/niralis-session-worker /usr/libexec/niralis-session-worker
 install_artifact target/release/niralis-session-child /usr/libexec/niralis-session-child
 install_artifact target/release/niralis-session-probe /usr/libexec/niralis-session-probe
+if "$trusted_profile"; then
+    install_artifact target/release/niralis-capability-owner /usr/libexec/niralis-capability-owner
+    install_artifact target/release/niralis-profile-supervisor /usr/libexec/niralis-profile-supervisor
+    "${root[@]}" install -Dm0644 "$candidate_policy" /usr/share/niralis/i1c/candidate.policy
+fi
 "${root[@]}" install -Dm0644 systemd/niralisd.service /etc/systemd/system/niralisd.service
 "${root[@]}" install -Dm0644 systemd/tmpfiles.d/niralis.conf /usr/lib/tmpfiles.d/niralis.conf
 "${root[@]}" install -Dm0644 config/pam/niralis /etc/pam.d/niralis
@@ -301,6 +382,12 @@ printf 'Installed worker: %s\n' /usr/libexec/niralis-session-worker
 printf 'Ledger directory: %s\n' /var/lib/niralis/recovery
 printf 'Ledger ownership/mode: %s\n' "$ledger_metadata"
 printf 'SELinux: %s\n' "$([[ "$install_selinux" == true ]] && printf enabled || printf skipped)"
+if "$trusted_profile"; then
+    printf '%s\n' 'TrustedProfile: staged capability-owner/profile-supervisor and candidate policy (NOT loaded, NOT enabled).'
+    printf '%s\n' 'Activation remains manual: load the candidate policy under separate authorization and set enabled = true in /etc/niralis/niralis.toml explicitly.'
+else
+    printf '%s\n' 'TrustedProfile: not staged (default).'
+fi
 if "$restart"; then
     printf '%s\n' 'Service restart requested; inspect with: systemctl status niralisd.service --no-pager -l'
 else
