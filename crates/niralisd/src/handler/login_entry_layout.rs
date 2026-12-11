@@ -80,7 +80,7 @@ where
             attempt: state.identity().attempt_id,
             generation,
         };
-        if !handler.profile_supervisor.bind_once(supervisor_binding) || !handler.profile_supervisor.still_alive() {
+        if !handler.profile_supervisor.bind_once(supervisor_binding.clone()) || !handler.profile_supervisor.still_alive() {
             let _pre_backend = super::login_cancellation::PreBackendGuard(cancel);
             return session_unavailable();
         }
@@ -94,6 +94,7 @@ where
                     mode: &mode,
                     binding: binding.clone(),
                     generation,
+                    supervisor_binding,
                     conversation,
                 },
                 state,

@@ -2,6 +2,7 @@ impl Candidate {
     pub fn pid(&self) -> u32 { self.transport.child.id() }
     pub fn binding(&self) -> &AttemptBinding { &self.binding }
     pub fn is_dead(&self) -> bool { self.dead }
+    pub fn peek_alive(&mut self) -> bool { self.transport.peek_alive() }
     pub fn handoff_completed(&self) -> bool { self.handoff_completed }
     pub fn rollback_completed(&self) -> bool { self.rollback_completed }
     pub fn request_authority(&mut self) -> io::Result<AuthenticatedProfileRequest> {

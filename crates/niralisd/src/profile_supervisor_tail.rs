@@ -1,6 +1,20 @@
 impl ProfileSupervisorCoordinator {
+    fn bound_candidate<'a>(
+        state: &'a mut State,
+        binding: &AttemptBinding,
+    ) -> Option<&'a mut Candidate> {
+        match state {
+            State::Bound(candidate)
+                if candidate.binding() == binding && !candidate.is_dead() =>
+            {
+                Some(candidate)
+            }
+            _ => None,
+        }
+    }
     pub(crate) fn request_rollback(
         &self,
+        binding: &AttemptBinding,
         proof: niralis_session::profile_supervisor_candidate::ProfileRollbackDisposalProof,
         ticket: Option<niralis_discovery::ProfileCaptureTicket>,
     ) -> Option<niralis_session::profile_supervisor_candidate::AuthenticatedProfileRollbackRequest>
@@ -8,27 +22,16 @@ impl ProfileSupervisorCoordinator {
         let Ok(mut state) = self.state.lock() else {
             return None;
         };
-        let request = match &mut *state {
-            State::Bound(c) => c.request_rollback(proof, ticket).ok(),
-            _ => None,
-        };
-        if request.is_none() {
-            *state = State::Unavailable;
-        }
-        request
+        Self::bound_candidate(&mut state, binding)?.request_rollback(proof, ticket).ok()
     }
-    pub(crate) fn complete_rollback(&self, released: bool) -> bool {
+    pub(crate) fn complete_rollback(&self, binding: &AttemptBinding, released: bool) -> bool {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
-        let done = match &mut *state {
-            State::Bound(c) => c.complete_rollback(released).is_ok(),
-            _ => false,
-        };
-        if !done {
-            *state = State::Unavailable;
+        match Self::bound_candidate(&mut state, binding) {
+            Some(candidate) => candidate.complete_rollback(released).is_ok(),
+            None => false,
         }
-        done
     }
     pub(crate) fn arbiter_enabled(&self) -> bool {
         #[cfg(test)]
@@ -42,60 +45,50 @@ impl ProfileSupervisorCoordinator {
     }
     pub(crate) fn request_authority(
         &self,
+        binding: &AttemptBinding,
     ) -> Option<niralis_session::profile_supervisor_candidate::AuthenticatedProfileRequest> {
         let Ok(mut state) = self.state.lock() else {
             return None;
         };
-        let request = match &mut *state {
-            State::Bound(candidate) => candidate.request_authority().ok(),
-            _ => None,
-        };
-        if request.is_none() {
-            *state = State::Unavailable;
-        }
-        request
+        Self::bound_candidate(&mut state, binding)?.request_authority().ok()
     }
     pub(crate) fn complete_authority(
         &self,
+        binding: &AttemptBinding,
         outcome: niralis_session::profile_supervisor_candidate::ProfileReservationOutcome,
     ) -> bool {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
-        let done = match &mut *state {
-            State::Bound(candidate) => candidate.complete_authority(outcome).is_ok(),
-            _ => false,
-        };
-        if !done {
-            *state = State::Unavailable;
+        match Self::bound_candidate(&mut state, binding) {
+            Some(candidate) => candidate.complete_authority(outcome).is_ok(),
+            None => false,
         }
-        done
     }
-    /// One attempt only. A timeout, death, poisoned lock or duplicate leaves
-    /// this coordinator unavailable for the rest of the daemon's lifetime.
+    /// Bind a fresh attempt context over the prepared candidate (first
+    /// attempt) or the idle persistent transport (later attempts). While an
+    /// attempt is Busy, a concurrent bind is rejected without touching the
+    /// active context. Any failure to bind closes the profile path.
     pub(crate) fn bind_once(&self, binding: AttemptBinding) -> bool {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
-        if let State::Bound(candidate) = &mut *state {
-            if candidate.require_alive().is_err() {
-                *state = State::Unavailable;
+        let prior = std::mem::replace(&mut *state, State::Closed);
+        let bound = match prior {
+            State::Prepared(unbound) => match unbound.bind(binding) {
+                Ok(candidate) => candidate,
+                Err(_) => return false,
+            },
+            State::Idle(transport) => match transport.bind_attempt(binding) {
+                Ok(candidate) => candidate,
+                Err(_) => return false,
+            },
+            State::Bound(candidate) => {
+                *state = State::Bound(candidate);
+                return false;
             }
-            return false;
-        }
-        if !matches!(&*state, State::Prepared(_)) {
-            return false;
-        }
-        let prior = std::mem::replace(&mut *state, State::Unavailable);
-        let State::Prepared(unbound) = prior else {
-            return false;
+            State::Closed => return false,
         };
-        let Ok(mut bound) = unbound.bind(binding.clone()) else {
-            return false;
-        };
-        if bound.require_alive().is_err() {
-            return false;
-        }
         *state = State::Bound(bound);
         // Authentication and identity alone cannot prove intervention, FD
         // transfer, migration or recovery; production must remain closed.
@@ -108,17 +101,15 @@ impl ProfileSupervisorCoordinator {
             self.operational_enabled
         }
     }
+    /// Liveness peek only: never consumes or modifies an attempt context.
     pub(crate) fn still_alive(&self) -> bool {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
-        let alive = match &mut *state {
-            State::Bound(candidate) => candidate.require_alive().is_ok(),
+        match &mut *state {
+            State::Bound(candidate) => candidate.peek_alive(),
+            State::Idle(transport) => transport.peek_alive(),
             _ => false,
-        };
-        if !alive {
-            *state = State::Unavailable;
         }
-        alive
     }
 }

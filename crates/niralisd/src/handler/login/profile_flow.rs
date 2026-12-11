@@ -23,6 +23,7 @@ pub(super) struct ProfileRequest<'a> {
     pub(super) binding: niralis_session::LoginRequestBinding,
     /// Seat generation observed before the arbiter reservation.
     pub(super) generation: u64,
+    pub(super) supervisor_binding: niralis_session::profile_supervisor_candidate::AttemptBinding,
     pub(super) conversation: Option<std::sync::Arc<dyn niralis_session::PamConversationTransport>>,
 }
 
@@ -60,17 +61,23 @@ where
         session_unavailable()
     };
     let (session, mode) = (request.session, request.mode);
-    let Some(authority) = handler.profile_supervisor.request_authority() else {
+    let Some(authority) = handler
+        .profile_supervisor
+        .request_authority(&request.supervisor_binding)
+    else {
         return retain(state);
     };
     let outcome = handler
         .login_backend
         .reserve_authenticated_profile(authority);
-    if !handler.profile_supervisor.complete_authority(outcome)
+    if !handler
+        .profile_supervisor
+        .complete_authority(&request.supervisor_binding, outcome)
         || outcome != ProfileReservationOutcome::Reserved
     {
         return retain(state);
     }
+    let supervisor_binding = request.supervisor_binding.clone();
     let finish = |released: bool,
                   proof_request: Option<
         niralis_session::profile_supervisor_candidate::AuthenticatedProfileRollbackRequest,
@@ -81,7 +88,9 @@ where
                     .login_backend
                     .rollback_authenticated_profile(rollback)
             });
-        let acknowledged = handler.profile_supervisor.complete_rollback(released);
+        let acknowledged = handler
+            .profile_supervisor
+            .complete_rollback(&supervisor_binding, released);
         if released && acknowledged {
             let _ = state.complete_operation(operation, false);
             let cancelled = state.is_cancellation_requested();
@@ -110,12 +119,16 @@ where
         && !state.is_cancellation_requested();
     if !capture_allowed {
         let request = handler.profile_supervisor.request_rollback(
+            &supervisor_binding,
             ProfileRollbackDisposalProof::pre_capture_untainted(identity),
             None,
         );
         return finish(request.is_some(), request);
     }
-    let Some(intent) = handler.profile_supervisor.request_capture_intent() else {
+    let Some(intent) = handler
+        .profile_supervisor
+        .request_capture_intent(&supervisor_binding)
+    else {
         return retain(state);
     };
     let ticket = handler
@@ -123,7 +136,7 @@ where
         .authorize_authenticated_profile_capture(intent);
     if !handler
         .profile_supervisor
-        .complete_capture_intent(ticket.is_some())
+        .complete_capture_intent(&supervisor_binding, ticket.is_some())
     {
         return retain(state);
     }
@@ -217,6 +230,9 @@ where
     let Ok(proof) = proof else {
         return retain(state);
     };
-    let rollback_request = handler.profile_supervisor.request_rollback(proof, ticket);
+    let rollback_request =
+        handler
+            .profile_supervisor
+            .request_rollback(&supervisor_binding, proof, ticket);
     finish(rollback_request.is_some(), rollback_request)
 }

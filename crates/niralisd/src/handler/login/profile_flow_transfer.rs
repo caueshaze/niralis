@@ -63,7 +63,10 @@ where
             return Transfer::Done(session_unavailable());
         }
     }
-    let Some(handoff) = handler.profile_supervisor.request_launch_handoff(ticket) else {
+    let Some(handoff) = handler
+        .profile_supervisor
+        .request_launch_handoff(&request.supervisor_binding, ticket)
+    else {
         let _ = state.fail_without_cancel(RecoveryOutcome::Indeterminate);
         return Transfer::Done(session_unavailable());
     };
