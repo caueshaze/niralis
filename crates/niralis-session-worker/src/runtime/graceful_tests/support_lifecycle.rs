@@ -158,4 +158,21 @@
         unrefs: AtomicUsize,
         fail: Option<crate::payload_scope::PayloadScopeError>,
         observe_fail: Option<crate::payload_scope::PayloadScopeError>,
+        consume_fails: bool,
+        observe_calls: AtomicUsize,
+        observe_fail_after_first: Option<crate::payload_scope::PayloadScopeError>,
+        terminal_flip_at_call: Option<usize>,
+    }
+
+    struct FailingObserver(OwnedFd);
+    impl crate::payload_scope::PayloadBoundaryObserver for FailingObserver {
+        fn as_raw_fd(&self) -> RawFd {
+            self.0.as_raw_fd()
+        }
+        fn poll_events(&self) -> libc::c_short {
+            libc::POLLIN
+        }
+        fn consume_wakeup(&mut self) -> Result<(), crate::payload_scope::PayloadScopeError> {
+            Err(crate::payload_scope::PayloadScopeError::ObserverFailed)
+        }
     }
