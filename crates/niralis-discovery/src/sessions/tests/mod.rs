@@ -6,3 +6,4 @@ mod list;
 mod profile;
 mod profile_authority;
 mod profile_limits;
+mod trusted_profile_id;

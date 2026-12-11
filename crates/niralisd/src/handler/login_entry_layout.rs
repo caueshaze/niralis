@@ -11,12 +11,39 @@ where
     U: UserDirectory,
     D: SessionDirectory,
 {
+    // Dispatch is gated by the explicit operator opt-in, not by live
+    // coordinator liveness: if a profile is configured+registered but the
+    // supervisor cannot bind, TrustedProfile selection fails closed below
+    // instead of silently downgrading to Traditional desktop-entry exec.
+    // trusted_profile_id only reads in-memory catalog state; profile file
+    // resolution still happens post-authentication in the profile flow.
+    let mode = if handler
+        .config
+        .profile_supervisor
+        .as_ref()
+        .is_some_and(|s| s.enabled)
+    {
+        match handler.session_directory.trusted_profile_id(&session) {
+            Ok(Some(profile_id)) => LaunchModeSelector::TrustedProfile { profile_id },
+            Ok(None) => LaunchModeSelector::Traditional,
+            Err(error) => {
+                debug!(
+                    session_id = %session,
+                    error = %error,
+                    "trusted profile dispatch unavailable"
+                );
+                return session_unavailable();
+            }
+        }
+    } else {
+        LaunchModeSelector::Traditional
+    };
     handle_login_with_mode_and_binding(
         handler,
         username,
         password,
         session,
-        LaunchModeSelector::Traditional,
+        mode,
         connection,
         conversation,
     )
