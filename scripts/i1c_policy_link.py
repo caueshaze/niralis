@@ -158,6 +158,7 @@ def main():
             ('supervisor-userbus-read', 'niralis_i1c_supervisor_t', 'init_t', 'unix_stream_socket', 'read'),
             ('supervisor-userbus-write', 'niralis_i1c_supervisor_t', 'init_t', 'unix_stream_socket', 'write'),
             ('supervisor-socket-bind', 'niralis_i1c_supervisor_t', 'niralis_i1c_supervisor_t', 'unix_stream_socket', 'bind'),
+            ('supervisor-run-search', 'niralis_i1c_supervisor_t', 'var_run_t', 'dir', 'search'),
             ('owner-entry-noatsecure', 'niralis_t', 'niralis_i1c_owner_t', 'process', 'noatsecure'),
             ('owner-entry-siginh', 'niralis_t', 'niralis_i1c_owner_t', 'process', 'siginh'),
             ('owner-entry-rlimitinh', 'niralis_t', 'niralis_i1c_owner_t', 'process', 'rlimitinh'),
