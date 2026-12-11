@@ -14,4 +14,7 @@ where
     }
 }
 
-include!("mod_p2.rs");
+#[path = "discovery_error.rs"]
+mod discovery_error;
+
+use discovery_error::discovery_error_response;
