@@ -68,6 +68,7 @@
 ; files (ioctl), systemd tracks the probe in its scope (ioctl), and the
 ; daemon runs a policy compute_av query during handoff (AVCs).
 (allow niralis_i1c_supervisor_t var_run_t (lnk_file (read)))
+(allow niralis_i1c_probe_t var_run_t (lnk_file (read)))
 (allow niralis_i1c_probe_t etc_t (file (getattr read open map)))
 (allow niralis_i1c_probe_t security_t (filesystem (getattr)))
 (allow niralis_i1c_probe_t proc_t (file (read)))
