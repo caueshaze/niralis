@@ -67,6 +67,18 @@
 (allow niralis_i1c_owner_t sysfs_t (dir (search getattr)))
 (allow niralis_i1c_owner_t fs_t (filesystem (getattr)))
 (allow niralis_i1c_owner_t null_device_t (chr_file (getattr read write open)))
+; EffectivePolicyWindow::open() also opens the installed policy file
+; (/etc/selinux/targeted/policy/policy.<version>, label semanage_store_t)
+; from both the daemon and the owner (bootstrap). The daemon side is proven
+; by AVC niralis_t semanage_store_t:dir search name=policy (permissive=0,
+; 2026-12-11 residual campaign); open/read/getattr are the same File::open +
+; read_to_end operation on the same file. The owner executes the identical
+; open() and additionally must traverse selinux_config_t ancestors, which
+; the base domain attributes do not cover outside the domain attribute set.
+; Read-only: no write/create authority over the policy store is granted.
+(allow niralis_i1c_owner_t selinux_config_t (dir (search)))
+(allow niralis_i1c_owner_t semanage_store_t (dir (search)))
+(allow niralis_i1c_owner_t semanage_store_t (file (getattr open read)))
 (allow niralis_i1c_supervisor_t null_device_t (chr_file (getattr read write open)))
 ; Exact selected executable still passes RootOwned, lease, digest and fs-verity.
 (typeattribute niralis_i1c_owner_read_dirs)
@@ -115,6 +127,12 @@
 ; The existing arbiter observes status/policy and process labels, not memory/FDs.
 (allow niralis_t security_t (security (read_policy)))
 (allow niralis_t security_t (file (read open getattr map)))
+; Installed-policy leg of EffectivePolicyWindow::open() (AVC above): the
+; daemon already traverses selinux_config_t ancestors under the base policy
+; (the AVC fired only at the semanage_store_t policy dir), so only the final
+; dir search and the file open/read/getattr of that same operation are new.
+(allow niralis_t semanage_store_t (dir (search)))
+(allow niralis_t semanage_store_t (file (getattr open read)))
 (allow niralis_t niralis_i1c_owner_t (dir (search getattr)))
 (allow niralis_t niralis_i1c_owner_t (file (read open getattr)))
 (allow niralis_t niralis_i1c_supervisor_t (process (sigkill signal getattr)))
