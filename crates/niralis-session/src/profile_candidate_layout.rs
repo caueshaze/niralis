@@ -116,4 +116,5 @@ pub struct Candidate {
 }
 
 include!("profile_supervisor_candidate_bootstrap.rs");
+include!("profile_supervisor_candidate_fault_child.rs");
 include!("profile_supervisor_candidate_child.rs");

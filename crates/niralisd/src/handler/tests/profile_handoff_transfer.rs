@@ -207,3 +207,7 @@ fn real_selection_bound_to_plan_reaches_launcher_and_probe_with_single_reservati
 #[cfg(test)]
 #[path = "profile_handoff_transfer_rollback_tests.rs"]
 mod profile_handoff_transfer_rollback_tests;
+
+#[cfg(test)]
+#[path = "profile_handoff_transfer_successive_tests.rs"]
+mod profile_handoff_transfer_successive_tests;

@@ -80,7 +80,17 @@ where
             attempt: state.identity().attempt_id,
             generation,
         };
-        if !handler.profile_supervisor.bind_once(supervisor_binding.clone()) || !handler.profile_supervisor.still_alive() {
+        if !handler.profile_supervisor.bind_once(supervisor_binding.clone()) {
+            let _pre_backend = super::login_cancellation::PreBackendGuard(cancel);
+            return session_unavailable();
+        }
+        if !handler.profile_supervisor.still_alive() {
+            // Ours just bound but the child died before the peek: close this
+            // attempt fail-closed instead of leaking a Busy zombie.
+            handler.profile_supervisor.finish_attempt(
+                &supervisor_binding,
+                crate::profile_supervisor::FinishOutcome::Failed,
+            );
             let _pre_backend = super::login_cancellation::PreBackendGuard(cancel);
             return session_unavailable();
         }

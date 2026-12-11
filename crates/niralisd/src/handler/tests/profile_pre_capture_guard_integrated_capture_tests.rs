@@ -94,7 +94,7 @@ fn integrated_capture_intent_then_ticket_scoped_resolution_then_verified_rollbac
     let authority = super::super::profile_support::test_authority();
     let binding = super::super::profile_support::binding_from(&authority);
     let attempt =
-        super::super::super::super::transactions::begin(&handler.transactions, &binding).unwrap();
+        super::super::super::transactions::begin(&handler.transactions, &binding).unwrap();
     let lifecycle = niralis_session::profile_supervisor_candidate::authority_lifecycle(
         &binding.connection_id,
         binding.connection_epoch,

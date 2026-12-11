@@ -61,11 +61,15 @@ pub fn fixture_quiescence_rejects_other_threads() -> io::Result<()> {
 }
 #[cfg(feature = "supervisor-test-fixtures")]
 pub fn prestart_fixture(path: &Path) -> io::Result<UnboundCandidate> {
-    prestart(path, unsafe { libc::geteuid() }, unsafe { libc::getegid() }, false, false)
+    prestart(path, unsafe { libc::geteuid() }, unsafe { libc::getegid() }, false, false, None)
+}
+#[cfg(feature = "supervisor-test-fixtures")]
+pub fn prestart_fixture_with_arg(path: &Path, arg: &str) -> io::Result<UnboundCandidate> {
+    prestart(path, unsafe { libc::geteuid() }, unsafe { libc::getegid() }, false, false, Some(arg))
 }
 #[cfg(feature = "supervisor-test-fixtures")]
 pub fn prestart_wrong_version_fixture(path: &Path) -> io::Result<UnboundCandidate> {
-    prestart(path, unsafe { libc::geteuid() }, unsafe { libc::getegid() }, false, true)
+    prestart(path, unsafe { libc::geteuid() }, unsafe { libc::getegid() }, false, true, None)
 }
 #[cfg(feature = "supervisor-test-fixtures")]
 pub fn spawn_fixture(path: &Path, binding: AttemptBinding) -> io::Result<Candidate> {
@@ -80,7 +84,7 @@ pub fn spawn_for_profile_fixture(path: Option<&Path>, profile: bool, binding: At
 #[cfg(feature = "supervisor-test-fixtures")]
 pub fn spawn_confined_candidate(path: &Path, binding: AttemptBinding, uid: u32, gid: u32) -> io::Result<Candidate> {
     if uid == 0 || gid == 0 || uid == unsafe { libc::geteuid() } || gid == unsafe { libc::getegid() } || !binding.valid() { return Err(denied()); }
-    prestart(path, uid, gid, true, false)?.bind(binding)
+    prestart(path, uid, gid, true, false, None)?.bind(binding)
 }
 
 pub fn run_profile_supervisor_child() -> io::Result<()> { run_child(true) }
@@ -111,7 +115,11 @@ fn run_child(strict: bool) -> io::Result<()> {
     let preflight = receive(&socket, parent as u32, peer.uid, peer.gid)?;
     if preflight.version != VERSION || preflight.kind != "preflight" || preflight.binding != bootstrap_binding() { return Err(denied()); }
     send(&socket, &Frame { version: VERSION, kind: "preflight-ready".into(), binding: preflight.binding, challenge: preflight.challenge })?;
-    if strict { socket.set_read_timeout(None)?; }
+    // The timeout guards only the preflight handshake. Afterwards the
+    // parent either speaks, closes the socket (EOF), or dies (PDEATHSIG in
+    // strict mode); a persistent supervisor must not time out between
+    // attempts, including under the non-strict fixture child.
+    socket.set_read_timeout(None)?;
     // One hello per attempt. A clean terminal exchange (handoff or rollback
     // ack) forgets the binding and awaits the next hello; EOF, a non-reserved
     // authority outcome, or any protocol error ends this process. State that
@@ -151,6 +159,8 @@ fn run_child(strict: bool) -> io::Result<()> {
                     terminal = true;
                     break;
                 }
+                // Terminal for this child on either ack; the parent and
+                // coordinator refuse transport reuse after a retained ack.
                 "request-rollback" => {
                     check(&next, "request-rollback", &hello.binding, &next.challenge)?;
                     send(&socket, &Frame { version: VERSION, kind: "rollback-request".into(), binding: hello.binding.clone(), challenge: next.challenge })?;
