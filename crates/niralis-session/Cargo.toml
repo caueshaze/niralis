@@ -89,6 +89,10 @@ path = "tests/profile_direct_probe.rs"
 required-features = ["supervisor-test-fixtures"]
 
 [[bin]]
+name = "niralis-capability-owner"
+path = "src/bin/niralis-capability-owner.rs"
+
+[[bin]]
 name = "niralis-profile-supervisor"
 path = "src/bin/niralis-profile-supervisor.rs"
 

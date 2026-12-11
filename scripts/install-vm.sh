@@ -5,20 +5,32 @@ set -euo pipefail
 usage() {
     cat <<'EOF'
 Usage: scripts/install-vm.sh --root RELEASE_ROOT [--no-restart]
+       [--trusted-profile] [--dry-run]
 
 RELEASE_ROOT contains target/release/, systemd/, config/pam/, and (when
 SELinux is enabled) the compiled SELinux policy and context manager.
 Existing installations and state are refused; upgrades are unsupported.
+
+--trusted-profile (default off) also installs niralis-capability-owner and
+niralis-profile-supervisor and stages the reviewed I1.C candidate policy
+from RELEASE_ROOT/target/i1c-offline/artifact/candidate.policy, verifying
+its SHA-256 against the versioned candidate.sha256. Staging never loads
+the candidate and never enables TrustedProfile.
+--dry-run prints the plan and exits without any privileged command.
 EOF
 }
 
 die() { printf 'install-vm: %s\n' "$*" >&2; exit 1; }
 release_root=''
 restart=true
+trusted_profile=false
+dry_run=false
 while (($#)); do
     case "$1" in
         --root) (($# >= 2)) || die '--root needs a value'; release_root=$2; shift ;;
         --no-restart) restart=false ;;
+        --trusted-profile) trusted_profile=true ;;
+        --dry-run) dry_run=true ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; die "unknown option: $1" ;;
     esac
@@ -26,6 +38,52 @@ while (($#)); do
 done
 [[ -n "$release_root" ]] || { usage >&2; die '--root is required'; }
 [[ -d "$release_root" ]] || die "release root does not exist: $release_root"
+
+candidate_policy="$release_root/target/i1c-offline/artifact/candidate.policy"
+expected_candidate_hash=''
+[[ -f "$release_root/selinux/i1c-offline/candidate.sha256" ]] &&
+    expected_candidate_hash="$(cat "$release_root/selinux/i1c-offline/candidate.sha256")"
+
+check_trusted_profile_inputs() {
+    local tp_artifact actual
+    for tp_artifact in niralis-capability-owner niralis-profile-supervisor; do
+        [[ -x "$release_root/target/release/$tp_artifact" ]] ||
+            die "TrustedProfile staging requires built artifact: $release_root/target/release/$tp_artifact"
+    done
+    [[ -n "$expected_candidate_hash" ]] ||
+        die 'missing versioned candidate hash in release root: selinux/i1c-offline/candidate.sha256'
+    [[ -f "$candidate_policy" ]] ||
+        die "TrustedProfile staging requires the linked candidate at $candidate_policy; refusing to invent one"
+    actual="$(sha256sum "$candidate_policy" | awk '{print $1}')" ||
+        die 'cannot hash candidate policy artifact'
+    [[ "$actual" == "$expected_candidate_hash" ]] ||
+        die "candidate policy SHA-256 mismatch: got $actual, expected $expected_candidate_hash"
+}
+
+if "$dry_run"; then
+    printf '%s\n' 'Niralis VM installation plan (dry run; nothing will change):'
+    printf '  root=%s restart=%s trusted_profile=%s\n' "$release_root" "$restart" "$trusted_profile"
+    for artifact in niralisd niralisctl niralis-session-worker niralis-session-child niralis-session-probe; do
+        [[ -x "$release_root/target/release/$artifact" ]] ||
+            die "missing executable: $release_root/target/release/$artifact"
+        printf '  install target/release/%s -> system layout\n' "$artifact"
+    done
+    printf '%s\n' \
+        '  install systemd unit, tmpfiles, PAM; provision niralis account and /var/lib/niralis (0700)' \
+        '  selinux: base niralis.pp only when Enforcing/Permissive (inspected at install time; I1.C candidate never loaded here)'
+    if "$trusted_profile"; then
+        check_trusted_profile_inputs
+        printf '%s\n' \
+            '  install target/release/niralis-capability-owner -> /usr/libexec/niralis-capability-owner' \
+            '  install target/release/niralis-profile-supervisor -> /usr/libexec/niralis-profile-supervisor' \
+            '  stage candidate.policy -> /usr/share/niralis/i1c/candidate.policy (SHA-256 verified; NOT loaded)'
+    else
+        printf '%s\n' '  trusted_profile: skipped (no capability-owner/profile-supervisor/candidate staging)'
+    fi
+    printf '%s\n' 'Dry run complete: no privileged command and no modification.'
+    exit 0
+fi
+
 command -v sudo >/dev/null 2>&1 || die 'sudo is required'
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 [[ -f "$script_dir/installer-common.sh" ]] || die 'missing installer-common.sh'
@@ -41,6 +99,9 @@ for artifact in "${artifacts[@]}"; do
     [[ -f "$artifact_dir/$artifact" && -x "$artifact_dir/$artifact" ]] ||
         die "missing executable: $artifact_dir/$artifact"
 done
+if "$trusted_profile"; then
+    check_trusted_profile_inputs
+fi
 [[ -f "$release_root/systemd/niralisd.service" ]] || die 'missing systemd/niralisd.service'
 [[ -f "$release_root/systemd/tmpfiles.d/niralis.conf" ]] || die 'missing systemd/tmpfiles.d/niralis.conf'
 [[ -f "$release_root/config/pam/niralis" ]] || die 'missing config/pam/niralis'
@@ -96,6 +157,11 @@ sudo install -Dm0755 "$artifact_dir/niralisctl" /usr/local/bin/niralisctl
 sudo install -Dm0755 "$artifact_dir/niralis-session-worker" /usr/libexec/niralis-session-worker
 sudo install -Dm0755 "$artifact_dir/niralis-session-child" /usr/libexec/niralis-session-child
 sudo install -Dm0755 "$artifact_dir/niralis-session-probe" /usr/libexec/niralis-session-probe
+if "$trusted_profile"; then
+    sudo install -Dm0755 "$artifact_dir/niralis-capability-owner" /usr/libexec/niralis-capability-owner
+    sudo install -Dm0755 "$artifact_dir/niralis-profile-supervisor" /usr/libexec/niralis-profile-supervisor
+    sudo install -Dm0644 "$candidate_policy" /usr/share/niralis/i1c/candidate.policy
+fi
 sudo install -Dm0644 "$release_root/systemd/niralisd.service" /etc/systemd/system/niralisd.service
 sudo install -Dm0644 "$release_root/systemd/tmpfiles.d/niralis.conf" /usr/lib/tmpfiles.d/niralis.conf
 sudo install -Dm0644 "$release_root/config/pam/niralis" /etc/pam.d/niralis
@@ -148,3 +214,8 @@ if "$restart"; then
     sudo runuser -u niralis -- /usr/bin/niralisctl --socket /run/niralis/niralisd.sock status
 fi
 printf '%s\n' 'VM installation completed.'
+if "$trusted_profile"; then
+    printf '%s\n' 'TrustedProfile: staged capability-owner/profile-supervisor and candidate policy (NOT loaded, NOT enabled). Activation remains a manual operator act under separate authorization.'
+else
+    printf '%s\n' 'TrustedProfile: not staged (default).'
+fi
