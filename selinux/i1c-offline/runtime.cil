@@ -36,6 +36,13 @@
 (allow niralis_i1c_supervisor_t niralis_exec_t (file (map read execute)))
 (allow niralis_i1c_supervisor_t tmpfs_t (file (write)))
 (allow niralis_i1c_supervisor_t init_t (fd (use)))
+; Before dyntransition, the probe in supervisor_t audits the existing user
+; bus (sd_bus_open_user/get_unique_name): the exchange over the
+; init_t-labelled user-manager socket is denied read/write, and client
+; socket setup is denied bind on itself (AVCs, permissive=0, first probe
+; exec, 2026-12-11). No bus daemon is created or launched by this audit.
+(allow niralis_i1c_supervisor_t init_t (unix_stream_socket (read write)))
+(allow niralis_i1c_supervisor_t self (unix_stream_socket (bind)))
 ; Owner spawn follows the same prestart pattern as the supervisor (signals
 ; blocked, rlimits inherited, credentials dropped around the domain
 ; transition), so the kernel raises the same trio on niralis_t ->
