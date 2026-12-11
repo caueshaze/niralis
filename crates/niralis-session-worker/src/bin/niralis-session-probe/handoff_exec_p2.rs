@@ -186,4 +186,4 @@ fn exec_script_from_descriptor(
     Ok(unsafe { libc::execve(path.as_ptr(), argv, envp) as libc::c_long })
 }
 
-include!("handoff_exec_p2_p2.rs");
+#[cfg(test)] #[path = "handoff_exec_capability_phase_tests.rs"] mod capability_phase_tests;
