@@ -210,12 +210,13 @@ fn internal_control_peer_uid() -> u32 {
 
 fn authorize_launch_watchdog(
     session_id: &str,
+    configured_session_id: &str,
 ) -> Result<Duration, crate::smoke::RealGraphicalSmokeGuardError> {
     #[cfg(feature = "worker-test-fixtures")]
     if FIXTURE_WATCHDOG_AUTHORIZED.load(Ordering::SeqCst) {
         return Ok(Duration::from_secs(300));
     }
-    authorize_real_graphical_smoke_for_runtime(session_id)
+    authorize_real_graphical_smoke_for_runtime(session_id, configured_session_id)
 }
 
 fn configured_session_termination_grace() -> Duration {
