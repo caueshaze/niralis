@@ -26,6 +26,10 @@
 ; granted.
 (allow niralis_t niralis_i1c_supervisor_t (process (noatsecure siginh rlimitinh)))
 (allow niralis_i1c_supervisor_t niralis_i1c_supervisor_exec_t (file (map read execute)))
+; Startup path traversal from / under supervisor_t (outside the base domain
+; attribute by design) needs dir search on root_t (AVC search root_t:dir x15
+; at supervisor exec, permissive=0, readfix iteration 2).
+(allow niralis_i1c_supervisor_t root_t (dir (search)))
 ; Prestart exchanges length-prefixed JSON frames over a SOCK_DGRAM
 ; socketpair with SO_PASSCRED (candidate.rs send/recv). The kernel checks
 ; unix_dgram_socket sendto on each send: parent side proven by AVC
