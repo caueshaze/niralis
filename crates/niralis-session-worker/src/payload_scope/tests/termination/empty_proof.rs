@@ -60,7 +60,7 @@
     }
 
     #[test]
-    fn cleared_control_group_before_terminal_state_is_identity_change() {
+    fn cleared_control_group_before_terminal_state_is_not_yet_terminal() {
         let backend = ScriptedInvocationBackend::new(vec![
             ScriptedInvocationStep::new(
                 InvocationOperation::ResolveByInvocation,
@@ -74,6 +74,11 @@
                 }),
             ),
         ]);
+        // systemd clears ControlGroup at cgroup removal, before the
+        // ActiveState/SubState snapshot settles; with the pinned invocation
+        // still matching this is a transition in progress, not a replacement.
+        // Terminality is still reported separately (false here); identity
+        // divergence remains UnitReplaced (see validation tests).
         assert_eq!(
             async_io::block_on(boundary_appears_terminal(
                 &backend,
@@ -81,7 +86,7 @@
                 &pinned_a(),
                 CONTROL_GROUP,
             )),
-            Err(PayloadScopeError::UnitReplaced)
+            Ok(false)
         );
         backend.assert_consumed();
     }

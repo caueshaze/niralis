@@ -10,14 +10,14 @@ fn validate_terminal_transition_properties(
         pinned,
         control_group,
         properties,
-        ControlGroupPropertyMode::AllowClearedWhenTerminal,
+        ControlGroupPropertyMode::AllowClearedDuringTransition,
     )
 }
 
 #[derive(Clone, Copy)]
 enum ControlGroupPropertyMode {
     Exact,
-    AllowClearedWhenTerminal,
+    AllowClearedDuringTransition,
 }
 
 fn validate_pinned_properties_with_control_group(
@@ -45,16 +45,18 @@ fn validate_pinned_properties_with_control_group(
         );
         return Err(PayloadScopeError::UnitReplaced);
     }
-    // systemd can clear Scope.ControlGroup after removing the cgroup while a
-    // Ref-held, terminal Unit object remains addressable by InvocationID. This
-    // representation is accepted only after the unit is terminal; empty proof
-    // still reads the original cgroup path and revalidates the invocation.
+    // systemd clears Scope.ControlGroup when it removes the cgroup, before
+    // ActiveState/SubState settle; sequential property reads can therefore
+    // observe a cleared ControlGroup on a still-active snapshot. In terminal
+    // -transition validation a cleared value is coherent only together with
+    // the pinned identity checked around it (object path, invocation, unit,
+    // slice, transient); callers that need a terminal unit verify the state
+    // separately, and the empty proof revalidates all of it.
     let control_group_matches = properties.control_group == control_group
         || (matches!(
             control_group_mode,
-            ControlGroupPropertyMode::AllowClearedWhenTerminal
-        ) && properties.control_group.is_empty()
-            && terminal_unit_state(&properties.active_state, &properties.sub_state));
+            ControlGroupPropertyMode::AllowClearedDuringTransition
+        ) && properties.control_group.is_empty());
     if properties.id != identity.unit_name
         || !control_group_matches
         || properties.slice != format!("user-{}.slice", identity.expected_uid)

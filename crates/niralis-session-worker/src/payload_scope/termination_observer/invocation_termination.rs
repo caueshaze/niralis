@@ -75,10 +75,13 @@ async fn request_graceful_termination_invocation(
         })?;
     // The leader may exit between the pidfd observation and this request. A
     // Ref-held terminal scope still proves the same invocation, but systemd
-    // may already have cleared Scope.ControlGroup. Do not signal an inactive
-    // unit or misclassify this verified terminal transition as replacement;
-    // the observer/proof path will establish an empty boundary.
-    if terminal_unit_state(&properties.active_state, &properties.sub_state) {
+    // may already have cleared Scope.ControlGroup (possibly before the
+    // ActiveState/SubState snapshot settles). Do not signal an inactive unit
+    // or misclassify this verified terminal transition as replacement; the
+    // observer/proof path will establish an empty boundary.
+    if terminal_unit_state(&properties.active_state, &properties.sub_state)
+        || properties.control_group.is_empty()
+    {
         return validate_terminal_transition_properties(
             identity,
             pinned_unit,

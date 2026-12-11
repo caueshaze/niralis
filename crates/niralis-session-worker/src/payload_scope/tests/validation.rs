@@ -118,6 +118,87 @@
     }
 
     #[test]
+    fn terminal_transition_allows_cleared_control_group_during_deactivation() {
+        let pinned = pinned_a();
+        let mut transitional = properties_a();
+        transitional.control_group = String::new();
+        assert_eq!(
+            validate_terminal_transition_properties(
+                &identity_a(),
+                &pinned,
+                CONTROL_GROUP,
+                &transitional,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_terminal_transition_properties(
+                &identity_a(),
+                &pinned,
+                CONTROL_GROUP,
+                &terminal_properties_with_cleared_control_group(),
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn terminal_transition_rejects_cleared_control_group_with_wrong_identity() {
+        let pinned = pinned_a();
+        let mut wrong_invocation = properties_a();
+        wrong_invocation.control_group = String::new();
+        wrong_invocation.invocation_id = INVOCATION_B.into();
+        assert_eq!(
+            validate_terminal_transition_properties(
+                &identity_a(),
+                &pinned,
+                CONTROL_GROUP,
+                &wrong_invocation,
+            ),
+            Err(PayloadScopeError::UnitReplaced)
+        );
+        let mut wrong_slice = properties_a();
+        wrong_slice.control_group = String::new();
+        wrong_slice.slice = "user-999.slice".into();
+        assert_eq!(
+            validate_terminal_transition_properties(
+                &identity_a(),
+                &pinned,
+                CONTROL_GROUP,
+                &wrong_slice,
+            ),
+            Err(PayloadScopeError::UnitReplaced)
+        );
+    }
+
+    #[test]
+    fn terminal_transition_rejects_present_but_different_control_group() {
+        let pinned = pinned_a();
+        let mut other = terminal_properties_a();
+        other.control_group =
+            "/user.slice/user-1000.slice/niralis-payload-other.scope".into();
+        assert_eq!(
+            validate_terminal_transition_properties(
+                &identity_a(),
+                &pinned,
+                CONTROL_GROUP,
+                &other,
+            ),
+            Err(PayloadScopeError::UnitReplaced)
+        );
+    }
+
+    #[test]
+    fn exact_validation_still_rejects_cleared_control_group() {
+        let mut transitional = properties_a();
+        transitional.control_group = String::new();
+        assert_eq!(
+            validate_pinned_properties(&identity_a(), &pinned_a(), CONTROL_GROUP, &transitional),
+            Err(PayloadScopeError::UnitReplaced)
+        );
+    }
+
+    #[test]
     fn absent_original_cgroup_is_distinct_from_unreadable_state() {
         let root = tempfile::tempdir().unwrap();
         assert!(matches!(
