@@ -101,6 +101,44 @@ impl ProfileSupervisorCoordinator {
             self.operational_enabled
         }
     }
+    /// Close out the active attempt. A clean terminal outcome (matching
+    /// binding, live context, completed handoff/rollback exchange, no
+    /// residual transport message) returns the transport to Idle for the
+    /// next attempt; anything else latches Closed until daemon restart.
+    /// A finish for a stale, duplicated or foreign binding is rejected
+    /// without touching the active attempt.
+    pub(crate) fn finish_attempt(&self, binding: &AttemptBinding, outcome: FinishOutcome) -> bool {
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        let prior = std::mem::replace(&mut *state, State::Closed);
+        let State::Bound(candidate) = prior else {
+            *state = prior;
+            return false;
+        };
+        if candidate.binding() != binding {
+            *state = State::Bound(candidate);
+            return false;
+        }
+        let clean = !candidate.is_dead()
+            && match outcome {
+                FinishOutcome::Committed => candidate.handoff_completed(),
+                FinishOutcome::RolledBackReleased => {
+                    candidate.rollback_completed() && candidate.rollback_released()
+                }
+                FinishOutcome::Failed => false,
+            };
+        if !clean {
+            return false;
+        }
+        match candidate.into_transport() {
+            Ok(transport) => {
+                *state = State::Idle(transport);
+                true
+            }
+            Err(_) => false,
+        }
+    }
     /// Liveness peek only: never consumes or modifies an attempt context.
     pub(crate) fn still_alive(&self) -> bool {
         let Ok(mut state) = self.state.lock() else {

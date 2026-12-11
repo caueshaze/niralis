@@ -100,6 +100,23 @@ where
                 state,
             );
         }
+        // Bound but not arbiter-run (fixture configurations only): the inner
+        // closed path may still inspect liveness, but this attempt never
+        // reaches a supervisor terminal exchange, so it closes fail-closed.
+        let response = handle_login_after_supervisor_preflight(
+            handler,
+            username,
+            password,
+            session,
+            mode,
+            connection,
+            conversation,
+        );
+        handler.profile_supervisor.finish_attempt(
+            &supervisor_binding,
+            crate::profile_supervisor::FinishOutcome::Failed,
+        );
+        return response;
     }
     handle_login_after_supervisor_preflight(handler, username, password, session, mode, connection, conversation)
 }

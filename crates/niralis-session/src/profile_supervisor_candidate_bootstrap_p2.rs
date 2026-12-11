@@ -30,6 +30,7 @@ fn fresh_candidate(transport: CandidateTransport, binding: AttemptBinding) -> Ca
         handoff_requested: false,
         handoff_completed: false,
         rollback_completed: false,
+        rollback_released: false,
         dead: false,
         pending_challenge: None,
     }

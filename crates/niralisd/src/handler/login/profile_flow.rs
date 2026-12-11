@@ -53,11 +53,20 @@ where
     D: SessionDirectory,
 {
     let operation = niralis_session::next_cancel_operation_id();
+    let supervisor_binding = request.supervisor_binding.clone();
     if state.begin_operation(operation).is_err() {
+        handler.profile_supervisor.finish_attempt(
+            &supervisor_binding,
+            crate::profile_supervisor::FinishOutcome::Failed,
+        );
         return session_unavailable();
     }
     let retain = |state: &AttemptCancelState| {
         let _ = state.fail_operation_indeterminate(operation);
+        handler.profile_supervisor.finish_attempt(
+            &supervisor_binding,
+            crate::profile_supervisor::FinishOutcome::Failed,
+        );
         session_unavailable()
     };
     let (session, mode) = (request.session, request.mode);
@@ -77,7 +86,6 @@ where
     {
         return retain(state);
     }
-    let supervisor_binding = request.supervisor_binding.clone();
     let finish = |released: bool,
                   proof_request: Option<
         niralis_session::profile_supervisor_candidate::AuthenticatedProfileRollbackRequest,
@@ -109,6 +117,14 @@ where
         } else {
             let _ = state.fail_operation_indeterminate(operation);
         }
+        handler.profile_supervisor.finish_attempt(
+            &supervisor_binding,
+            if released && acknowledged {
+                crate::profile_supervisor::FinishOutcome::RolledBackReleased
+            } else {
+                crate::profile_supervisor::FinishOutcome::Failed
+            },
+        );
         session_unavailable()
     };
     let identity = state.identity();
