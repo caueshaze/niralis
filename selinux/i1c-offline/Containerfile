@@ -1,0 +1,52 @@
+# Pinned offline toolchain for linking the accepted I1.C SELinux candidate.
+#
+# Base image is identified by digest (manifest-list digest of
+# registry.opensuse.org/opensuse/tumbleweed, image version 20261209.37.368):
+#   sha256:3908dd41bba540c2c2ecc1bf4dedeba694ef5ed02097ff1708f2566ec8e40163
+# amd64 manifest: sha256:62ee7624f05427aeabef8c41fcdab7c49506c9d5529a58cd2a40ca6922db4e73
+#
+# No package manager, no network: every RPM is a local file verified against
+# rpms.sha256 / toolchain-rpms.sha256 and its openSUSE signature (key 29b700a4).
+# See PROVENANCE.md in this directory for versions, OBS provenance and the
+# exact build/link commands. RPM files themselves are NOT tracked in git;
+# fetch them with scripts/fetch-i1c-rpms.sh.
+FROM registry.opensuse.org/opensuse/tumbleweed@sha256:3908dd41bba540c2c2ecc1bf4dedeba694ef5ed02097ff1708f2566ec8e40163
+
+COPY rpms.sha256 toolchain-rpms.sha256 /
+COPY rpms /rpms
+COPY toolchain-rpms /toolchain-rpms
+
+RUN cd /rpms && sha256sum -c /rpms.sha256 \
+ && cd /toolchain-rpms && sha256sum -c /toolchain-rpms.sha256 \
+ && rpmkeys --checksig /rpms/*.rpm /toolchain-rpms/*.rpm
+
+# Build tools previously resolved by zypper (python313, make, m4, gcc, cpio,
+# findutils, pkg-config, glibc-devel and dependencies), now exact local RPMs.
+RUN rpm -i --noscripts --force --nodeps /toolchain-rpms/*.rpm \
+ && (update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.13 100 \
+     || ln -sf /usr/bin/python3.13 /usr/bin/python3) \
+ && python3 --version
+
+# SELinux toolchain pinned to the reviewed 20261127 base (see PROVENANCE.md).
+# The 3.11 libraries intentionally replace the base image's 3.12 copies with
+# --force, exactly as in the preserved image that reproduced the candidate.
+RUN rpm -i --noscripts --force --nodeps \
+      /rpms/libselinux1-3.11-2.1.x86_64.rpm \
+      /rpms/libsepol2-3.11-1.2.x86_64.rpm \
+      /rpms/libsemanage2-3.11-1.2.x86_64.rpm \
+      /rpms/checkpolicy-3.11-1.2.x86_64.rpm \
+      /rpms/libsepol-devel-3.11-1.2.x86_64.rpm \
+      /rpms/python313-selinux-3.11-2.2.x86_64.rpm \
+      /rpms/python313-semanage-3.11-1.3.x86_64.rpm \
+      /rpms/python313-setools-4.7.1-1.1.x86_64.rpm \
+      /rpms/setools-console-4.7.1-1.1.x86_64.rpm \
+      /rpms/selinux-tools-3.11-2.1.x86_64.rpm \
+      /rpms/policycoreutils-3.11-2.2.x86_64.rpm \
+      /rpms/policycoreutils-devel-3.11-2.2.x86_64.rpm \
+      /rpms/selinux-policy-20261127-1.1.noarch.rpm \
+      /rpms/selinux-policy-devel-20261127-1.1.noarch.rpm \
+      /rpms/selinux-policy-targeted-20261127-1.1.noarch.rpm \
+      /rpms/python313-policycoreutils-3.11-2.2.noarch.rpm \
+      /rpms/python313-distro-1.9.0-4.6.noarch.rpm \
+ && printf 'SELINUXTYPE=targeted\nSELINUXENFORCING=permissive\n' > /etc/selinux/config \
+ && rpm -q selinux-policy-devel libsepol2 libsepol-devel checkpolicy setools-console policycoreutils-devel
