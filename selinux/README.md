@@ -35,6 +35,22 @@ script enters the full `system_u:system_r:niralis_t:s0` context and refuses to
 run that case unless SELinux reports Enforcing. Its probe must already carry
 the `niralis_exec_t` entrypoint label, as the installed Niralis binaries do.
 
+## I1.C offline candidate (not part of `niralis.pp`)
+
+The TrustedProfile runtime candidate (`candidate.policy`, SHA-256 pinned in
+`i1c-offline/candidate.sha256`) is linked offline against the reviewed
+openSUSE targeted base; see `i1c-offline/README.md` and
+`i1c-offline/PROVENANCE.md` for the durable, digest-pinned reproduction
+procedure. It is not installed or loaded by `make -C selinux`, by
+`semodule -i niralis.pp`, or by the installers' default path. The installers'
+opt-in `--trusted-profile` staging only copies the two extra binaries
+(`niralis-capability-owner` → `niralis_i1c_owner_exec_t`,
+`niralis-profile-supervisor` → `niralis_i1c_supervisor_exec_t`, per
+`i1c-offline/runtime.fc` and `niralis_i1c_probe.fc`) and the candidate file
+to `/usr/share/niralis/i1c/candidate.policy`, after SHA-256 verification.
+Loading the candidate and enabling TrustedProfile remain separate,
+explicitly authorized operator acts; both gates stay closed by default.
+
 ## Reversal
 
 ```sh

@@ -1,6 +1,6 @@
 # I1.C offline runtime candidate
 
-No installation or loading is performed. Link the exact signed openSUSE targeted
+The linker performs no installation or loading. Link the exact signed openSUSE targeted
 RPM 20261127-1.1 with `scripts/i1c_policy_link.py --rpm <local.rpm> --output <new-dir>
 --classification-exception`. Unknown package/base hashes or devel versions are
 refused. Revalidate every base update; generated `base_typeattr_*` names are not
@@ -48,12 +48,64 @@ loads) by its reviewed SHA-256 and requires the kernel image header
 status sequence continuity pins the window. The linker compiles with
 `SEPOL_DENY_UNKNOWN` so the kernel reports deny_unknown=1.
 
-Operational launch gates remain closed. The new adapter is not wired into the
-default profile dispatcher. The process integration harness uses real pipes,
-SCM_RIGHTS, fs-verity and process death, with an explicitly synthetic SELinux
-page and local-user capture fixture. It tests durable SeatRegistry cleanup and
-negative retention, not live SELinux enforcement, RootOwned deployment, PAM
-transition or a successful operational compositor launch. These require separate
-validation; this candidate does not close I1.C or make the base exception a
-permanent distribution requirement. The existing evaluator and recovery remain
-the only consumers; no second seat arbiter exists.
+The adapter is wired into the profile dispatcher under explicit operator
+opt-in only: dispatch selects TrustedProfile solely when
+`[profile_supervisor] enabled = true` is configured and the profile is
+registered; otherwise sessions run traditionally. The config default is
+disabled, the installers never write `enabled = true`, and their opt-in
+`--trusted-profile` staging copies files without loading this candidate.
+I1.C was accepted for the demonstrated scope on 2026-12-11 (operational
+demonstration in the isolated lab VM under Enforcing, with recorded
+limitations: one-shot profile supervisor per daemon lifetime and a retained
+logout under investigation, each tracked as its own activity). The process
+harness with real pipes, SCM_RIGHTS, fs-verity and process death remains
+the regression suite for durable SeatRegistry cleanup and negative
+retention; it does not replace operational validation. The existing
+evaluator and recovery remain the only consumers; no second seat arbiter
+exists. The base exception is not a permanent distribution requirement.
+
+## Durable reproduction (E-R)
+
+Everything below is versioned in this repository; no essential input lives
+in `/tmp` or in undocumented host configuration. `PROVENANCE.md` records
+image digests, all 54 RPM versions/OBS provenance/signing key, and the
+resulting package fingerprint. The accepted candidate hash must remain
+exactly `618e0d566a8d54a3feb6e809b91915aead340e1536ed70749cb27d4495ba9858`;
+reproducing it must never silently become a new policy.
+
+```sh
+# 1. Fetch and verify the pinned RPMs (downloads only missing files):
+./scripts/fetch-i1c-rpms.sh
+
+# 2. Build the toolchain image from local files only (no zypper, no network
+#    beyond the digest-pinned base pull):
+podman build -f selinux/i1c-offline/Containerfile \
+  -t localhost/i1c-pinned-toolchain:20261127-er1 selinux/i1c-offline
+
+# 3. Link the candidate from a clean clone (read-only mount), writing the
+#    artifact outside the clone:
+mkdir -p target/i1c-offline-out
+podman run --rm --network none --security-opt label=disable \
+  -v "$PWD":/repo:ro \
+  -v "$PWD/selinux/i1c-offline/rpms":/rpms:ro \
+  -v "$PWD/target/i1c-offline-out":/out:rw \
+  localhost/i1c-pinned-toolchain:20261127-er1 \
+  python3 /repo/scripts/i1c_policy_link.py \
+    --rpm /rpms/selinux-policy-targeted-20261127-1.1.noarch.rpm \
+    --output /out/artifact --classification-exception
+
+# 4. Verify: hash must equal candidate.sha256, and the cross-check must pass:
+cat target/i1c-offline-out/artifact/candidate.sha256
+python3 scripts/i1c_policy_verify.py \
+  --artifact-dir target/i1c-offline-out/artifact --require-artifact
+```
+
+The preserved laboratory image
+(`localhost/i1c-pinned-toolchain:20261127`, manifest digest
+`sha256:506f50dc00f302778f5eece871470892fbe59f77685d3bdcf96307f3fc7a78c4`)
+may be used at step 3 instead of rebuilding; both paths reproduce the same
+candidate. The linker's `TemporaryDirectory` scratch is transient working
+space only — inputs are the versioned sources plus `--rpm`, outputs are the
+`--output` directory. Artifact transfer to a VM/host stays a separate,
+explicitly authorized step (`load_policy` under root authority); this
+procedure never loads anything.
