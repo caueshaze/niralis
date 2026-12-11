@@ -54,7 +54,7 @@
             return;
         }
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-        command.arg("--exact").arg("tests::ordinary_exec_after_nondumpable_fixture_resets_dumpability").env(FLAG, "1");
+        command.arg("--exact").arg("capability_phase_tests::ordinary_exec_after_nondumpable_fixture_resets_dumpability").env(FLAG, "1");
         unsafe {
             command.pre_exec(|| {
                 super::restrict_profile_dumpability().map_err(|_| std::io::Error::other("PR_SET_DUMPABLE"))
