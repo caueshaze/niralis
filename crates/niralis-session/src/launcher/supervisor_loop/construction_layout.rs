@@ -53,4 +53,4 @@ fn open_fixture_precommit_store(
     Arc::new(Mutex::new(store))
 }
 
-include!("construction_p2.rs");
+#[cfg(test)] #[path = "construction_fixture_precommit_open_tests.rs"] mod construction_fixture_precommit_open_tests;

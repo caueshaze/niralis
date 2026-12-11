@@ -218,4 +218,6 @@ fn legacy_traditional_plan_remains_valid_with_explicit_traditional_intent() {
         .is_ok());
 }
 
-include!("exec_plan_worker_contract_tests_p2.rs");
+#[cfg(test)]
+#[path = "exec_plan_worker_capability_binding_tests.rs"]
+mod exec_plan_worker_capability_binding_tests;

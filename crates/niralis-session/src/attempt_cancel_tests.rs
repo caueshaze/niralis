@@ -243,5 +243,5 @@ mod tests {
         assert_eq!(unsafe { libc::fcntl(raw, libc::F_GETFD) }, -1);
         assert_eq!(s.phase(), AttemptCancelPhase::RecoveryFailed);
     }
-    include!("attempt_cancel_tests_p2.rs");
+#[cfg(test)] #[path = "attempt_cancel_transfer_disposal_tests.rs"] mod attempt_cancel_transfer_disposal_tests;
 }

@@ -231,4 +231,4 @@ fn commit_winner_at_l6_rejects_late_cancel_and_preserves_session() {
         })
         .unwrap();
 }
-include!("launcher_cancel_flow_commit_tests_p2.rs");
+#[cfg(test)] #[path = "launcher_cancel_flow_retained_probe_tests.rs"] mod launcher_cancel_flow_retained_probe_tests;

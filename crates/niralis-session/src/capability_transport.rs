@@ -170,4 +170,6 @@ pub fn receive<S: AsRawFd>(socket: &S, expected: &[u8; 32]) -> io::Result<OwnedF
     Ok(descriptors.pop().expect("one descriptor"))
 }
 
-include!("capability_transport_p2.rs");
+#[cfg(test)]
+#[path = "capability_transport_fd_receipt_tests.rs"]
+mod capability_transport_fd_receipt_tests;

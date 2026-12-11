@@ -44,4 +44,4 @@ fn probe_status_is_safe(status: &str, uid: u32, gid: u32) -> bool {
             .all(|key| zero_cap(unique(status, key)))
 }
 
-include!("cgroup_state_p2.rs");
+#[cfg(test)] #[path = "cgroup_state_direct_probe_status_tests.rs"] mod cgroup_state_direct_probe_status_tests;

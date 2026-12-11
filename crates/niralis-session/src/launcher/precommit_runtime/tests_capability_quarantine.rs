@@ -1,3 +1,5 @@
+use super::*;
+
 #[test]
 fn capability_restart_quarantines_durable_record_without_touching_live_worker() {
     let root = tempdir().unwrap();
@@ -76,13 +78,27 @@ fn capability_transfer_requires_exact_persisted_attempt_and_survives_restart() {
     let pid = std::process::id();
     {
         let mut store = PreCommitRuntimeStore::open(&dir, &lock).unwrap();
-        let binding = store.create_reserved_with_capability("cap-transfer", 44, "seat0", 7, true).unwrap();
-        let _binding = store.update_stage(binding, "worker_attached", Some("cap-transfer"), Some(pid)).unwrap();
-        assert!(store.verify_capability_retention("cap-transfer", "seat0", 7, 44, pid).is_ok());
-        assert!(store.verify_capability_retention("cap-transfer", "seat0", 7, 45, pid).is_err());
-        assert!(store.verify_capability_retention("cap-transfer", "seat1", 7, 44, pid).is_err());
-        assert!(store.verify_capability_retention("cap-transfer", "seat0", 8, 44, pid).is_err());
-        assert!(store.verify_capability_retention("cap-transfer", "seat0", 7, 44, pid + 1).is_err());
+        let binding = store
+            .create_reserved_with_capability("cap-transfer", 44, "seat0", 7, true)
+            .unwrap();
+        let _binding = store
+            .update_stage(binding, "worker_attached", Some("cap-transfer"), Some(pid))
+            .unwrap();
+        assert!(store
+            .verify_capability_retention("cap-transfer", "seat0", 7, 44, pid)
+            .is_ok());
+        assert!(store
+            .verify_capability_retention("cap-transfer", "seat0", 7, 45, pid)
+            .is_err());
+        assert!(store
+            .verify_capability_retention("cap-transfer", "seat1", 7, 44, pid)
+            .is_err());
+        assert!(store
+            .verify_capability_retention("cap-transfer", "seat0", 8, 44, pid)
+            .is_err());
+        assert!(store
+            .verify_capability_retention("cap-transfer", "seat0", 7, 44, pid + 1)
+            .is_err());
     }
     let mut restarted = PreCommitRuntimeStore::open(&dir, &lock).unwrap();
     let summary = restarted.reconcile_startup(None);
@@ -97,10 +113,16 @@ fn capability_transfer_rejects_missing_persistent_record() {
     let dir = root.path().join("records");
     let mut store = PreCommitRuntimeStore::open(&dir, root.path().join("lock")).unwrap();
     let pid = std::process::id();
-    let binding = store.create_reserved_with_capability("missing-cap", 2, "seat0", 1, true).unwrap();
-    let _binding = store.update_stage(binding, "worker_attached", Some("missing-cap"), Some(pid)).unwrap();
+    let binding = store
+        .create_reserved_with_capability("missing-cap", 2, "seat0", 1, true)
+        .unwrap();
+    let _binding = store
+        .update_stage(binding, "worker_attached", Some("missing-cap"), Some(pid))
+        .unwrap();
     std::fs::remove_file(dir.join("missing-cap.json")).unwrap();
-    assert!(store.verify_capability_retention("missing-cap", "seat0", 1, 2, pid).is_err());
+    assert!(store
+        .verify_capability_retention("missing-cap", "seat0", 1, 2, pid)
+        .is_err());
 }
 
 #[test]
@@ -118,8 +140,14 @@ fn process_crash_after_queued_capability_keeps_seat_quarantined() {
         drop(receiver);
         let outcome = (|| -> std::io::Result<()> {
             let mut store = PreCommitRuntimeStore::open(&dir, &lock)?;
-            let binding = store.create_reserved_with_capability("crash-cap", 37, "seat0", 3, true)?;
-            let _binding = store.update_stage(binding, "worker_attached", Some("crash-cap"), Some(std::process::id()))?;
+            let binding =
+                store.create_reserved_with_capability("crash-cap", 37, "seat0", 3, true)?;
+            let _binding = store.update_stage(
+                binding,
+                "worker_attached",
+                Some("crash-cap"),
+                Some(std::process::id()),
+            )?;
             crate::capability_transport::send(&sender, &fd, &[47; 32])?;
             Ok(())
         })();
