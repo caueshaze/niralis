@@ -136,6 +136,8 @@ def main():
             ('init-supervisor-signal', 'init_t', 'niralis_i1c_supervisor_t', 'process', 'signal'),
             ('init-supervisor-file-read', 'init_t', 'niralis_i1c_supervisor_t', 'file', 'read'),
             ('init-supervisor-file-open', 'init_t', 'niralis_i1c_supervisor_t', 'file', 'open'),
+            ('init-supervisor-file-getattr', 'init_t', 'niralis_i1c_supervisor_t', 'file', 'getattr'),
+            ('init-supervisor-file-ioctl', 'init_t', 'niralis_i1c_supervisor_t', 'file', 'ioctl'),
             ('bootstrap-parent-sendto', 'niralis_t', 'niralis_t', 'unix_dgram_socket', 'sendto'),
             ('bootstrap-child-sendto', 'niralis_i1c_supervisor_t', 'niralis_t', 'unix_dgram_socket', 'sendto'),
             ('possession-entry', 'niralis_i1c_supervisor_t', 'niralis_i1c_probe_t', 'process', 'dyntransition'),
