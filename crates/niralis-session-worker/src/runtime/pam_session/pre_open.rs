@@ -33,17 +33,7 @@
         )?;
         return Err(SessionError::AuthenticatedSessionFailed);
     }
-    // The validated plan's desktop-entry stem is the configured session
-    // id ("niri"); TP requests carry the public catalog id in
-    // request.session.id, Traditional requests the configured id.
-    let configured_session_id = std::path::PathBuf::from(std::ffi::OsString::from_vec(
-        launch_plan.source_path.clone(),
-    ))
-    .file_stem()
-    .and_then(|stem| stem.to_str())
-    .unwrap_or("")
-    .to_owned();
-    let watchdog = match authorize_launch_watchdog(&request.session.id, &configured_session_id) {
+    let watchdog = match authorize_launch_watchdog(&request.session.id, &launch_plan.source_path) {
         Ok(duration) => duration,
         Err(error) => {
             warn!(session = %request.session.id, ?error, "real graphical session rejected before PAM");

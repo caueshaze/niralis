@@ -45,6 +45,17 @@ pub fn authorize_real_graphical_smoke(
     Ok(std::time::Duration::from_secs(seconds))
 }
 
+/// Desktop-entry stem of the validated plan source path: the configured
+/// session id (TP requests carry the public catalog id instead).
+pub(crate) fn configured_session_id(source_path: &[u8]) -> String {
+    use std::os::unix::ffi::OsStringExt;
+    std::path::PathBuf::from(std::ffi::OsString::from_vec(source_path.to_vec()))
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("")
+        .to_owned()
+}
+
 pub fn authorize_real_graphical_smoke_for_runtime(
     session_id: &str,
     configured_session_id: &str,
