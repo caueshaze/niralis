@@ -51,7 +51,7 @@ fn test_control_smoke_stubborn_real_socketpair_20x() {
     for iteration in 1..=20 {
         eprintln!("host stubborn smoke iteration={iteration}/20");
         let launcher =
-            controlled_launcher_real_socketpair(env!("CARGO_BIN_EXE_fixture-control-stubborn"));
+            controlled_launcher(env!("CARGO_BIN_EXE_fixture-control-stubborn"));
         let (started, runtime_id) = launcher
             .start_pam_session_for_test(
                 request(),
