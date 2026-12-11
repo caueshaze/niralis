@@ -215,4 +215,4 @@ fn pam_worker_rejects_mismatched_and_blocked_trusted_profile_before_nss_or_pam()
     }
 }
 
-include!("preflight_p2.rs");
+#[cfg(test)] #[path = "preflight_version_rejection_tests.rs"] mod preflight_version_rejection_tests;

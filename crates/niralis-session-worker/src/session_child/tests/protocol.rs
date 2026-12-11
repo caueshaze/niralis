@@ -231,4 +231,4 @@ fn commit_exec_is_bounded_and_round_trips() {
     assert_eq!(decoded, envelope);
 }
 
-include!("protocol_p2.rs");
+#[cfg(test)] #[path = "protocol_prepare_writer_tests.rs"] mod protocol_prepare_writer_tests;

@@ -1,3 +1,5 @@
+use super::*;
+
 #[test]
 fn worker_rejects_old_and_future_versions_before_nss_or_pam() {
     for version in [0, 15, 16, niralis_session::WORKER_PROTOCOL_VERSION + 1] {
