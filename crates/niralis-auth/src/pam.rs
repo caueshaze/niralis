@@ -93,10 +93,3 @@ impl std::fmt::Debug for PamAuthenticatedTransaction {
             .finish()
     }
 }
-
-impl PamAuthenticatedTransaction {
-    #[allow(dead_code)]
-    pub(crate) fn password_is_cleared(&self) -> bool {
-        self.transaction.password_is_cleared()
-    }
-}

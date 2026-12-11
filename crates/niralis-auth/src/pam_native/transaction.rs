@@ -114,10 +114,6 @@ impl NativePamTransaction {
         Ok(())
     }
 
-    pub(crate) fn password_is_cleared(&self) -> bool {
-        self.conversation.password_is_cleared()
-    }
-
     pub(crate) fn close_session(&mut self) -> Result<(), AuthSessionError> {
         if !self.session_open {
             return Ok(());
