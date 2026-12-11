@@ -1,4 +1,4 @@
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 
 use libloading::Library;
 use serde::{Deserialize, Serialize};
