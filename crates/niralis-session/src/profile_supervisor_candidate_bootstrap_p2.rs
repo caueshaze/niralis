@@ -1,37 +1,100 @@
+fn hello_exchange(
+    child: &mut Child,
+    socket: &UnixDatagram,
+    uid: u32,
+    gid: u32,
+    strict: bool,
+    binding: &AttemptBinding,
+) -> io::Result<()> {
+    let mut challenge = [0u8; 32];
+    if unsafe { libc::getrandom(challenge.as_mut_ptr().cast(), challenge.len(), 0) } != challenge.len() as isize { return Err(denied()); }
+    send(socket, &Frame { version: VERSION, kind: "hello".into(), binding: binding.clone(), challenge })?;
+    let frame = receive(socket, child.id(), uid, gid)?;
+    check(&frame, "ready", binding, &challenge)?;
+    if strict {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", child.id()))?;
+        if status.len() > 65536 || !strict_status_ok(&status, uid, gid) { return Err(denied()); }
+        require_supervisor_domain(child.id())?;
+    }
+    if child.try_wait()?.is_some() { return Err(denied()); }
+    Ok(())
+}
+
+fn fresh_candidate(transport: CandidateTransport, binding: AttemptBinding) -> Candidate {
+    Candidate {
+        transport,
+        binding,
+        authority_requested: false,
+        capture_intent_requested: false,
+        rollback_requested: false,
+        handoff_requested: false,
+        handoff_completed: false,
+        rollback_completed: false,
+        dead: false,
+        pending_challenge: None,
+    }
+}
+
 impl UnboundCandidate {
     pub fn pid(&self) -> io::Result<u32> { Ok(self.child.as_ref().ok_or_else(denied)?.id()) }
     pub fn bind(mut self, binding: AttemptBinding) -> io::Result<Candidate> {
         if !binding.valid() { return Err(denied()); }
-        let process = self.child.as_mut().ok_or_else(denied)?;
-        let parent = self.socket.as_ref().ok_or_else(denied)?;
-        let uid = self.uid; let gid = self.gid; let strict = self.strict;
-        let result = (|| {
-            let mut challenge = [0u8; 32];
-            if unsafe { libc::getrandom(challenge.as_mut_ptr().cast(), challenge.len(), 0) } != challenge.len() as isize { return Err(denied()); }
-            send(parent, &Frame { version: VERSION, kind: "hello".into(), binding: binding.clone(), challenge })?;
-            let frame = receive(parent, process.id(), uid, gid)?;
-            check(&frame, "ready", &binding, &challenge)?;
-            if strict {
-                let status = std::fs::read_to_string(format!("/proc/{}/status", process.id()))?;
-                if status.len() > 65536 || !strict_status_ok(&status, uid, gid) { return Err(denied()); }
-                require_supervisor_domain(process.id())?;
-            }
-            if process.try_wait()?.is_some() { return Err(denied()); }
-            Ok(())
-        })();
-        result?;
-        Ok(Candidate {
-            child: self.child.take().ok_or_else(denied)?,
-            socket: self.socket.take().ok_or_else(denied)?,
+        let strict = self.strict;
+        let (child, socket) = (self.child.as_mut(), self.socket.as_ref());
+        hello_exchange(
+            child.ok_or_else(denied)?,
+            socket.ok_or_else(denied)?,
+            self.uid,
+            self.gid,
+            strict,
+            &binding,
+        )?;
+        Ok(fresh_candidate(
+            CandidateTransport {
+                child: self.child.take().ok_or_else(denied)?,
+                socket: self.socket.take().ok_or_else(denied)?,
+                uid: self.uid,
+                gid: self.gid,
+                strict,
+            },
             binding,
-            uid,
-            gid,
-            authority_requested: false,
-            capture_intent_requested: false,
-            rollback_requested: false,
-            handoff_requested: false,
-            pending_challenge: None,
-        })
+        ))
+    }
+}
+
+impl CandidateTransport {
+    pub fn pid(&self) -> u32 { self.child.id() }
+    pub fn require_alive(&mut self) -> io::Result<()> {
+        if self.child.try_wait()?.is_some() { return Err(denied()); }
+        Ok(())
+    }
+    /// A reusable transport must hold no unread datagram: anything pending
+    /// here would be consumed as the next attempt's first frame.
+    pub fn no_pending_messages(&self) -> io::Result<()> {
+        let mut pfd = libc::pollfd { fd: self.socket.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        let n = unsafe { libc::poll(&mut pfd, 1, 0) };
+        if n != 0 { return Err(denied()); }
+        Ok(())
+    }
+    pub fn bind_attempt(mut self, binding: AttemptBinding) -> io::Result<Candidate> {
+        if !binding.valid() { return Err(denied()); }
+        self.no_pending_messages()?;
+        hello_exchange(&mut self.child, &self.socket, self.uid, self.gid, self.strict, &binding)?;
+        Ok(fresh_candidate(self, binding))
+    }
+}
+
+impl Candidate {
+    /// Recover the persistent transport after a clean terminal exchange.
+    /// Consumed authority objects stay consumed; only the transport (child,
+    /// socket, pinned credentials) crosses into the next attempt.
+    pub fn into_transport(self) -> io::Result<CandidateTransport> {
+        if self.dead || (!self.handoff_completed && !self.rollback_completed) {
+            return Err(denied());
+        }
+        let Candidate { transport, .. } = self;
+        transport.no_pending_messages()?;
+        Ok(transport)
     }
 }
 
@@ -54,6 +117,7 @@ impl Candidate {
             "launch-handoff-received",
             challenge,
         )?;
+        self.handoff_completed = true;
         Ok(AuthenticatedProfileLaunchHandoff {
             binding: self.binding.clone(),
             ticket,

@@ -1,5 +1,9 @@
 impl Candidate {
-    pub fn pid(&self) -> u32 { self.child.id() }
+    pub fn pid(&self) -> u32 { self.transport.child.id() }
+    pub fn binding(&self) -> &AttemptBinding { &self.binding }
+    pub fn is_dead(&self) -> bool { self.dead }
+    pub fn handoff_completed(&self) -> bool { self.handoff_completed }
+    pub fn rollback_completed(&self) -> bool { self.rollback_completed }
     pub fn request_authority(&mut self) -> io::Result<AuthenticatedProfileRequest> {
         self.authenticated_authority(ProfileOperation::Reserve)
     }
@@ -66,37 +70,50 @@ impl Candidate {
     pub fn complete_rollback(&mut self, released: bool) -> io::Result<()> {
         let challenge = self.pending_challenge.take().ok_or_else(denied)?;
         let kind = if released { "rollback-released" } else { "rollback-retained" };
-        self.complete_exchange(kind, "rollback-received", challenge)
+        self.complete_exchange(kind, "rollback-received", challenge)?;
+        self.rollback_completed = true;
+        Ok(())
     }
     fn exchange(&mut self, kind: &str, reply_kind: &str) -> io::Result<[u8; 32]> {
+        let result = self.exchange_inner(kind, reply_kind);
+        if result.is_err() { self.dead = true; }
+        result
+    }
+    fn exchange_inner(&mut self, kind: &str, reply_kind: &str) -> io::Result<[u8; 32]> {
         self.require_alive()?;
         let mut challenge = [0u8; 32];
         if unsafe { libc::getrandom(challenge.as_mut_ptr().cast(), challenge.len(), 0) } != challenge.len() as isize {
             return Err(denied());
         }
-        send(&self.socket, &Frame { version: VERSION, kind: kind.into(), binding: self.binding.clone(), challenge })?;
-        let reply = receive(&self.socket, self.child.id(), self.uid, self.gid)?;
+        send(&self.transport.socket, &Frame { version: VERSION, kind: kind.into(), binding: self.binding.clone(), challenge })?;
+        let reply = receive(&self.transport.socket, self.transport.child.id(), self.transport.uid, self.transport.gid)?;
         check(&reply, reply_kind, &self.binding, &challenge)?;
         self.require_alive()?;
         Ok(challenge)
     }
     fn complete_exchange(&mut self, kind: &str, reply_kind: &str, challenge: [u8; 32]) -> io::Result<()> {
+        let result = self.complete_exchange_inner(kind, reply_kind, challenge);
+        if result.is_err() { self.dead = true; }
+        result
+    }
+    fn complete_exchange_inner(&mut self, kind: &str, reply_kind: &str, challenge: [u8; 32]) -> io::Result<()> {
         self.require_alive()?;
-        send(&self.socket, &Frame { version: VERSION, kind: kind.into(), binding: self.binding.clone(), challenge })?;
-        let reply = receive(&self.socket, self.child.id(), self.uid, self.gid)?;
+        send(&self.transport.socket, &Frame { version: VERSION, kind: kind.into(), binding: self.binding.clone(), challenge })?;
+        let reply = receive(&self.transport.socket, self.transport.child.id(), self.transport.uid, self.transport.gid)?;
         check(&reply, reply_kind, &self.binding, &challenge)?;
         self.require_alive()
     }
     pub fn require_alive(&mut self) -> io::Result<()> {
-        if self.child.try_wait()?.is_some() { return Err(denied()); }
-        Ok(())
+        let result = self.transport.require_alive();
+        if result.is_err() { self.dead = true; }
+        result
     }
-    pub fn disconnect(mut self) { let _ = self.socket.shutdown(std::net::Shutdown::Both); let _ = self.child.kill(); let _ = self.child.wait(); }
+    pub fn disconnect(mut self) { let _ = self.transport.socket.shutdown(std::net::Shutdown::Both); let _ = self.transport.child.kill(); let _ = self.transport.child.wait(); }
     pub fn disconnect_and_wait(mut self) -> io::Result<()> {
-        self.socket.shutdown(std::net::Shutdown::Both)?;
+        self.transport.socket.shutdown(std::net::Shutdown::Both)?;
         let end = std::time::Instant::now() + Duration::from_secs(4);
         loop {
-            if self.child.try_wait()?.is_some() { return Ok(()); }
+            if self.transport.child.try_wait()?.is_some() { return Ok(()); }
             if std::time::Instant::now() >= end { return Err(denied()); }
             std::thread::sleep(Duration::from_millis(10));
         }
