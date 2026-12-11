@@ -158,4 +158,4 @@ mod deferred_request_tests {
     }
 }
 
-include!("deferred_tests_p2.rs");
+#[cfg(test)] #[path = "deferred_verified_reap_tests.rs"] mod deferred_verified_reap_tests;
