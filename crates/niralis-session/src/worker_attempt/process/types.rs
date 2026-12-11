@@ -49,4 +49,8 @@ impl FixtureSupervisorTransportHandle {
     }
 }
 
-include!("types_p2.rs");
+#[path = "worker_attempt_impl.rs"]
+mod worker_attempt_impl;
+
+pub(crate) use worker_attempt_impl::probe_gate::verify_probe_preconditions_for_transfer;
+pub(crate) use worker_attempt_impl::retained::RetainedCapabilityWorker;
