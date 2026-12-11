@@ -1,6 +1,6 @@
 #[cfg(all(test, feature = "supervisor-test-fixtures"))]
 mod construction_tests {
-    use super::*;
+    use super::super::*;
 
     #[test]
     fn fixture_constructor_accepts_an_explicit_admin_host() {
@@ -10,7 +10,7 @@ mod construction_tests {
 
 #[cfg(test)]
 mod precommit_open_tests {
-    use super::*;
+    use super::super::*;
     #[test]
     fn locked_or_invalid_precommit_store_returns_persistent_recovery_unavailable() {
         let root = tempfile::tempdir().unwrap();

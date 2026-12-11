@@ -1,3 +1,5 @@
+use super::*;
+
     #[test]
     fn timed_out_capture_cannot_claim_recovery_completed() {
         let s = state();
@@ -171,7 +173,7 @@
     #[cfg(feature = "supervisor-test-fixtures")]
     #[test]
     fn composite_disposal_requires_every_reference_and_is_attempt_bound() {
-        use super::DirectCapabilityDisposalFacts;
+        use super::super::DirectCapabilityDisposalFacts;
         let (state, receiver) = fixture_sent_state();
         let identity = state.identity();
         state.bind_direct_probe_identity(identity, &[5; 32], &[8; 32], 4242).unwrap();

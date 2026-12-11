@@ -229,7 +229,9 @@ fn record_operations_remain_bound_to_opened_directory_after_path_replacement() {
     store.remove(&binding).unwrap();
 }
 
-include!("tests_p2.rs");
+#[cfg(test)]
+#[path = "tests_capability_quarantine.rs"]
+mod tests_capability_quarantine;
 
 #[path = "disposal_tests.rs"]
 mod disposal_tests;

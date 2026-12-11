@@ -1,9 +1,13 @@
+use super::*;
+
 #[test]
 fn v16_capability_binding_changes_with_transaction_and_rejects_mismatch() {
     let mut plan = profile_plan();
     plan.bind_worker_transaction(&tx_identity(), Some(&req_binding()))
         .unwrap();
-    let mut request = crate::WorkerPamSessionRequest { probe_rendezvous: None, expected_verity: None,
+    let mut request = crate::WorkerPamSessionRequest {
+        probe_rendezvous: None,
+        expected_verity: None,
         request: crate::SessionRequest {
             username: "audit".into(),
             session: niralis_protocol::SessionInfo {
