@@ -26,6 +26,16 @@
 ; granted.
 (allow niralis_t niralis_i1c_supervisor_t (process (noatsecure siginh rlimitinh)))
 (allow niralis_i1c_supervisor_t niralis_i1c_supervisor_exec_t (file (map read execute)))
+; The bootstrap child in supervisor_t also execs the probe binary through
+; the same loader entrypoint operation (AVC map
+; niralis_i1c_supervisor_t -> niralis_exec_t:file, permissive=0, first TP
+; handoff, 2026-12-11), writes the sealed probe handoff memfd (AVC write
+; -> tmpfs_t:file on /memfd:niralis-probe-handoff), and uses inherited
+; init_t-labelled sockets (journal/control) it was spawned with (AVC use
+; -> init_t:fd). Read/execute are the same exec operation as map.
+(allow niralis_i1c_supervisor_t niralis_exec_t (file (map read execute)))
+(allow niralis_i1c_supervisor_t tmpfs_t (file (write)))
+(allow niralis_i1c_supervisor_t init_t (fd (use)))
 ; Owner spawn follows the same prestart pattern as the supervisor (signals
 ; blocked, rlimits inherited, credentials dropped around the domain
 ; transition), so the kernel raises the same trio on niralis_t ->
