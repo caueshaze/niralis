@@ -132,6 +132,7 @@ def main():
             ('bootstrap-getsched', 'niralis_i1c_supervisor_t', 'niralis_i1c_supervisor_t', 'process', 'getsched'),
             ('daemon-supervisor-dir-read', 'niralis_t', 'niralis_i1c_supervisor_t', 'dir', 'read'),
             ('daemon-supervisor-dir-open', 'niralis_t', 'niralis_i1c_supervisor_t', 'dir', 'open'),
+            ('daemon-supervisor-lnk-read', 'niralis_t', 'niralis_i1c_supervisor_t', 'lnk_file', 'read'),
             ('init-supervisor-search', 'init_t', 'niralis_i1c_supervisor_t', 'dir', 'search'),
             ('init-supervisor-signal', 'init_t', 'niralis_i1c_supervisor_t', 'process', 'signal'),
             ('init-supervisor-file-read', 'init_t', 'niralis_i1c_supervisor_t', 'file', 'read'),
