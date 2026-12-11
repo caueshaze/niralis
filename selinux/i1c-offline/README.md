@@ -36,6 +36,18 @@ retain authority. The effective verifier checks a complete policy hash, selinuxf
 identity, stable seqlock status, enforcing/deny_unknown and a bounded window.
 No four-query approximation or caller-provided boolean authorizes disposal.
 
+The kernel readback at `/sys/fs/selinux/policy` is a re-serialization of the
+loaded policydb, not the linked file bytes: entry order follows kernel
+hashtab iteration and boolean slots carry current values, so byte-equality
+with the linked artifact is unattainable in general (observed 2026-12-10:
+same length and header, identical rule sets, permuted bytes). The verifier
+therefore binds the installed file at
+`/etc/selinux/targeted/policy/policy.<version>` (the file `load_policy`
+loads) by its reviewed SHA-256 and requires the kernel image header
+(version/config/symbol and ocontext counts) to match that file exactly;
+status sequence continuity pins the window. The linker compiles with
+`SEPOL_DENY_UNKNOWN` so the kernel reports deny_unknown=1.
+
 Operational launch gates remain closed. The new adapter is not wired into the
 default profile dispatcher. The process integration harness uses real pipes,
 SCM_RIGHTS, fs-verity and process death, with an explicitly synthetic SELinux
