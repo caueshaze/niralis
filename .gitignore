@@ -77,3 +77,7 @@ Thumbs.db
 .codex/
 AGENTS.md
 GEMINI.md
+
+# Python bytecode (E0.5a)
+__pycache__/
+*.pyc
