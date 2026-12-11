@@ -51,9 +51,19 @@ impl ForcedTerminationCoordinator {
         scope
             .validate_forced_termination_eligibility()
             .map_err(|error| self.scope_error(ForcedTerminationStage::PreKillValidation, error))?;
-        let observer = scope
-            .create_boundary_observer()
-            .map_err(|error| self.scope_error(ForcedTerminationStage::BoundaryObservation, error))?;
+        // The cgroup may already be removed when forced cleanup begins; a
+        // proven terminal boundary then goes straight to the empty proof
+        // instead of classifying the late observer failure as infrastructure.
+        let observer = match scope.create_boundary_observer() {
+            Ok(observer) => observer,
+            Err(error) => {
+                return Err(self.terminal_proof_fallback(
+                    scope,
+                    ForcedTerminationStage::BoundaryObservation,
+                    error,
+                ))
+            }
+        };
 
         // The attempt bit is set before crossing D-Bus. An indeterminate reply
         // must never turn into an automatic second SIGKILL request.
@@ -128,6 +138,26 @@ impl ForcedTerminationCoordinator {
         } else {
             self.infrastructure(stage, ForcedTerminationError::ScopeOperation(error))
         }
+    }
+
+    fn terminal_proof_fallback(
+        &mut self,
+        scope: &dyn crate::payload_scope::AuthoritativePayloadScope,
+        stage: ForcedTerminationStage,
+        error: crate::payload_scope::PayloadScopeError,
+    ) -> ForcedTerminationOutcome {
+        let may_prove = matches!(
+            scope.boundary_appears_terminal(),
+            Ok(true) | Err(crate::payload_scope::PayloadScopeError::InvocationUnavailable)
+        );
+        if may_prove {
+            if let Some(leader_exit) = self.leader_exit.clone() {
+                if let Ok(proof) = scope.prove_empty_boundary(&leader_exit) {
+                    return self.boundary_empty(proof);
+                }
+            }
+        }
+        self.scope_error(stage, error)
     }
 
     pub fn consume_deadline(&self) -> io::Result<bool> {
