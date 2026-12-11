@@ -68,6 +68,10 @@ impl CandidateTransport {
         if self.child.try_wait()?.is_some() { return Err(denied()); }
         Ok(())
     }
+    /// Liveness peek that neither marks the context dead nor consumes it.
+    pub fn peek_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
     /// A reusable transport must hold no unread datagram: anything pending
     /// here would be consumed as the next attempt's first frame.
     pub fn no_pending_messages(&self) -> io::Result<()> {

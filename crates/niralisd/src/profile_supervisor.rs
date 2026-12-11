@@ -1,7 +1,9 @@
 //! One-shot supervisor bootstrap before discovery. No admission/ledger authority
 //! moves here; operational profile transfer and ACK remain independently closed.
 use crate::config::ProfileSupervisorConfig;
-use niralis_session::profile_supervisor_candidate::{AttemptBinding, Candidate, UnboundCandidate};
+use niralis_session::profile_supervisor_candidate::{
+    AttemptBinding, Candidate, CandidateTransport, UnboundCandidate,
+};
 use std::sync::Mutex;
 
 pub struct ProfileSupervisorCoordinator {
@@ -19,14 +21,18 @@ pub struct ProfileSupervisorCoordinator {
     fixture_transfer: bool,
 }
 enum State {
-    Unavailable,
+    /// Terminal latch: only a daemon restart reopens the profile path.
+    Closed,
     Prepared(UnboundCandidate),
+    /// Transport between attempts; no attempt context is active.
+    Idle(CandidateTransport),
+    /// One attempt context is active (Busy).
     Bound(Candidate),
 }
 impl ProfileSupervisorCoordinator {
     pub fn disabled() -> Self {
         Self {
-            state: Mutex::new(State::Unavailable),
+            state: Mutex::new(State::Closed),
             operational_enabled: false,
             #[cfg(test)]
             fixture_resolution: false,
@@ -51,7 +57,7 @@ impl ProfileSupervisorCoordinator {
                 Ok(candidate) => (State::Prepared(candidate), config.enabled),
                 Err(error) => {
                     tracing::warn!(%error, "profile supervisor bootstrap failed; profile remains closed");
-                    (State::Unavailable, false)
+                    (State::Closed, false)
                 }
             };
         Self {
@@ -135,20 +141,16 @@ impl ProfileSupervisorCoordinator {
     }
     pub(crate) fn request_launch_handoff(
         &self,
+        binding: &AttemptBinding,
         ticket: niralis_discovery::ProfileCaptureTicket,
     ) -> Option<niralis_session::profile_supervisor_candidate::AuthenticatedProfileLaunchHandoff>
     {
         let Ok(mut state) = self.state.lock() else {
             return None;
         };
-        let handoff = match &mut *state {
-            State::Bound(c) => c.request_launch_handoff(ticket).ok(),
-            _ => None,
-        };
-        if handoff.is_none() {
-            *state = State::Unavailable;
-        }
-        handoff
+        Self::bound_candidate(&mut state, binding)?
+            .request_launch_handoff(ticket)
+            .ok()
     }
     /// Operational capture stays closed outside fixtures until VM validation.
     pub(crate) fn capture_enabled(&self) -> bool {
@@ -163,33 +165,29 @@ impl ProfileSupervisorCoordinator {
     }
     pub(crate) fn request_capture_intent(
         &self,
+        binding: &AttemptBinding,
     ) -> Option<
         niralis_session::profile_supervisor_candidate::AuthenticatedProfileCaptureIntentRequest,
     > {
         let Ok(mut state) = self.state.lock() else {
             return None;
         };
-        let request = match &mut *state {
-            State::Bound(c) => c.request_capture_intent().ok(),
-            _ => None,
-        };
-        if request.is_none() {
-            *state = State::Unavailable;
-        }
-        request
+        Self::bound_candidate(&mut state, binding)?
+            .request_capture_intent()
+            .ok()
     }
-    pub(crate) fn complete_capture_intent(&self, authorized: bool) -> bool {
+    pub(crate) fn complete_capture_intent(
+        &self,
+        binding: &AttemptBinding,
+        authorized: bool,
+    ) -> bool {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
-        let done = match &mut *state {
-            State::Bound(c) => c.complete_capture_intent(authorized).is_ok(),
-            _ => false,
-        };
-        if !done {
-            *state = State::Unavailable;
+        match Self::bound_candidate(&mut state, binding) {
+            Some(candidate) => candidate.complete_capture_intent(authorized).is_ok(),
+            None => false,
         }
-        done
     }
 }
 include!("profile_supervisor_tail.rs");
