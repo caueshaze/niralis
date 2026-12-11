@@ -167,6 +167,7 @@ def main():
             ('probe-root-search', 'niralis_i1c_probe_t', 'root_t', 'dir', 'search'),
             ('supervisor-run-link-read', 'niralis_i1c_supervisor_t', 'var_run_t', 'lnk_file', 'read'),
             ('probe-run-link-read', 'niralis_i1c_probe_t', 'var_run_t', 'lnk_file', 'read'),
+            ('probe-run-search', 'niralis_i1c_probe_t', 'var_run_t', 'dir', 'search'),
             ('probe-etc-getattr', 'niralis_i1c_probe_t', 'etc_t', 'file', 'getattr'),
             ('probe-etc-read', 'niralis_i1c_probe_t', 'etc_t', 'file', 'read'),
             ('probe-etc-open', 'niralis_i1c_probe_t', 'etc_t', 'file', 'open'),
