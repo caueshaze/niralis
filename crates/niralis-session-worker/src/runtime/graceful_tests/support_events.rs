@@ -20,6 +20,7 @@
                 fail,
                 observe_fail: None,
                 consume_fails: false,
+                observer_create_fails: false,
                 observe_calls: AtomicUsize::new(0),
                 observe_fail_after_first: None,
                 terminal_flip_at_call: None,
@@ -45,6 +46,9 @@
             Box<dyn crate::payload_scope::PayloadBoundaryObserver>,
             crate::payload_scope::PayloadScopeError,
         > {
+            if self.observer_create_fails {
+                return Err(crate::payload_scope::PayloadScopeError::TransportFailure);
+            }
             let fd = unsafe { libc::fcntl(self.boundary_fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
             if fd < 0 {
                 Err(crate::payload_scope::PayloadScopeError::ObserverFailed)

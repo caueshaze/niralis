@@ -45,12 +45,18 @@ impl GracefulTerminationCoordinator {
             return Ok(None);
         }
         self.record_cause(cause);
-        let observer = scope
-            .create_boundary_observer()
-            .map_err(|error| self.scope_error(error))?;
+        // The cgroup may already be removed when termination begins (the
+        // leader-exit fast path sampled it before deactivation settled). A
+        // creation/request failure then revalidates the invocation-bound
+        // terminal state: proven terminal becomes a boundary candidate for
+        // the empty proof; anything else keeps the original classification.
+        let observer = match scope.create_boundary_observer() {
+            Ok(observer) => observer,
+            Err(error) => return Err(self.scope_failure_with_terminal_fallback(scope, error)),
+        };
         scope
             .request_graceful_termination()
-            .map_err(|error| self.scope_error(error))?;
+            .map_err(|error| self.scope_failure_with_terminal_fallback(scope, error))?;
         self.timer
             .arm_once(duration)
             .map_err(|_| self.infrastructure(GracefulTerminationError::Timer))?;
@@ -111,6 +117,20 @@ impl GracefulTerminationCoordinator {
             }
         } else {
             self.infrastructure(GracefulTerminationError::ScopeOperation(error))
+        }
+    }
+    fn scope_failure_with_terminal_fallback(
+        &mut self,
+        scope: &dyn crate::payload_scope::AuthoritativePayloadScope,
+        error: crate::payload_scope::PayloadScopeError,
+    ) -> GracefulTerminationOutcome {
+        match scope.boundary_appears_terminal() {
+            Ok(true)
+            | Err(crate::payload_scope::PayloadScopeError::InvocationUnavailable) => {
+                self.boundary_candidate(BoundaryTerminalObservation::CgroupEventRevalidated)
+            }
+            Ok(false) => self.scope_error(error),
+            Err(revalidation) => self.scope_error(revalidation),
         }
     }
     pub fn consume_deadline(&self) -> io::Result<bool> {

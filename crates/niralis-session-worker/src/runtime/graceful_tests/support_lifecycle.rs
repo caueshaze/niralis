@@ -159,6 +159,7 @@
         fail: Option<crate::payload_scope::PayloadScopeError>,
         observe_fail: Option<crate::payload_scope::PayloadScopeError>,
         consume_fails: bool,
+        observer_create_fails: bool,
         observe_calls: AtomicUsize,
         observe_fail_after_first: Option<crate::payload_scope::PayloadScopeError>,
         terminal_flip_at_call: Option<usize>,
