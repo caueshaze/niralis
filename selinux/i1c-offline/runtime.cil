@@ -54,9 +54,11 @@
 (allow niralis_i1c_supervisor_t proc_t (file (read)))
 (allow niralis_i1c_supervisor_t selinux_config_t (dir (search)))
 ; Probe path audits resolve canonical executable/handoff paths through
-; /var (supervisor_t) and the btrfs /.snapshots root (probe_t after
-; dyntransition); both traversals were denied search (permissive=0).
+; /var (both supervisor_t and probe_t post-handoff audits) and the btrfs
+; /.snapshots root (probe_t after dyntransition); all denied search
+; (permissive=0).
 (allow niralis_i1c_supervisor_t var_t (dir (search)))
+(allow niralis_i1c_probe_t var_t (dir (search)))
 (allow niralis_i1c_probe_t root_t (dir (search)))
 ; /run symlink read by supervisor_t canonicalization (AVC lnk_file read
 ; var_run_t). In probe_t the loader and bootstrap audits repeat the

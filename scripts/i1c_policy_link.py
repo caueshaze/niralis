@@ -163,6 +163,7 @@ def main():
             ('supervisor-proc-filesystems-read', 'niralis_i1c_supervisor_t', 'proc_t', 'file', 'read'),
             ('supervisor-selinux-config-search', 'niralis_i1c_supervisor_t', 'selinux_config_t', 'dir', 'search'),
             ('supervisor-var-search', 'niralis_i1c_supervisor_t', 'var_t', 'dir', 'search'),
+            ('probe-var-search', 'niralis_i1c_probe_t', 'var_t', 'dir', 'search'),
             ('probe-root-search', 'niralis_i1c_probe_t', 'root_t', 'dir', 'search'),
             ('supervisor-run-link-read', 'niralis_i1c_supervisor_t', 'var_run_t', 'lnk_file', 'read'),
             ('probe-etc-getattr', 'niralis_i1c_probe_t', 'etc_t', 'file', 'getattr'),
