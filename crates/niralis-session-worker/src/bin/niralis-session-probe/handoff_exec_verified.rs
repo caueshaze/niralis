@@ -124,31 +124,12 @@ pub(super) fn exec_verified_executable(
     use std::os::fd::AsRawFd;
     let file = verified.into_file();
     require_executable_cloexec(file.as_raw_fd())?;
-    let empty = std::ffi::CString::new("").map_err(|_| "executable_name")?;
-    let args = plan
-        .argv
-        .iter()
-        .map(|arg| std::ffi::CString::new(arg.clone()).map_err(|_| "argv_encoding"))
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut argv = args.iter().map(|arg| arg.as_ptr()).collect::<Vec<_>>();
-    argv.push(std::ptr::null());
-    let mut entries = Vec::new();
-    for (name, value) in environment.entries() {
-        let mut bytes = name.as_bytes().to_vec();
-        bytes.push(b'=');
-        bytes.extend_from_slice(value.as_bytes());
-        entries.push(std::ffi::CString::new(bytes).map_err(|_| "environment_encoding")?);
-    }
-    let mut envp = entries
-        .iter()
-        .map(|entry| entry.as_ptr())
-        .collect::<Vec<_>>();
-    envp.push(std::ptr::null());
+    let exec_argv_envp = super::build_exec_argv_envp(plan, environment)?;
     let _ = exec_binary_descriptor(
         file.as_raw_fd(),
-        empty.as_ptr(),
-        argv.as_ptr(),
-        envp.as_ptr(),
+        exec_argv_envp.executable_name.as_ptr(),
+        exec_argv_envp.argv.as_ptr(),
+        exec_argv_envp.envp.as_ptr(),
     );
     Err("binary_exec")
 }

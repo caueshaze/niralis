@@ -84,6 +84,45 @@ fn write_final_exec_failure(stage: &str) {
     }
 }
 
+struct ExecArgvEnvp {
+    executable_name: std::ffi::CString,
+    _args: Vec<std::ffi::CString>,
+    _entries: Vec<std::ffi::CString>,
+    argv: Vec<*const std::ffi::c_char>,
+    envp: Vec<*const std::ffi::c_char>,
+}
+
+fn build_exec_argv_envp(
+    plan: &niralis_session::SessionExecPlan,
+    environment: &niralis_session_worker::SessionEnvironment,
+) -> Result<ExecArgvEnvp, &'static str> {
+    let executable_name =
+        std::ffi::CString::new(Vec::<u8>::new()).map_err(|_| "executable_name")?;
+    let args = plan
+        .argv
+        .iter()
+        .map(|arg| std::ffi::CString::new(arg.clone()).map_err(|_| "argv_encoding"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut argv = args.iter().map(|arg| arg.as_ptr()).collect::<Vec<_>>();
+    argv.push(std::ptr::null());
+    let mut entries = Vec::new();
+    for (name, value) in environment.entries() {
+        let mut bytes = name.as_bytes().to_vec();
+        bytes.push(b'=');
+        bytes.extend_from_slice(value.as_bytes());
+        entries.push(std::ffi::CString::new(bytes).map_err(|_| "environment_encoding")?);
+    }
+    let mut envp = entries.iter().map(|entry| entry.as_ptr()).collect::<Vec<_>>();
+    envp.push(std::ptr::null());
+    Ok(ExecArgvEnvp {
+        executable_name,
+        _args: args,
+        _entries: entries,
+        argv,
+        envp,
+    })
+}
+
 fn exec_final(
     plan: &niralis_session::SessionExecPlan,
     environment: &niralis_session_worker::SessionEnvironment,
@@ -132,41 +171,25 @@ fn exec_final(
         unsafe { libc::close(executable) };
         executable = script;
     }
-    let executable_name =
-        std::ffi::CString::new(Vec::<u8>::new()).map_err(|_| "executable_name")?;
-    let args = plan
-        .argv
-        .iter()
-        .map(|arg| std::ffi::CString::new(arg.clone()).map_err(|_| "argv_encoding"))
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut argv = args.iter().map(|arg| arg.as_ptr()).collect::<Vec<_>>();
-    argv.push(std::ptr::null());
-    let mut entries = Vec::new();
-    for (name, value) in environment.entries() {
-        let mut bytes = name.as_bytes().to_vec();
-        bytes.push(b'=');
-        bytes.extend_from_slice(value.as_bytes());
-        entries.push(std::ffi::CString::new(bytes).map_err(|_| "environment_encoding")?);
-    }
-    let mut envp = entries
-        .iter()
-        .map(|entry| entry.as_ptr())
-        .collect::<Vec<_>>();
-    envp.push(std::ptr::null());
+    let exec_argv_envp = build_exec_argv_envp(plan, environment)?;
     let result = if is_script {
         // execveat(AT_EMPTY_PATH) cannot execute a #! script: the kernel must
         // reopen the script for its interpreter, but has no pathname for it.
         // Duplicate the already validated inode to a readable descriptor and
         // keep it open across exec. Its procfs link continues to name that
         // exact inode even if its catalogue path is replaced after validation.
-        verified_exec::exec_script_from_descriptor(executable, argv.as_ptr(), envp.as_ptr())
+        verified_exec::exec_script_from_descriptor(
+            executable,
+            exec_argv_envp.argv.as_ptr(),
+            exec_argv_envp.envp.as_ptr(),
+        )
             .map_err(|_| "script_descriptor")?
     } else {
         verified_exec::exec_binary_descriptor(
             executable,
-            executable_name.as_ptr(),
-            argv.as_ptr(),
-            envp.as_ptr(),
+            exec_argv_envp.executable_name.as_ptr(),
+            exec_argv_envp.argv.as_ptr(),
+            exec_argv_envp.envp.as_ptr(),
         )
     };
     unsafe { libc::close(executable) };
