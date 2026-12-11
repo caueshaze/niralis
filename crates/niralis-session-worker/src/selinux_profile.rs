@@ -172,4 +172,7 @@ fn load() -> Result<Library, SelinuxError> {
     unsafe { Library::new("libselinux.so.1").map_err(|_| SelinuxError::Unavailable) }
 }
 
-include!("selinux_p2.rs");
+#[path = "selinux/context.rs"]
+mod context;
+
+use context::{enabled, read_context, read_context_with_pid};
