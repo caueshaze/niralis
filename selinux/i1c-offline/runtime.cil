@@ -83,7 +83,7 @@
 ; daemon compute_av audit text but are forbidden by boundary
 ; neverallows by design; the probe possession entry operates via exec
 ; typetransition, as the successful rendezvous sendmsg proves.)
-(allow niralis_i1c_probe_t niralis_i1c_owner_t (fifo_file (write)))
+(allow niralis_i1c_probe_t niralis_i1c_owner_t (fifo_file (getattr write)))
 (allow niralis_i1c_owner_t niralis_i1c_owner_t (fifo_file (read)))
 ; Owner spawn follows the same prestart pattern as the supervisor (signals
 ; blocked, rlimits inherited, credentials dropped around the domain
