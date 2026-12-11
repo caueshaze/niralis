@@ -70,4 +70,4 @@ pub struct ProfileCaptureTicket {
 mod profile_budget_impl;
 
 pub use profile_budget_impl::try_fence_profile_captures;
-pub(super) use profile_budget_impl::Permit;
+pub(super) use profile_budget_impl::{CaptureRunError, Permit, run, run_confirmed};

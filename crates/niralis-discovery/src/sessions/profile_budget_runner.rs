@@ -1,4 +1,4 @@
-pub(super) fn run<T: Send + 'static>(
+pub(crate) fn run<T: Send + 'static>(
     deadline: Instant,
     work: impl FnOnce() -> Result<T, DiscoveryError> + Send + 'static,
 ) -> Result<T, DiscoveryError> {
@@ -41,12 +41,12 @@ fn run_on<T: Send + 'static>(
 
 /// Capture outcomes distinguish a completed refusal from a worker still alive
 /// after timeout. A late result is dropped when its receiver is gone.
-pub(super) enum CaptureRunError {
+pub(crate) enum CaptureRunError {
     Rejected(DiscoveryError),
     Indeterminate,
 }
 
-pub(super) fn run_confirmed<T: Send + 'static>(
+pub(crate) fn run_confirmed<T: Send + 'static>(
     deadline: Instant,
     work: impl FnOnce() -> Result<T, DiscoveryError> + Send + 'static,
 ) -> Result<T, CaptureRunError> {

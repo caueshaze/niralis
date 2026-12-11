@@ -24,9 +24,9 @@ pub fn try_fence_profile_captures() -> Result<ProfileCaptureFence, DiscoveryErro
     })
 }
 
-pub(super) struct Permit {
-    limiter: &'static Limiter,
-    fence_generation: Option<u64>,
+pub(crate) struct Permit {
+    pub(super) limiter: &'static Limiter,
+    pub(super) fence_generation: Option<u64>,
 }
 
 impl Permit {
