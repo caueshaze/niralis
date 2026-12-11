@@ -1,3 +1,5 @@
+use super::*;
+
 impl Drop for WorkerAttempt {
     fn drop(&mut self) {
         if !self.retained_by_supervisor {
@@ -11,5 +13,5 @@ impl Drop for WorkerAttempt {
 /// Reaping the worker does not prove direct-probe FD disposal, so retained
 /// entries remain quarantined until a dedicated probe disposal proof exists.
 pub(crate) struct RetainedCapabilityWorker {
-    _child: Arc<Mutex<Child>>,
+    pub(super) _child: Arc<Mutex<Child>>,
 }

@@ -1,3 +1,5 @@
+use super::*;
+
 impl WorkerAttempt {
     #[cfg(test)]
     pub(crate) fn fixture_sent_capability(child: Arc<Mutex<Child>>) -> Self {
@@ -155,12 +157,12 @@ impl WorkerAttempt {
 
     /// The supervisor retains the Child and transaction. Detach blocking
     /// reader/writer joins rather than claiming that an unconfirmed probe died.
-    pub(crate) fn detach_unconfirmed(&mut self) -> RetainedCapabilityWorker {
+    pub(crate) fn detach_unconfirmed(&mut self) -> retained::RetainedCapabilityWorker {
         self.retained_by_supervisor = true;
         drop(self.pending_writer.take());
         drop(self.writer.take());
         drop(self.reader.take());
-        RetainedCapabilityWorker {
+        retained::RetainedCapabilityWorker {
             _child: Arc::clone(&self.child),
         }
     }
@@ -206,5 +208,7 @@ impl WorkerAttempt {
     }
 }
 
-include!("types_p2_p2.rs");
-include!("types_p2_p3.rs");
+#[path = "worker_attempt_retained.rs"]
+pub(super) mod retained;
+#[path = "worker_attempt_probe_gate.rs"]
+pub(super) mod probe_gate;
