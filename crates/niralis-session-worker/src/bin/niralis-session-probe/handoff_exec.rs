@@ -90,17 +90,13 @@ fn exec_final(
     expected_verity: Option<[u8; 32]>,
     verified_capability: Option<niralis_discovery::verified_executable::VerifiedExecutable>,
 ) -> Result<(), &'static str> {
-    // This continues to reject trusted profiles. No production capability
-    // channel exists yet; lifting this gate requires transaction binding and
-    // proven remote cleanup, not merely enabling this branch.
-    #[cfg(feature = "worker-test-fixtures")]
-    if plan.is_trusted_profile() {
-        plan.validate_contract().map_err(|_| "exec_plan_validation")?;
-    } else {
-        plan.validate().map_err(|_| "exec_plan_validation")?;
-    }
-    #[cfg(not(feature = "worker-test-fixtures"))]
-    plan.validate().map_err(|_| "exec_plan_validation")?;
+    // TrustedProfile plans are validated by full contract here; the
+    // verified-capability branch below additionally requires the
+    // transaction-bound executable FD and matching fs-verity digest
+    // received over SCM_RIGHTS. (validate() remains the Traditional-only
+    // operational gate for non-probe launchers.)
+    plan.validate_contract()
+        .map_err(|_| "exec_plan_validation")?;
     if plan.is_trusted_profile() {
         let expected = expected_verity.ok_or("verity_missing")?;
         let verified = verified_capability.ok_or("capability_missing")?;
