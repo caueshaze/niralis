@@ -86,11 +86,20 @@ fn build_session_directory(config: &Config) -> MainResult<Box<dyn SessionDirecto
     let mut catalog = directory.load_catalog()?;
     if let Some(supervisor) = config.profile_supervisor.as_ref().filter(|s| s.enabled) {
         for profile in &supervisor.profiles {
+            // profile.session is the stable configured desktop-entry name
+            // (e.g. "niri"); the catalog's public ids are randomized
+            // per-load SessionIds and must be resolved through it.
             let session_id = catalog
-                .entries()
-                .iter()
-                .find(|entry| entry.session.id == profile.session)
-                .map(|entry| entry.session_id)
+                .session_id_for_configured_name(&profile.session)
+                .map_err(|error| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!(
+                            "configured profile session '{}' is ambiguous: {error}",
+                            profile.session
+                        ),
+                    )
+                })?
                 .ok_or_else(|| {
                     std::io::Error::new(
                         std::io::ErrorKind::NotFound,

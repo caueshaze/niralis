@@ -1,4 +1,5 @@
 mod catalog;
+mod configured_profile;
 mod find;
 mod fixtures;
 mod list;

@@ -24,6 +24,8 @@ pub struct Config {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct TrustedProfileConfig {
+    /// Stable configured session name: the desktop-entry id (file stem,
+    /// e.g. "niri"), never the randomized public catalog id.
     pub session: String,
     pub path: PathBuf,
 }
