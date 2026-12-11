@@ -144,4 +144,3 @@ pub(in crate::launcher) fn transfer_owned_probe_after_scope(
     let lease = lease.ok_or(SessionError::WorkerRecoveryIncomplete)?;
     transfer_owned_capture(owner, lease, cancel, session_pid, expected_uid)
 }
-
