@@ -176,6 +176,7 @@ def main():
             ('init-probe-ioctl', 'init_t', 'niralis_i1c_probe_t', 'file', 'ioctl'),
             ('daemon-compute-av', 'niralis_t', 'security_t', 'security', 'compute_av'),
             ('probe-owner-fifo-write', 'niralis_i1c_probe_t', 'niralis_i1c_owner_t', 'fifo_file', 'write'),
+            ('probe-owner-fifo-getattr', 'niralis_i1c_probe_t', 'niralis_i1c_owner_t', 'fifo_file', 'getattr'),
             ('owner-self-fifo-read', 'niralis_i1c_owner_t', 'niralis_i1c_owner_t', 'fifo_file', 'read'),
             ('owner-entry-noatsecure', 'niralis_t', 'niralis_i1c_owner_t', 'process', 'noatsecure'),
             ('owner-entry-siginh', 'niralis_t', 'niralis_i1c_owner_t', 'process', 'siginh'),
