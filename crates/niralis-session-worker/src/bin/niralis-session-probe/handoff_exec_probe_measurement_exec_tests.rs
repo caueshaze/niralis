@@ -19,7 +19,7 @@ fn failed_probe_measurement_closes_received_executable_in_child() {
     if pid == 0 {
         drop(sender);
         drop(file);
-        let rejected = super::super::receive_verified_capability(receiver, parent_pid, [51; 32], [52; 32]).is_err();
+        let rejected = super::super::verified_exec::receive_verified_capability(receiver, parent_pid, [51; 32], [52; 32]).is_err();
         let mut leaked = false;
         for candidate in 0..1024 {
             let mut actual = unsafe { std::mem::zeroed::<libc::stat>() };
@@ -43,19 +43,19 @@ fn exec_guard_rejects_missing_or_invalid_cloexec() {
     use std::os::fd::AsRawFd;
     let file = tempfile::tempfile().unwrap();
     let fd = file.as_raw_fd();
-    assert!(super::super::require_executable_cloexec(fd).is_ok());
+    assert!(super::super::verified_exec::require_executable_cloexec(fd).is_ok());
     let pid = unsafe { libc::fork() };
     assert!(pid >= 0);
     if pid == 0 {
         let changed = unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } == 0;
-        let rejected = super::super::require_executable_cloexec(fd).is_err();
+        let rejected = super::super::verified_exec::require_executable_cloexec(fd).is_err();
         unsafe { libc::_exit(if changed && rejected { 0 } else { 1 }) };
     }
     let mut status = 0;
     assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
     assert!(libc::WIFEXITED(status));
     assert_eq!(libc::WEXITSTATUS(status), 0);
-    assert!(super::super::require_executable_cloexec(-1).is_err());
+    assert!(super::super::verified_exec::require_executable_cloexec(-1).is_err());
 }
 
 #[test]
@@ -74,7 +74,7 @@ fn fixture_fd_closes_at_execveat_even_for_dynamic_loader() {
     let pid = unsafe { libc::fork() };
     assert!(pid >= 0);
     if pid == 0 {
-        let _ = super::super::exec_binary_descriptor(fd, empty.as_ptr(), argv.as_ptr(), envp.as_ptr());
+        let _ = super::super::verified_exec::exec_binary_descriptor(fd, empty.as_ptr(), argv.as_ptr(), envp.as_ptr());
         unsafe { libc::_exit(127) };
     }
     let mut status = 0;
@@ -90,7 +90,7 @@ fn profile_verification_rejects_unprotected_real_elf() {
     let path = directory.path().join("ordinary-elf");
     std::fs::copy("/bin/true", &path).unwrap();
     let file = std::fs::File::open(path).unwrap();
-    assert!(super::super::verify_profile_executable(file, [1; 32]).is_err());
+    assert!(super::super::verified_exec::verify_profile_executable(file, [1; 32]).is_err());
 }
 
 #[test]
@@ -115,7 +115,7 @@ fn binary_syscall_executes_open_inode_after_path_replacement() {
     assert!(pid >= 0);
     if pid == 0 {
         unsafe { libc::close(diagnostic[0]); }
-        let _ = super::super::exec_binary_descriptor(
+        let _ = super::super::verified_exec::exec_binary_descriptor(
             file.as_raw_fd(),
             empty.as_ptr(),
             argv.as_ptr(),
@@ -168,7 +168,7 @@ fn fixture_process_receives_fd_and_executes_that_inode() {
             Ok(fd) => fd,
             Err(_) => unsafe { libc::_exit(126) },
         };
-        let _ = super::super::exec_binary_descriptor(
+        let _ = super::super::verified_exec::exec_binary_descriptor(
             fd.as_raw_fd(),
             empty.as_ptr(),
             argv.as_ptr(),

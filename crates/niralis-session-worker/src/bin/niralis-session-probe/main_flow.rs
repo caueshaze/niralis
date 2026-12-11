@@ -177,7 +177,7 @@ fn main() {
     {
         std::process::exit(1);
     }
-    let requirements = capability_requirements(
+    let requirements = verified_exec::capability_requirements(
         handoff.exec_plan.is_trusted_profile(),
         handoff.expected_verity,
         handoff.capability_binding,
@@ -207,7 +207,7 @@ fn main() {
                 .unwrap_or_else(|_| std::process::exit(1));
             let socket = std::os::unix::net::UnixStream::connect_addr(&address)
                 .unwrap_or_else(|_| std::process::exit(1));
-            match receive_verified_capability(socket, launcher_pid, binding, measure) {
+            match verified_exec::receive_verified_capability(socket, launcher_pid, binding, measure) {
                 Ok(verified) => Some(verified),
                 Err(_) => std::process::exit(1),
             }

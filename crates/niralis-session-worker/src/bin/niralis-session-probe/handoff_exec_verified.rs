@@ -1,6 +1,8 @@
-type ProfileCapabilityRequirements = ([u8; 32], [u8; 32], u32);
+use super::*;
 
-fn capability_requirements(
+pub(super) type ProfileCapabilityRequirements = ([u8; 32], [u8; 32], u32);
+
+pub(super) fn capability_requirements(
     profile: bool,
     measure: Option<[u8; 32]>,
     binding: Option<[u8; 32]>,
@@ -15,7 +17,7 @@ fn capability_requirements(
 
 /// Second phase after Ready: authenticate the private peer and measure the
 /// received FD. A confirmation is never sent for a failed verification.
-fn receive_verified_capability<S: std::os::fd::AsRawFd>(
+pub(super) fn receive_verified_capability<S: std::os::fd::AsRawFd>(
     socket: S,
     expected_launcher_pid: u32,
     binding: [u8; 32],
@@ -76,7 +78,7 @@ fn receive_verified_capability<S: std::os::fd::AsRawFd>(
     Ok(verified)
 }
 
-fn verify_profile_executable(
+pub(super) fn verify_profile_executable(
     file: std::fs::File,
     expected: [u8; 32],
 ) -> Result<niralis_discovery::verified_executable::VerifiedExecutable, &'static str> {
@@ -88,7 +90,7 @@ fn verify_profile_executable(
     Ok(verified)
 }
 
-fn exec_binary_descriptor(
+pub(super) fn exec_binary_descriptor(
     fd: libc::c_int,
     empty: *const libc::c_char,
     argv: *const *const libc::c_char,
@@ -106,7 +108,7 @@ fn exec_binary_descriptor(
     }
 }
 
-fn require_executable_cloexec(fd: libc::c_int) -> Result<(), &'static str> {
+pub(super) fn require_executable_cloexec(fd: libc::c_int) -> Result<(), &'static str> {
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
     if flags < 0 || flags & libc::FD_CLOEXEC == 0 {
         return Err("executable_cloexec");
@@ -114,7 +116,7 @@ fn require_executable_cloexec(fd: libc::c_int) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn exec_verified_executable(
+pub(super) fn exec_verified_executable(
     verified: niralis_discovery::verified_executable::VerifiedExecutable,
     plan: &niralis_session::SessionExecPlan,
     environment: &niralis_session_worker::SessionEnvironment,
@@ -151,11 +153,11 @@ fn exec_verified_executable(
     Err("binary_exec")
 }
 
-fn executable_path(executable: &[u8]) -> Result<std::ffi::CString, &'static str> {
+pub(super) fn executable_path(executable: &[u8]) -> Result<std::ffi::CString, &'static str> {
     std::ffi::CString::new(executable).map_err(|_| "executable_path")
 }
 
-fn executable_is_script(executable: libc::c_int) -> Result<bool, ()> {
+pub(super) fn executable_is_script(executable: libc::c_int) -> Result<bool, ()> {
     let readable = readable_descriptor_for(executable)?;
     let mut prefix = [0_u8; 2];
     let read = unsafe { libc::read(readable, prefix.as_mut_ptr().cast(), prefix.len()) };
@@ -166,7 +168,7 @@ fn executable_is_script(executable: libc::c_int) -> Result<bool, ()> {
     Ok(prefix == *b"#!")
 }
 
-fn readable_descriptor_for(executable: libc::c_int) -> Result<libc::c_int, ()> {
+pub(super) fn readable_descriptor_for(executable: libc::c_int) -> Result<libc::c_int, ()> {
     let descriptor_path =
         std::ffi::CString::new(format!("/proc/self/fd/{executable}")).map_err(|_| ())?;
     let readable =
@@ -174,7 +176,7 @@ fn readable_descriptor_for(executable: libc::c_int) -> Result<libc::c_int, ()> {
     (readable >= 0).then_some(readable).ok_or(())
 }
 
-fn exec_script_from_descriptor(
+pub(super) fn exec_script_from_descriptor(
     executable: libc::c_int,
     argv: *const *const libc::c_char,
     envp: *const *const libc::c_char,
@@ -186,4 +188,3 @@ fn exec_script_from_descriptor(
     Ok(unsafe { libc::execve(path.as_ptr(), argv, envp) as libc::c_long })
 }
 
-#[cfg(test)] #[path = "handoff_exec_capability_phase_tests.rs"] mod capability_phase_tests;
