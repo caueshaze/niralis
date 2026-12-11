@@ -46,6 +46,13 @@
 ; Resolving the user bus address traverses /run (tmpfs root, var_run_t)
 ; before reaching /run/user/<uid>/bus (AVC search, permissive=0).
 (allow niralis_i1c_supervisor_t var_run_t (dir (search)))
+; Early probe bootstrap queries libselinux state before dyntransition:
+; selinuxfs statfs, /proc/filesystems read, and /etc/selinux traversal
+; are denied in supervisor_t (AVCs filesystem getattr security_t, file
+; read proc_t, dir search selinux_config_t, permissive=0).
+(allow niralis_i1c_supervisor_t security_t (filesystem (getattr)))
+(allow niralis_i1c_supervisor_t proc_t (file (read)))
+(allow niralis_i1c_supervisor_t selinux_config_t (dir (search)))
 ; Owner spawn follows the same prestart pattern as the supervisor (signals
 ; blocked, rlimits inherited, credentials dropped around the domain
 ; transition), so the kernel raises the same trio on niralis_t ->
