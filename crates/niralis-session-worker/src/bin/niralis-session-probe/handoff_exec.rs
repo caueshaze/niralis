@@ -103,12 +103,12 @@ fn exec_final(
         if verified.verity_digest() != &expected {
             return Err("verity_mismatch");
         }
-        return exec_verified_executable(verified, plan, environment);
+        return verified_exec::exec_verified_executable(verified, plan, environment);
     }
     if expected_verity.is_some() || verified_capability.is_some() {
         return Err("unexpected_capability");
     }
-    let executable_path = executable_path(&plan.executable)?;
+    let executable_path = verified_exec::executable_path(&plan.executable)?;
     let mut executable = unsafe {
         libc::open(
             executable_path.as_ptr(),
@@ -126,9 +126,9 @@ fn exec_final(
         unsafe { libc::close(executable) };
         return Err("executable_type");
     }
-    let is_script = executable_is_script(executable).map_err(|_| "script_inspection")?;
+    let is_script = verified_exec::executable_is_script(executable).map_err(|_| "script_inspection")?;
     if is_script {
-        let script = readable_descriptor_for(executable).map_err(|_| "script_descriptor")?;
+        let script = verified_exec::readable_descriptor_for(executable).map_err(|_| "script_descriptor")?;
         unsafe { libc::close(executable) };
         executable = script;
     }
@@ -159,10 +159,10 @@ fn exec_final(
         // Duplicate the already validated inode to a readable descriptor and
         // keep it open across exec. Its procfs link continues to name that
         // exact inode even if its catalogue path is replaced after validation.
-        exec_script_from_descriptor(executable, argv.as_ptr(), envp.as_ptr())
+        verified_exec::exec_script_from_descriptor(executable, argv.as_ptr(), envp.as_ptr())
             .map_err(|_| "script_descriptor")?
     } else {
-        exec_binary_descriptor(
+        verified_exec::exec_binary_descriptor(
             executable,
             executable_name.as_ptr(),
             argv.as_ptr(),
@@ -177,4 +177,7 @@ fn exec_final(
     })
 }
 
-include!("handoff_exec_p2.rs");
+#[path = "handoff_exec_verified.rs"]
+mod verified_exec;
+
+#[cfg(test)] #[path = "handoff_exec_capability_phase_tests.rs"] mod capability_phase_tests;

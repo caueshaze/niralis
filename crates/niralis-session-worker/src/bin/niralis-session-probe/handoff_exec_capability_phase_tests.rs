@@ -1,4 +1,4 @@
-use super::{
+use super::verified_exec::{
     exec_script_from_descriptor, executable_is_script, executable_path, readable_descriptor_for,
 };
 use std::os::unix::ffi::OsStrExt;
@@ -88,7 +88,7 @@ fn connected_stream_fixture_refuses_fd_without_verity() {
     if pid == 0 {
         drop(sender);
         let rejected =
-            super::receive_verified_capability(receiver, parent_pid, binding, [0x21; 32])
+            super::verified_exec::receive_verified_capability(receiver, parent_pid, binding, [0x21; 32])
                 .is_err();
         unsafe { libc::_exit(if rejected { 0 } else { 1 }) };
     }
@@ -105,17 +105,17 @@ fn capability_phase_requires_complete_profile_binding() {
     let m = Some([1; 32]);
     let b = Some([2; 32]);
     assert_eq!(
-        super::capability_requirements(false, None, None, None),
+        super::verified_exec::capability_requirements(false, None, None, None),
         Ok(None)
     );
     assert_eq!(
-        super::capability_requirements(true, m, b, Some(1)),
+        super::verified_exec::capability_requirements(true, m, b, Some(1)),
         Ok(Some(([1; 32], [2; 32], 1)))
     );
-    assert!(super::capability_requirements(true, None, None, None).is_err());
-    assert!(super::capability_requirements(true, m, None, Some(1)).is_err());
-    assert!(super::capability_requirements(true, m, b, Some(0)).is_err());
-    assert!(super::capability_requirements(false, m, b, Some(1)).is_err());
+    assert!(super::verified_exec::capability_requirements(true, None, None, None).is_err());
+    assert!(super::verified_exec::capability_requirements(true, m, None, Some(1)).is_err());
+    assert!(super::verified_exec::capability_requirements(true, m, b, Some(0)).is_err());
+    assert!(super::verified_exec::capability_requirements(false, m, b, Some(1)).is_err());
 }
 
 #[test]
@@ -145,7 +145,7 @@ fn capability_phase_rejects_unprotected_wrong_binding_and_wrong_peer_without_con
                 parent_pid
             };
             let expected_binding = if case == 1 { [8; 32] } else { binding };
-            let refused = super::receive_verified_capability(
+            let refused = super::verified_exec::receive_verified_capability(
                 receiver,
                 expected_pid,
                 expected_binding,
