@@ -84,23 +84,34 @@ impl AuthenticatedProfileLaunchHandoff {
     }
 }
 
-pub struct Candidate {
+/// Persistent parent-side transport to the supervisor child. It carries no
+/// attempt authority: a fresh `Candidate` context is bound over it per attempt
+/// and the transport is reachable again only after a clean terminal exchange.
+pub struct CandidateTransport {
     child: Child,
     socket: UnixDatagram,
-    binding: AttemptBinding,
     uid: u32,
     gid: u32,
-    authority_requested: bool,
-    capture_intent_requested: bool,
-    rollback_requested: bool,
-    handoff_requested: bool,
-    pending_challenge: Option<[u8; 32]>,
+    strict: bool,
 }
-impl Drop for Candidate {
+impl Drop for CandidateTransport {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+pub struct Candidate {
+    transport: CandidateTransport,
+    binding: AttemptBinding,
+    authority_requested: bool,
+    capture_intent_requested: bool,
+    rollback_requested: bool,
+    handoff_requested: bool,
+    handoff_completed: bool,
+    rollback_completed: bool,
+    dead: bool,
+    pending_challenge: Option<[u8; 32]>,
 }
 
 include!("profile_supervisor_candidate_bootstrap.rs");

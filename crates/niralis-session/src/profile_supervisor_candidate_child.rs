@@ -112,19 +112,25 @@ fn run_child(strict: bool) -> io::Result<()> {
     if preflight.version != VERSION || preflight.kind != "preflight" || preflight.binding != bootstrap_binding() { return Err(denied()); }
     send(&socket, &Frame { version: VERSION, kind: "preflight-ready".into(), binding: preflight.binding, challenge: preflight.challenge })?;
     if strict { socket.set_read_timeout(None)?; }
-    let Some(hello) = receive_optional(&socket, parent as u32, peer.uid, peer.gid)? else { return Ok(()); };
-    if hello.version != VERSION || hello.kind != "hello" || !hello.binding.valid() { return Err(denied()); }
-    send(&socket, &Frame { version: VERSION, kind: "ready".into(), binding: hello.binding.clone(), challenge: hello.challenge })?;
-    let Some(request) = receive_optional(&socket, parent as u32, peer.uid, peer.gid)? else { return Ok(()); };
-    let reply_kind = match request.kind.as_str() { "request-authority" => "reserve-request", "query-authority" => "query-request", _ => return Err(denied()) };
-    check(&request, &request.kind, &hello.binding, &request.challenge)?;
-    send(&socket, &Frame { version: VERSION, kind: reply_kind.into(), binding: hello.binding.clone(), challenge: request.challenge })?;
-    let result = receive(&socket, parent as u32, peer.uid, peer.gid)?;
-    if !matches!(result.kind.as_str(), "authority-reserved" | "authority-retained" | "authority-unavailable" | "authority-indeterminate") { return Err(denied()); }
-    check(&result, &result.kind, &hello.binding, &request.challenge)?;
-    send(&socket, &Frame { version: VERSION, kind: "authority-received".into(), binding: hello.binding.clone(), challenge: request.challenge })?;
-    if request.kind == "request-authority" && result.kind == "authority-reserved" {
+    // One hello per attempt. A clean terminal exchange (handoff or rollback
+    // ack) forgets the binding and awaits the next hello; EOF, a non-reserved
+    // authority outcome, or any protocol error ends this process. State that
+    // belongs to an attempt lives only in this loop iteration.
+    loop {
+        let Some(hello) = receive_optional(&socket, parent as u32, peer.uid, peer.gid)? else { return Ok(()); };
+        if hello.version != VERSION || hello.kind != "hello" || !hello.binding.valid() { return Err(denied()); }
+        send(&socket, &Frame { version: VERSION, kind: "ready".into(), binding: hello.binding.clone(), challenge: hello.challenge })?;
+        let Some(request) = receive_optional(&socket, parent as u32, peer.uid, peer.gid)? else { return Ok(()); };
+        let reply_kind = match request.kind.as_str() { "request-authority" => "reserve-request", "query-authority" => "query-request", _ => return Err(denied()) };
+        check(&request, &request.kind, &hello.binding, &request.challenge)?;
+        send(&socket, &Frame { version: VERSION, kind: reply_kind.into(), binding: hello.binding.clone(), challenge: request.challenge })?;
+        let result = receive(&socket, parent as u32, peer.uid, peer.gid)?;
+        if !matches!(result.kind.as_str(), "authority-reserved" | "authority-retained" | "authority-unavailable" | "authority-indeterminate") { return Err(denied()); }
+        check(&result, &result.kind, &hello.binding, &request.challenge)?;
+        send(&socket, &Frame { version: VERSION, kind: "authority-received".into(), binding: hello.binding.clone(), challenge: request.challenge })?;
+        if request.kind != "request-authority" || result.kind != "authority-reserved" { return Ok(()); }
         let mut intent_done = false;
+        let mut terminal = false;
         while let Some(next) = receive_optional(&socket, parent as u32, peer.uid, peer.gid)? {
             match next.kind.as_str() {
                 "request-capture-intent" if !intent_done => {
@@ -141,9 +147,9 @@ fn run_child(strict: bool) -> io::Result<()> {
                     send(&socket, &Frame { version: VERSION, kind: "launch-handoff-request".into(), binding: hello.binding.clone(), challenge: next.challenge })?;
                     let ack = receive(&socket, parent as u32, peer.uid, peer.gid)?;
                     check(&ack, "launch-handoff-issued", &hello.binding, &next.challenge)?;
-                    send(&socket, &Frame { version: VERSION, kind: "launch-handoff-received".into(), binding: hello.binding, challenge: next.challenge })?;
-                    let mut byte = [0u8; 1]; let _ = socket.recv(&mut byte);
-                    return Ok(());
+                    send(&socket, &Frame { version: VERSION, kind: "launch-handoff-received".into(), binding: hello.binding.clone(), challenge: next.challenge })?;
+                    terminal = true;
+                    break;
                 }
                 "request-rollback" => {
                     check(&next, "request-rollback", &hello.binding, &next.challenge)?;
@@ -151,16 +157,15 @@ fn run_child(strict: bool) -> io::Result<()> {
                     let ack = receive(&socket, parent as u32, peer.uid, peer.gid)?;
                     if !matches!(ack.kind.as_str(), "rollback-released" | "rollback-retained") { return Err(denied()); }
                     check(&ack, &ack.kind, &hello.binding, &next.challenge)?;
-                    send(&socket, &Frame { version: VERSION, kind: "rollback-received".into(), binding: hello.binding, challenge: next.challenge })?;
-                    let mut byte = [0u8; 1]; let _ = socket.recv(&mut byte);
-                    return Ok(());
+                    send(&socket, &Frame { version: VERSION, kind: "rollback-received".into(), binding: hello.binding.clone(), challenge: next.challenge })?;
+                    terminal = true;
+                    break;
                 }
                 _ => return Err(denied()),
             }
         }
+        if !terminal { return Ok(()); }
     }
-    let mut byte = [0u8; 1]; let _ = socket.recv(&mut byte);
-    Ok(())
 }
 
 #[cfg(test)]
