@@ -80,30 +80,7 @@
                 trigger = Some(TerminationCause::LeaderExited(exit));
             }
         }
-        if fds[5].revents != 0 {
-            let Some(boundary_observer) = observer.as_mut() else {
-                return Ok(SessionWaitResult::Graceful(
-                    coordinator.infrastructure(GracefulTerminationError::BoundaryObserver),
-                ));
-            };
-            if boundary_observer.consume_wakeup().is_err() {
-                return Ok(SessionWaitResult::Graceful(
-                    coordinator.infrastructure(GracefulTerminationError::BoundaryObserver),
-                ));
-            }
-            match authoritative_scope.boundary_appears_terminal() {
-                Ok(true) => {
-                    emit_fixture_event("BoundaryCandidate");
-                    return Ok(SessionWaitResult::Graceful(coordinator.boundary_candidate(
-                        BoundaryTerminalObservation::CgroupEventRevalidated,
-                    )));
-                }
-                Ok(false) => {}
-                Err(error) => {
-                    return Ok(SessionWaitResult::Graceful(coordinator.scope_error(error)))
-                }
-            }
-        }
+        include!("observer_cycle.rs");
         if fds[2].revents & libc::POLLIN != 0 {
             loop {
                 let signal = match crate::termination::read_signal_fd(signal_fd) {

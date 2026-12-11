@@ -19,6 +19,10 @@
                 unrefs: AtomicUsize::new(0),
                 fail,
                 observe_fail: None,
+                consume_fails: false,
+                observe_calls: AtomicUsize::new(0),
+                observe_fail_after_first: None,
+                terminal_flip_at_call: None,
             }
         }
     }
@@ -44,6 +48,8 @@
             let fd = unsafe { libc::fcntl(self.boundary_fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
             if fd < 0 {
                 Err(crate::payload_scope::PayloadScopeError::ObserverFailed)
+            } else if self.consume_fails {
+                Ok(Box::new(FailingObserver(unsafe { OwnedFd::from_raw_fd(fd) })))
             } else {
                 Ok(Box::new(EventObserver(unsafe { OwnedFd::from_raw_fd(fd) })))
             }
@@ -100,6 +106,15 @@
         fn boundary_appears_terminal(
             &self,
         ) -> Result<bool, crate::payload_scope::PayloadScopeError> {
+            let call = self.observe_calls.fetch_add(1, AtomicOrdering::SeqCst);
+            if self.terminal_flip_at_call == Some(call) {
+                self.terminal.store(true, AtomicOrdering::SeqCst);
+            }
+            if call >= 1 {
+                if let Some(error) = &self.observe_fail_after_first {
+                    return Err(error.clone());
+                }
+            }
             if let Some(error) = &self.observe_fail {
                 Err(error.clone())
             } else {

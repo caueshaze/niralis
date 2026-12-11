@@ -68,6 +68,12 @@
 
     if fds[1].revents != 0 {
         if observer.consume_wakeup().is_err() {
+            // Removal of the cgroup after the terminal transition can fail
+            // the observer refresh; let the empty proof decide coherence
+            // before classifying this as an infrastructure failure.
+            if let Some(outcome) = try_forced_empty_proof(authoritative_scope, &mut coordinator) {
+                return outcome;
+            }
             return coordinator.infrastructure(
                 ForcedTerminationStage::BoundaryObservation,
                 ForcedTerminationError::BoundaryObserver,
