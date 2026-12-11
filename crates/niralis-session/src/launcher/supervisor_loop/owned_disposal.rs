@@ -145,14 +145,3 @@ pub(in crate::launcher) fn transfer_owned_probe_after_scope(
     transfer_owned_capture(owner, lease, cancel, session_pid, expected_uid)
 }
 
-#[allow(dead_code)]
-pub(in crate::launcher) fn capture_owned_after_intent(
-    lease: &mut AdmissionLease,
-    executable: &std::path::Path,
-    prepared: niralis_discovery::PreparedSessionLaunch,
-    binding: [u8; 32],
-) -> Result<OwnedCapture, SessionError> {
-    lease.record_profile_capture_intent()?;
-    OwnedCapture::spawn(executable, prepared, binding)
-        .map_err(|_| SessionError::WorkerRecoveryIncomplete)
-}
