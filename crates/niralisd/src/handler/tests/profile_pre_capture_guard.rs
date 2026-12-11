@@ -221,6 +221,10 @@ fn injected_prestarted_process_reaches_real_entry_once_under_concurrency() {
 }
 
 #[cfg(feature = "supervisor-test-fixtures")]
-include!("profile_pre_capture_guard_p2.rs");
+#[cfg(test)]
+#[path = "profile_pre_capture_guard_integrated_capture_tests.rs"]
+mod profile_pre_capture_guard_integrated_capture_tests;
 #[cfg(feature = "supervisor-test-fixtures")]
-include!("profile_pre_capture_guard_p3.rs");
+#[cfg(test)]
+#[path = "profile_pre_capture_guard_supervisor_gate_tests.rs"]
+mod profile_pre_capture_guard_supervisor_gate_tests;
