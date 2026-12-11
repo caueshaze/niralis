@@ -1,3 +1,5 @@
+use super::*;
+
 #[test]
 fn child_core_writes_ready_from_observed_applied_credentials() {
     let dropper = StubDropper {
@@ -11,7 +13,7 @@ fn child_core_writes_ready_from_observed_applied_credentials() {
     };
     let expectation = sealed_expectation(runtime());
     let mut output = Vec::new();
-    let code = super::run_child_process_with_dropper(
+    let code = super::super::run_child_process_with_dropper(
         Cursor::new(request(1000)),
         &mut output,
         &dropper,
@@ -22,7 +24,7 @@ fn child_core_writes_ready_from_observed_applied_credentials() {
     assert_eq!(dropper.target.lock().unwrap().as_ref().unwrap().uid, 1000);
     let response: SessionChildEnvelope<SessionChildResponse> =
         serde_json::from_slice(&output[..output.len() - 1]).expect("response should parse");
-    let report = super::validate_ready_response(response.message, &expectation, 42, false)
+    let report = super::super::validate_ready_response(response.message, &expectation, 42, false)
         .expect("ready response from child core must satisfy strict validation");
     assert_eq!(report.applied_credentials.uid, 1000);
     assert_eq!(report.applied_credentials.supplementary_gids, vec![10, 20]);
@@ -41,7 +43,7 @@ fn child_core_writes_ready_from_observed_applied_credentials() {
 #[test]
 fn prepare_writer_sends_only_prepare_and_reports_write_failure() {
     let mut bytes = Vec::new();
-    super::write_prepare_capability(&mut bytes).unwrap();
+    super::super::write_prepare_capability(&mut bytes).unwrap();
     assert_eq!(bytes.last(), Some(&b'\n'));
     let decoded: SessionChildEnvelope<SessionChildCommit> = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(decoded.version, SESSION_CHILD_PROTOCOL_VERSION);
@@ -51,7 +53,7 @@ fn prepare_writer_sends_only_prepare_and_reports_write_failure() {
         fn write(&mut self, _: &[u8]) -> std::io::Result<usize> { Err(std::io::ErrorKind::BrokenPipe.into()) }
         fn flush(&mut self) -> std::io::Result<()> { Err(std::io::ErrorKind::BrokenPipe.into()) }
     }
-    assert!(super::write_prepare_capability(&mut Failed).is_err());
+    assert!(super::super::write_prepare_capability(&mut Failed).is_err());
 }
 
 #[test]
@@ -60,7 +62,7 @@ fn prepare_reaches_a_separate_process_over_the_child_pipe() {
     use std::process::{Command, Stdio};
     let mut child = Command::new("/bin/cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
-    super::write_prepare_capability(&mut input).unwrap();
+    super::super::write_prepare_capability(&mut input).unwrap();
     drop(input);
     let mut line = String::new();
     std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
