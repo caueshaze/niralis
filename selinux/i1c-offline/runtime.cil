@@ -30,11 +30,12 @@
 ; attribute by design) needs dir search on root_t (AVC search root_t:dir x15
 ; at supervisor exec, permissive=0, readfix iteration 2).
 (allow niralis_i1c_supervisor_t root_t (dir (search)))
-; The loader stats then reads/maps /etc/ld.so.cache (AVCs getattr then read
-; etc_t:file, readfix iterations 3 and final1) and libc startup queries its
-; own scheduling attributes (AVC getsched self:process). All fall back
-; gracefully but are denials under Enforcing at every supervisor start.
-(allow niralis_i1c_supervisor_t etc_t (file (getattr read)))
+; The loader stats, opens, reads and mmaps /etc/ld.so.cache (AVCs getattr,
+; then read, then open etc_t:file across readfix iterations; map is the
+; same operation's kernel check for the cache mmap PROT_READ). Libc startup
+; also queries its own scheduling attributes (AVC getsched self:process).
+; All fall back gracefully but are denials under Enforcing at every start.
+(allow niralis_i1c_supervisor_t etc_t (file (getattr read open map)))
 (allow niralis_i1c_supervisor_t self (process (getsched)))
 ; Prestart exchanges length-prefixed JSON frames over a SOCK_DGRAM
 ; socketpair with SO_PASSCRED (candidate.rs send/recv). The kernel checks
@@ -135,3 +136,6 @@
 ; daemon remains the supervisor owner (kill/reap on candidate drop).
 (allow init_t niralis_i1c_supervisor_t (dir (search)))
 (allow init_t niralis_i1c_supervisor_t (process (signal)))
+; Systemd also reads /proc/<supervisor-pid>/{stat,comm,cgroup} while stopping
+; the daemon cgroup (AVC read supervisor_t:file, final2 boot).
+(allow init_t niralis_i1c_supervisor_t (file (read)))
