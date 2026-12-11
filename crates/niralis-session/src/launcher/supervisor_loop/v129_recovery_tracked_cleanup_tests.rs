@@ -1,3 +1,5 @@
+use super::*;
+
 #[test]
 fn failed_reap_retains_pending_record_and_admission_authority() {
     let mut state = SupervisorLoopState::new(
@@ -242,4 +244,4 @@ fn launcher_recovers_lost_tracked_reply_via_real_supervisor() {
     assert!(supervisor.unresolved_cleanup.lock().unwrap().is_empty());
 }
 
-include!("v129_recovery_tests_p2_p2.rs");
+#[cfg(test)] #[path = "v129_recovery_capability_reservation_tests.rs"] mod v129_recovery_capability_reservation_tests;

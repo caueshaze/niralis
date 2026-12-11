@@ -96,4 +96,4 @@ fn missing_pending_entry_keeps_admission_blocked_even_if_reply_is_lost() {
     }
 }
 
-include!("v129_recovery_tests_p2.rs");
+#[cfg(test)] #[path = "v129_recovery_tracked_cleanup_tests.rs"] mod v129_recovery_tracked_cleanup_tests;

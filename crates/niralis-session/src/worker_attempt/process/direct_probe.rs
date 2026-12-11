@@ -231,4 +231,4 @@ fn transfer_and_confirm_direct_probe(
     Ok(())
 }
 
-include!("direct_probe_p2.rs");
+#[cfg(test)] #[path = "direct_probe_transfer_confirmation_tests.rs"] mod direct_probe_transfer_confirmation_tests;
