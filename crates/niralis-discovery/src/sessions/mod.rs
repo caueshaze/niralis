@@ -107,6 +107,10 @@ pub trait SessionDirectory: Send + Sync {
         }
         Ok(ActiveLaunchPermit::unmanaged())
     }
+
+    fn trusted_profile_id(&self, _id: &str) -> Result<Option<String>, DiscoveryError> {
+        Ok(None)
+    }
 }
 
 impl<T> SessionDirectory for Box<T>
@@ -153,6 +157,10 @@ where
         prepared: &PreparedSessionLaunch,
     ) -> Result<ActiveLaunchPermit<'_>, DiscoveryError> {
         (**self).acquire_active_launch_permit(prepared)
+    }
+
+    fn trusted_profile_id(&self, id: &str) -> Result<Option<String>, DiscoveryError> {
+        (**self).trusted_profile_id(id)
     }
 }
 

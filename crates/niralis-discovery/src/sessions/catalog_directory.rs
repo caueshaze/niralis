@@ -145,4 +145,22 @@ impl SessionDirectory for SessionCatalog {
         }
         Ok(permit)
     }
+
+    fn trusted_profile_id(&self, id: &str) -> Result<Option<String>, DiscoveryError> {
+        self.ensure_active()?;
+        let Some(entry) = self.find_unique_entry(id)? else {
+            return Ok(None);
+        };
+        let mut matches = self
+            .profiles
+            .iter()
+            .filter(|reg| reg.session_id == entry.session_id);
+        let Some(reg) = matches.next() else {
+            return Ok(None);
+        };
+        if matches.next().is_some() {
+            return Err(DiscoveryError::DuplicateSessionIdentity);
+        }
+        Ok(Some(reg.profile.id().to_owned()))
+    }
 }
