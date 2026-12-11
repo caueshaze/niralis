@@ -81,3 +81,8 @@ GEMINI.md
 # Python bytecode (E0.5a)
 __pycache__/
 *.pyc
+
+# Downloaded I1.C toolchain RPMs (E-R): manifests in git are the record;
+# fetch with scripts/fetch-i1c-rpms.sh
+/selinux/i1c-offline/rpms/
+/selinux/i1c-offline/toolchain-rpms/
