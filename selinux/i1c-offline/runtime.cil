@@ -43,6 +43,9 @@
 ; exec, 2026-12-11). No bus daemon is created or launched by this audit.
 (allow niralis_i1c_supervisor_t init_t (unix_stream_socket (read write)))
 (allow niralis_i1c_supervisor_t self (unix_stream_socket (bind)))
+; Resolving the user bus address traverses /run (tmpfs root, var_run_t)
+; before reaching /run/user/<uid>/bus (AVC search, permissive=0).
+(allow niralis_i1c_supervisor_t var_run_t (dir (search)))
 ; Owner spawn follows the same prestart pattern as the supervisor (signals
 ; blocked, rlimits inherited, credentials dropped around the domain
 ; transition), so the kernel raises the same trio on niralis_t ->
