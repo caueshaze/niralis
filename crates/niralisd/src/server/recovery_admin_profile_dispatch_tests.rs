@@ -1,3 +1,5 @@
+use super::*;
+
 #[cfg(feature = "supervisor-test-fixtures")]
 #[test]
 fn v3_dispatch_queries_persisted_profile_through_shared_arbiter() {

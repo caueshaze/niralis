@@ -140,4 +140,4 @@ fn profile_query_requires_v3_and_legacy_requests_remain_v2() {
     assert_eq!(handler.0.load(Ordering::SeqCst), 1);
 }
 
-include!("recovery_admin_tests_p2.rs");
+#[cfg(test)] #[path = "recovery_admin_profile_dispatch_tests.rs"] mod recovery_admin_profile_dispatch_tests;

@@ -1,3 +1,5 @@
+use super::*;
+
 #[test]
 fn without_transfer_authorization_the_handler_still_rolls_back_and_frees_the_seat() {
     let env = strict_env();
@@ -19,8 +21,14 @@ fn launcher_transfer_gate_stays_closed_without_its_own_fixture_opt_in() {
             session_probe_path: t.join("niralis-session-probe"),
             timeout: Duration::from_secs(10),
             worker_environment: vec![
-                ("NIRALIS_FULL_WORKER_FIXTURE_MODE".into(), "profile-probe".into()),
-                ("NIRALIS_I1C_FIXTURE_ALLOW_PROBE_CAPABILITY".into(), "1".into()),
+                (
+                    "NIRALIS_FULL_WORKER_FIXTURE_MODE".into(),
+                    "profile-probe".into(),
+                ),
+                (
+                    "NIRALIS_I1C_FIXTURE_ALLOW_PROBE_CAPABILITY".into(),
+                    "1".into(),
+                ),
             ],
             recovery_dir: env.root.path().join("recovery"),
             recovery_lock: env.root.path().join("recovery.lock"),
@@ -29,7 +37,10 @@ fn launcher_transfer_gate_stays_closed_without_its_own_fixture_opt_in() {
         .unwrap();
     launcher.seal_legacy_profile_admission().unwrap();
     let (response, state) = run(&env, &launcher, true, |_| {});
-    assert!(!matches!(response, NiralisResponse::LoginOk { .. }), "{response:?}");
+    assert!(
+        !matches!(response, NiralisResponse::LoginOk { .. }),
+        "{response:?}"
+    );
     assert_ne!(state.phase(), AttemptCancelPhase::Committed);
     // Rejected before any worker spawn/transfer: the single reservation is released.
     assert!(launcher.fixture_reserve_traditional("seat0", "after-closed-launcher-gate"));

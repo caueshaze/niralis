@@ -1,3 +1,5 @@
+use super::*;
+
 #[test]
 fn dead_prestarted_supervisor_blocks_real_entry_without_replacement() {
     use crate::login_backend::{LoginAttempt, LoginBackend};
@@ -30,10 +32,10 @@ fn dead_prestarted_supervisor_blocks_real_entry_without_replacement() {
         CountingDirectory(resolves.clone()),
         coordinator,
     );
-    let authority = super::profile_support::test_authority();
-    let binding = super::profile_support::binding_from(&authority);
+    let authority = super::super::profile_support::test_authority();
+    let binding = super::super::profile_support::binding_from(&authority);
     for _ in 0..2 {
-        super::super::transactions::begin(&handler.transactions, &binding).unwrap();
+        super::super::super::super::transactions::begin(&handler.transactions, &binding).unwrap();
         assert_eq!(
             handle_login_with_mode_and_binding(
                 &handler,
@@ -48,7 +50,7 @@ fn dead_prestarted_supervisor_blocks_real_entry_without_replacement() {
             ),
             session_unavailable()
         );
-        super::super::transactions::finish(&handler.transactions, &binding, false);
+        super::super::super::super::transactions::finish(&handler.transactions, &binding, false);
     }
     assert_eq!(resolves.load(Ordering::SeqCst), 0);
 }
@@ -83,9 +85,9 @@ fn authenticated_child_alone_does_not_open_production_gate() {
         CountingDirectory(resolves.clone()),
         coordinator,
     );
-    let authority = super::profile_support::test_authority();
-    let binding = super::profile_support::binding_from(&authority);
-    super::super::transactions::begin(&handler.transactions, &binding).unwrap();
+    let authority = super::super::profile_support::test_authority();
+    let binding = super::super::profile_support::binding_from(&authority);
+    super::super::super::super::transactions::begin(&handler.transactions, &binding).unwrap();
     assert_eq!(
         handle_login_with_mode_and_binding(
             &handler,
@@ -100,7 +102,7 @@ fn authenticated_child_alone_does_not_open_production_gate() {
         ),
         session_unavailable()
     );
-    super::super::transactions::finish(&handler.transactions, &binding, false);
+    super::super::super::super::transactions::finish(&handler.transactions, &binding, false);
     assert_eq!(resolves.load(Ordering::SeqCst), 0);
 }
 
@@ -165,9 +167,10 @@ fn authenticated_child_reaches_shared_arbiter_through_real_entry() {
         CountingDirectory(resolves.clone()),
         coordinator,
     );
-    let authority = super::profile_support::test_authority();
-    let binding = super::profile_support::binding_from(&authority);
-    let attempt = super::super::transactions::begin(&handler.transactions, &binding).unwrap();
+    let authority = super::super::profile_support::test_authority();
+    let binding = super::super::profile_support::binding_from(&authority);
+    let attempt =
+        super::super::super::super::transactions::begin(&handler.transactions, &binding).unwrap();
     let lifecycle = niralis_session::profile_supervisor_candidate::authority_lifecycle(
         &binding.connection_id,
         binding.connection_epoch,
