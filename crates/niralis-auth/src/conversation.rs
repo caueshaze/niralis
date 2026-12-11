@@ -35,6 +35,7 @@ impl SilentPasswordConversation {
         self.password = Zeroizing::new(String::new());
     }
 
+    #[allow(dead_code)]
     pub(crate) fn password_is_cleared(&self) -> bool {
         self.password.is_empty()
     }
