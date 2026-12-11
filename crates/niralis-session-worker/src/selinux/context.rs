@@ -1,4 +1,8 @@
-unsafe fn enabled(library: &Library) -> Result<bool, SelinuxError> {
+use std::ffi::CStr;
+
+use super::{Library, SelinuxError};
+
+pub(super) unsafe fn enabled(library: &Library) -> Result<bool, SelinuxError> {
     let function = library
         .get::<unsafe extern "C" fn() -> libc::c_int>(b"is_selinux_enabled\0")
         .map_err(|_| SelinuxError::Unavailable)?;
@@ -9,7 +13,7 @@ unsafe fn enabled(library: &Library) -> Result<bool, SelinuxError> {
     }
 }
 
-unsafe fn read_context(
+pub(super) unsafe fn read_context(
     query: unsafe extern "C" fn(*mut *mut libc::c_char) -> libc::c_int,
 ) -> Result<Option<String>, SelinuxError> {
     let mut value = std::ptr::null_mut();
@@ -27,7 +31,7 @@ unsafe fn read_context(
     Ok(Some(context))
 }
 
-unsafe fn read_context_with_pid(
+pub(super) unsafe fn read_context_with_pid(
     query: unsafe extern "C" fn(libc::pid_t, *mut *mut libc::c_char) -> libc::c_int,
     pid: u32,
 ) -> Result<Option<String>, SelinuxError> {
@@ -48,25 +52,25 @@ unsafe fn read_context_with_pid(
 
 #[cfg(test)]
 mod tests {
-    use super::{PamSelinuxExecContext, SelinuxError};
+    use super::super::{PamSelinuxExecContext, SelinuxError};
 
     #[test]
     fn profile_context_preserves_user_role_range_and_rejects_wrong_source() {
-        assert_eq!(super::profile_probe_context("system_u:system_r:niralis_t:s0:c1,c2").unwrap(), "system_u:system_r:niralis_i1c_probe_t:s0:c1,c2");
+        assert_eq!(super::super::profile_probe_context("system_u:system_r:niralis_t:s0:c1,c2").unwrap(), "system_u:system_r:niralis_i1c_probe_t:s0:c1,c2");
         for bad in ["a:b:unconfined_t:s0", "a::niralis_t:s0", "a:b:niralis_t", "a:b:niralis_t:s0\n"] {
-            assert!(super::profile_probe_context(bad).is_err());
+            assert!(super::super::profile_probe_context(bad).is_err());
         }
     }
 
     #[test]
     fn prepared_selinux_resolves_symbol_without_applying_context() {
-        assert!(super::PreparedSelinuxExec::prepare().is_ok());
+        assert!(super::super::PreparedSelinuxExec::prepare().is_ok());
     }
 
     #[test]
     fn prepared_selinux_rejects_library_without_required_symbol() {
         let libc = unsafe { libloading::Library::new("libc.so.6") }.unwrap();
-        assert!(matches!(super::PreparedSelinuxExec::from_library(libc), Err(SelinuxError::Unavailable)));
+        assert!(matches!(super::super::PreparedSelinuxExec::from_library(libc), Err(SelinuxError::Unavailable)));
     }
 
     #[test]
