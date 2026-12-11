@@ -73,6 +73,18 @@
 (allow niralis_t niralis_i1c_probe_t (file (ioctl)))
 (allow init_t niralis_i1c_probe_t (file (ioctl)))
 (allow niralis_t security_t (security (compute_av)))
+; The confirmation pipe is an anonymous pipe2: pipefs inodes take the
+; creator SID, so the fifo_file typetransition to confirmation_t (which
+; applies to filesystem fifos) does not relabel it — the probe write and
+; owner read on the owner_t-labelled pipe were denied (AVCs
+; permissive=0, first SCM_RIGHTS transfer). Mirror the designed
+; confirmation permissions onto the actual label. (Probe self
+; ptrace/fork/dyntransition and daemon ptrace of the probe appear in
+; daemon compute_av audit text but are forbidden by boundary
+; neverallows by design; the probe possession entry operates via exec
+; typetransition, as the successful rendezvous sendmsg proves.)
+(allow niralis_i1c_probe_t niralis_i1c_owner_t (fifo_file (write)))
+(allow niralis_i1c_owner_t niralis_i1c_owner_t (fifo_file (read)))
 ; Owner spawn follows the same prestart pattern as the supervisor (signals
 ; blocked, rlimits inherited, credentials dropped around the domain
 ; transition), so the kernel raises the same trio on niralis_t ->
