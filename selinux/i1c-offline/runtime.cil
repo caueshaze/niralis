@@ -123,6 +123,10 @@
 ; iterations 4 and final4).
 (allow niralis_t niralis_i1c_supervisor_t (dir (search getattr read open)))
 (allow niralis_t niralis_i1c_supervisor_t (file (read open getattr)))
+; Listing the fd directory exposes supervisor_t-typed fd symlinks; the
+; daemon readlinks each target while auditing the live candidate (AVC read
+; supervisor_t:lnk_file name=0..3, final6 boot).
+(allow niralis_t niralis_i1c_supervisor_t (lnk_file (read)))
 (allow niralis_t niralis_i1c_probe_t (dir (search getattr)))
 (allow niralis_t niralis_i1c_probe_t (file (read open getattr)))
 (allow niralis_t niralis_i1c_probe_t (lnk_file (getattr read)))
