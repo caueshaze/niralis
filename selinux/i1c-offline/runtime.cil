@@ -26,6 +26,19 @@
 ; granted.
 (allow niralis_t niralis_i1c_supervisor_t (process (noatsecure siginh rlimitinh)))
 (allow niralis_i1c_supervisor_t niralis_i1c_supervisor_exec_t (file (map read execute)))
+; Owner spawn follows the same prestart pattern as the supervisor (signals
+; blocked, rlimits inherited, credentials dropped around the domain
+; transition), so the kernel raises the same trio on niralis_t ->
+; niralis_i1c_owner_t (AVCs noatsecure/rlimitinh/siginh, permissive=0,
+; first operational owner exec, 2026-12-11). The owner loader then stats,
+; opens, reads and mmaps /etc/ld.so.cache and queries its scheduling
+; attributes exactly as the supervisor loader does (AVCs
+; niralis_i1c_owner_t etc_t:file getattr, self:process getsched,
+; permissive=0); open/read/map are the same loader operation whose later
+; layers were proven one by one for the supervisor domain.
+(allow niralis_t niralis_i1c_owner_t (process (noatsecure siginh rlimitinh)))
+(allow niralis_i1c_owner_t etc_t (file (getattr read open map)))
+(allow niralis_i1c_owner_t self (process (getsched)))
 ; Startup path traversal from / under supervisor_t (outside the base domain
 ; attribute by design) needs dir search on root_t (AVC search root_t:dir x15
 ; at supervisor exec, permissive=0, readfix iteration 2).
