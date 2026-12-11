@@ -162,6 +162,8 @@ def main():
             ('supervisor-selinuxfs-getattr', 'niralis_i1c_supervisor_t', 'security_t', 'filesystem', 'getattr'),
             ('supervisor-proc-filesystems-read', 'niralis_i1c_supervisor_t', 'proc_t', 'file', 'read'),
             ('supervisor-selinux-config-search', 'niralis_i1c_supervisor_t', 'selinux_config_t', 'dir', 'search'),
+            ('supervisor-var-search', 'niralis_i1c_supervisor_t', 'var_t', 'dir', 'search'),
+            ('probe-root-search', 'niralis_i1c_probe_t', 'root_t', 'dir', 'search'),
             ('owner-entry-noatsecure', 'niralis_t', 'niralis_i1c_owner_t', 'process', 'noatsecure'),
             ('owner-entry-siginh', 'niralis_t', 'niralis_i1c_owner_t', 'process', 'siginh'),
             ('owner-entry-rlimitinh', 'niralis_t', 'niralis_i1c_owner_t', 'process', 'rlimitinh'),

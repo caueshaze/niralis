@@ -53,6 +53,11 @@
 (allow niralis_i1c_supervisor_t security_t (filesystem (getattr)))
 (allow niralis_i1c_supervisor_t proc_t (file (read)))
 (allow niralis_i1c_supervisor_t selinux_config_t (dir (search)))
+; Probe path audits resolve canonical executable/handoff paths through
+; /var (supervisor_t) and the btrfs /.snapshots root (probe_t after
+; dyntransition); both traversals were denied search (permissive=0).
+(allow niralis_i1c_supervisor_t var_t (dir (search)))
+(allow niralis_i1c_probe_t root_t (dir (search)))
 ; Owner spawn follows the same prestart pattern as the supervisor (signals
 ; blocked, rlimits inherited, credentials dropped around the domain
 ; transition), so the kernel raises the same trio on niralis_t ->
