@@ -43,7 +43,13 @@ pub use catalog_types::{
 };
 pub use profile::{TrustedProfileSelection, TrustedSessionProfile};
 
+mod profile_availability;
+pub use profile_availability::ProfileCaptureStartupState;
+
 pub trait SessionDirectory: Send + Sync {
+    fn unavailable_profile_sessions(&self) -> Result<Vec<String>, DiscoveryError> {
+        Ok(Vec::new())
+    }
     fn list_sessions(&self) -> Result<Vec<SessionInfo>, DiscoveryError>;
 
     fn find_session(&self, id: &str) -> Result<Option<SessionInfo>, DiscoveryError>;
@@ -117,6 +123,10 @@ impl<T> SessionDirectory for Box<T>
 where
     T: SessionDirectory + ?Sized,
 {
+    fn unavailable_profile_sessions(&self) -> Result<Vec<String>, DiscoveryError> {
+        (**self).unavailable_profile_sessions()
+    }
+
     fn list_sessions(&self) -> Result<Vec<SessionInfo>, DiscoveryError> {
         (**self).list_sessions()
     }

@@ -4,6 +4,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum DiscoveryError {
+    #[error("trusted profile unavailable: recovery_capture_blocked")]
+    RecoveryCaptureBlocked,
     #[error("failed to enumerate users")]
     UserEnumeration,
     #[error("failed to read desktop entry {path}: {source}")]

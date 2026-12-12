@@ -1,4 +1,10 @@
 impl WorkerSupervisor {
+    fn startup_capture_state(&self) -> Result<niralis_discovery::ProfileCaptureStartupState, SessionError> {
+        let (result, receiver) = mpsc::channel();
+        self.sender.send(WorkerSupervisorMessage::StartupCaptureState { result }).map_err(|_| SessionError::WorkerIoFailed)?;
+        receiver.recv_timeout(Duration::from_secs(1)).map_err(|_| SessionError::WorkerIoFailed)
+    }
+
     fn seat_generation(&self, seat: &str) -> Option<u64> {
         let (result, receiver) = mpsc::channel();
         self.sender.send(WorkerSupervisorMessage::SeatGeneration { seat: seat.to_owned(), result }).ok()?;

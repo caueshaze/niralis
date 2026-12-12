@@ -8,6 +8,7 @@ pub(crate) fn dispatch_recovery_admin_for_test(
     request: crate::RecoveryAdminRequest,
 ) -> (crate::RecoveryAdminResponse, bool, PersistentRecoveryLedger) {
     let requested_seat = match &request {
+        crate::RecoveryAdminRequest::QueryStartup => String::new(),
         crate::RecoveryAdminRequest::QueryProfile { ref binding } => binding.seat.clone(),
         crate::RecoveryAdminRequest::InspectVt { seat, .. }
         | crate::RecoveryAdminRequest::RetryVtDisallocate { seat, .. } => seat.clone(),

@@ -17,6 +17,7 @@ impl SessionCatalog {
         session: SessionId,
         path: &Path,
     ) -> Result<String, DiscoveryError> {
+        self.ensure_profile_available(session)?;
         if self.profiles.len() >= super::profile_budget::MAX_PROFILES {
             return Err(DiscoveryError::SessionSelectionChanged);
         }
@@ -37,6 +38,7 @@ impl SessionCatalog {
         path: &Path,
         root: &Path,
     ) -> Result<String, DiscoveryError> {
+        self.ensure_profile_available(session)?;
         if self.profiles.len() >= super::profile_budget::MAX_PROFILES {
             return Err(DiscoveryError::SessionSelectionChanged);
         }
@@ -57,6 +59,7 @@ impl SessionCatalog {
         path: &Path,
         root: &Path,
     ) -> Result<String, DiscoveryError> {
+        self.ensure_profile_available(session)?;
         if self.profiles.len() >= super::profile_budget::MAX_PROFILES {
             return Err(DiscoveryError::SessionSelectionChanged);
         }
@@ -77,6 +80,7 @@ impl SessionCatalog {
         #[cfg(any(test, feature = "test-fixtures"))] fixture_capture: Option<FixtureCapture>,
     ) -> Result<String, DiscoveryError> {
         self.ensure_active()?;
+        self.ensure_profile_available(session)?;
         let entry = self
             .entries
             .iter()

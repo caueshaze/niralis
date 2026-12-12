@@ -29,6 +29,7 @@ impl PreCommitRuntimeStore {
             _lock: lock,
             records,
             startup_quarantined,
+            startup_failure: startup_quarantined.then_some(PreCommitStartupFailure::InvalidRecords),
             startup_quarantined_seats: Default::default(),
             #[cfg(test)]
             fail_after_reserved_rename: false,

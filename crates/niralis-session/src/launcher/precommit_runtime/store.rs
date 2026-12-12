@@ -1,3 +1,4 @@
+use super::types::PreCommitStartupFailure;
 use super::*;
 use std::fs;
 use std::io::{self, Write};

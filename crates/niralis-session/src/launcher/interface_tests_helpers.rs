@@ -1,4 +1,5 @@
 impl SessionLauncher for WorkerSessionLauncher {
+    fn startup_capture_state(&self) -> Result<niralis_discovery::ProfileCaptureStartupState, SessionError> { WorkerSessionLauncher::startup_capture_state(self) }
     fn begin_login(
         &self,
         request: crate::UnauthenticatedLoginRequest,

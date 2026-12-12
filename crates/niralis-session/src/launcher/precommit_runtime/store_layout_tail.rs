@@ -1,4 +1,15 @@
 impl PreCommitRuntimeStore {
+    pub(crate) fn startup_capture_state(&self) -> Result<niralis_discovery::ProfileCaptureStartupState, crate::SessionError> {
+        match self.startup_failure {
+            Some(PreCommitStartupFailure::InvalidRecords) => return Err(crate::SessionError::PersistentRecoveryInvalid),
+            Some(PreCommitStartupFailure::Infrastructure) => return Err(crate::SessionError::PersistentRecoveryUnavailable),
+            None => {}
+        }
+        Ok(if self.startup_quarantined || self.has_capability_record() {
+            niralis_discovery::ProfileCaptureStartupState::RecoveryCaptureBlocked
+        } else { niralis_discovery::ProfileCaptureStartupState::Ready })
+    }
+
     pub(crate) fn mark_handoff_committed(
         &mut self,
         binding: PreCommitRuntimeBinding,

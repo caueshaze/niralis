@@ -423,6 +423,8 @@ impl WorkerSessionLauncher {
     /// Current authority generation for a validated physical seat.  `None`
     /// means absent, reconciling, or unavailable and must invalidate a greeter
     /// connection rather than be treated as a transient success.
+    pub fn startup_capture_state(&self) -> Result<niralis_discovery::ProfileCaptureStartupState, SessionError> { self.supervisor.startup_capture_state() }
+
     pub fn seat_generation(&self, seat: &str) -> Option<u64> {
         self.supervisor.seat_generation(seat)
     }

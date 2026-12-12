@@ -67,6 +67,11 @@ pub enum LoginBackendError {
 }
 
 pub trait LoginBackend: Send + Sync {
+    fn startup_capture_state(
+        &self,
+    ) -> std::result::Result<niralis_discovery::ProfileCaptureStartupState, LoginBackendError> {
+        Err(LoginBackendError::InfrastructureFailed)
+    }
     /// Seal legacy profile admission before the child may own it. Failure must
     /// leave the child unable to write; traditional sessions remain unchanged.
     fn seal_legacy_profile_admission(&self) -> bool {
@@ -141,6 +146,12 @@ where
         handoff: niralis_session::profile_supervisor_candidate::AuthenticatedProfileLaunchHandoff,
     ) -> std::result::Result<StartedSession, LoginBackendError> {
         (**self).login_with_profile_handoff(attempt, handoff)
+    }
+
+    fn startup_capture_state(
+        &self,
+    ) -> std::result::Result<niralis_discovery::ProfileCaptureStartupState, LoginBackendError> {
+        (**self).startup_capture_state()
     }
 
     fn shutdown_sessions(&self) {

@@ -141,3 +141,16 @@ fn profile_query_requires_v3_and_legacy_requests_remain_v2() {
 }
 
 #[cfg(test)] #[path = "recovery_admin_profile_dispatch_tests.rs"] mod recovery_admin_profile_dispatch_tests;
+
+#[test]
+fn d2_startup_query_requires_explicit_v4_without_downgrade() {
+    let handler = CountingHandler::default();
+    for version in [2, 3, 5] {
+        let bytes = format!(r#"{{"version":{version},"message":"QueryStartup"}}"#);
+        assert!(matches!(response_for_packet(bytes.as_bytes(), &handler), RecoveryAdminResponse::Rejected { .. }));
+    }
+    assert_eq!(handler.0.load(Ordering::SeqCst), 0);
+    let bytes = br#"{"version":4,"message":"QueryStartup"}"#;
+    let _ = response_for_packet(bytes, &handler);
+    assert_eq!(handler.0.load(Ordering::SeqCst), 1);
+}
