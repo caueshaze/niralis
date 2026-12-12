@@ -425,6 +425,8 @@ impl WorkerSessionLauncher {
     /// connection rather than be treated as a transient success.
     pub fn startup_capture_state(&self) -> Result<niralis_discovery::ProfileCaptureStartupState, SessionError> { self.supervisor.startup_capture_state() }
 
+    pub fn observe_seat(&self, seat: &str) -> crate::SeatObservation { self.supervisor.observe_seat(seat) }
+
     pub fn seat_generation(&self, seat: &str) -> Option<u64> {
         self.supervisor.seat_generation(seat)
     }

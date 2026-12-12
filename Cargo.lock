@@ -741,6 +741,7 @@ dependencies = [
  "niralis-protocol",
  "niralis-session",
  "serde_json",
+ "tempfile",
  "thiserror",
 ]
 

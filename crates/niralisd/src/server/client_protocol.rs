@@ -24,6 +24,9 @@ where H: RequestHandler {
     }
     let handshake: GreeterHandshake = serde_json::from_slice(&read_frame(&mut stream)?)
         .map_err(|_| NiralisdError::ProtocolRejected("invalid handshake"))?;
+    if handshake.protocol_version == niralis_protocol::OBSERVATION_PROTOCOL_VERSION && handshake.message_type == "observe" {
+        return handle_observer(stream, handler, peer, seat);
+    }
     if handshake.protocol_version != GREETER_PROTOCOL_VERSION || handshake.message_type != "handshake" {
         return Err(NiralisdError::ProtocolRejected("invalid handshake"));
     }

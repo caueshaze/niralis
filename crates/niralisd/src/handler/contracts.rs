@@ -2,6 +2,16 @@ use niralis_protocol::{NiralisRequest, NiralisResponse};
 use std::sync::Arc;
 
 pub trait RequestHandler: Send + Sync {
+    fn observe_seat(&self, _seat: &niralis_protocol::SeatId) -> niralis_session::SeatObservation {
+        niralis_session::SeatObservation::backend_unavailable()
+    }
+    fn handle_observation(
+        &self,
+        _request: niralis_protocol::ObservationRequest,
+    ) -> niralis_protocol::ObservationResult {
+        niralis_protocol::ObservationResult::Unavailable
+    }
+
     fn handle(&self, request: NiralisRequest) -> NiralisResponse;
     fn seat_generation(&self, _seat: &niralis_protocol::SeatId) -> Option<u64> {
         Some(0)

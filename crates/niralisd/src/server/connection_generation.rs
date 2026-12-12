@@ -29,18 +29,15 @@ fn next_connection_authority(
     peer: crate::connection::ValidatedPeerIdentity,
     seat_generation: u64,
 ) -> crate::error::Result<crate::connection::GreeterConnectionAuthority> {
+    let (id, epoch) = next_connection_identity()?;
+    Ok(crate::connection::GreeterConnectionAuthority::issue(id, epoch, niralis_protocol::SeatId::new_for_wire(seat.to_owned()), seat_generation, peer))
+}
+
+fn next_connection_identity() -> crate::error::Result<(niralis_protocol::GreeterConnectionId, u64)> {
     let generation = daemon_generation()?;
     let ordinal = NEXT_CONNECTION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let epoch = generation
         .wrapping_add(NEXT_CONNECTION_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
         .max(1);
-    Ok(crate::connection::GreeterConnectionAuthority::issue(
-        niralis_protocol::GreeterConnectionId::new_for_wire(
-            format!("g{generation:016x}-c{ordinal}"),
-        ),
-        epoch,
-        niralis_protocol::SeatId::new_for_wire(seat.to_owned()),
-        seat_generation,
-        peer,
-    ))
+    Ok((niralis_protocol::GreeterConnectionId::new_for_wire(format!("g{generation:016x}-c{ordinal}")), epoch))
 }

@@ -1626,3 +1626,95 @@ fn two_precommit_stores_are_isolated() {
     assert!(tmp.path().join("b/same-id.json").exists());
     b.cancel(AdmissionRollbackLease::Reserved(lb)).unwrap();
 }
+
+#[test]
+fn d2_observation_retains_identity_without_admission_during_recovery() {
+    use niralis_protocol::SeatAvailability;
+    let mut registry = SeatRegistry::from_logind_snapshot(fixture_snapshot(":1.1", &["seat0"]));
+    assert_eq!(registry.current_generation("seat0"), None);
+    let before = registry.observe("seat0");
+    assert_eq!(before.availability(), SeatAvailability::RecoveryBlocked);
+    assert!(before.identity().is_some());
+    assert!(!registry.is_free("seat0"));
+    for _ in 0..3 {
+        assert_eq!(registry.observe("seat0").identity(), before.identity());
+    }
+    assert_eq!(registry.current_generation("seat0"), None);
+    registry
+        .finish_reconciliation("seat0", RecoveryAdmissionState::Clear)
+        .unwrap();
+    assert_eq!(
+        registry.observe("seat0").availability(),
+        SeatAvailability::Available
+    );
+    assert_eq!(registry.observe("seat0").identity(), before.identity());
+}
+
+#[test]
+fn d2_observation_unknown_absence_owner_change_hotplug_and_lifecycle() {
+    use niralis_protocol::SeatAvailability;
+    let mut registry = discovered(":1.1", &["seat0"]);
+    let original = registry.observe("seat0");
+    assert_eq!(
+        registry.observe("missing").availability(),
+        SeatAvailability::SeatAbsent
+    );
+    assert!(registry.observe("missing").identity().is_none());
+    registry.block_for_logind_owner_change();
+    assert_eq!(
+        registry.observe("seat0").availability(),
+        SeatAvailability::UnknownIdentity
+    );
+    assert!(registry.observe("seat0").identity().is_none());
+    registry.apply_logind_snapshot(fixture_snapshot(":1.2", &["seat0"]));
+    assert_ne!(registry.observe("seat0").identity(), original.identity());
+    registry
+        .finish_reconciliation("seat0", RecoveryAdmissionState::Clear)
+        .unwrap();
+    let second = registry.observe("seat0");
+    registry.apply_logind_snapshot(fixture_snapshot(":1.2", &[]));
+    assert_eq!(
+        registry.observe("seat0").availability(),
+        SeatAvailability::SeatAbsent
+    );
+    registry.apply_logind_snapshot(fixture_snapshot(":1.2", &["seat0"]));
+    assert_ne!(registry.observe("seat0").identity(), second.identity());
+    registry
+        .finish_reconciliation("seat0", RecoveryAdmissionState::Clear)
+        .unwrap();
+    let third = registry.observe("seat0");
+    let _lease = registry
+        .reserve(
+            "seat0",
+            "new".into(),
+            RecoveryAdmissionState::Clear,
+            CapturedPreviousVt { number: 1 },
+        )
+        .unwrap();
+    assert_ne!(registry.observe("seat0").identity(), third.identity());
+    assert_eq!(
+        registry.observe("seat0").availability(),
+        SeatAvailability::Occupied
+    );
+}
+
+#[test]
+fn d2_observation_device_hotplug_invalidates_binding_without_fabricated_generation() {
+    let mut registry = discovered(":1.1", &["seat0"]);
+    let before = registry.observe("seat0");
+    let generation = registry.current_generation("seat0");
+    let mut snapshot = fixture_snapshot(":1.1", &["seat0"]);
+    snapshot.seats[0]
+        .devices
+        .push(crate::launcher::seat_discovery::LogindSeatDevice {
+            class: crate::launcher::seat_discovery::LogindSeatDeviceClass::Input,
+            major: 13,
+            minor: 64,
+            sysfs_path: "/sys/fixture/input".into(),
+            seat: "seat0".into(),
+            generation: snapshot.generation,
+        });
+    registry.apply_logind_snapshot(snapshot);
+    assert_ne!(registry.observe("seat0").identity(), before.identity());
+    assert_eq!(registry.current_generation("seat0"), generation);
+}

@@ -3,6 +3,7 @@ mod connection;
 pub mod error;
 pub mod handler;
 pub mod login_backend;
+mod observation_connection;
 pub mod profile_supervisor;
 pub mod server;
 pub mod session_launcher;

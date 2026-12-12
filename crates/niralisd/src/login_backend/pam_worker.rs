@@ -172,6 +172,9 @@ impl LoginBackend for PamWorkerLoginBackend {
             .map_err(map_session_error)
     }
 
+    fn observe_seat(&self, seat: &str) -> niralis_session::SeatObservation {
+        self.launcher.observe_seat(seat)
+    }
     fn seat_generation(&self, seat: &str) -> Option<u64> {
         self.launcher.seat_generation(seat)
     }

@@ -251,6 +251,63 @@ impl<T: AdmissionCommitter> AdmissionCommitter for std::sync::MutexGuard<'_, T> 
 }
 
 impl SeatRegistry {
+    pub(in crate::launcher) fn observe(&self, seat: &str) -> crate::SeatObservation {
+        use niralis_protocol::SeatAvailability as Availability;
+        let unknown = |availability| crate::SeatObservation {
+            identity: None,
+            availability,
+        };
+        if self.discovery_blocked {
+            return unknown(Availability::UnknownIdentity);
+        }
+        let Some(controller) = self.seats.get(seat) else {
+            return unknown(Availability::SeatAbsent);
+        };
+        if !controller.present {
+            return unknown(Availability::SeatAbsent);
+        }
+        let Some(identity) = controller
+            .logind_identity
+            .as_ref()
+            .filter(|i| i.id == seat && self.logind_owner.as_deref() == Some(i.owner.as_str()))
+        else {
+            return unknown(Availability::UnknownIdentity);
+        };
+        crate::SeatObservation {
+            identity: Some(crate::SeatObservationIdentity {
+                seat: seat.to_owned(),
+                owner: identity.owner.clone(),
+                object_path: identity.object_path.clone(),
+                seat_epoch: controller.generation,
+                properties: (identity.active, identity.can_graphical, identity.can_tty),
+                devices: identity
+                    .devices
+                    .iter()
+                    .map(|device| {
+                        (
+                            match device.class {
+                                crate::launcher::seat_discovery::LogindSeatDeviceClass::Drm => 0,
+                                crate::launcher::seat_discovery::LogindSeatDeviceClass::Input => 1,
+                                crate::launcher::seat_discovery::LogindSeatDeviceClass::Tty => 2,
+                            },
+                            device.major,
+                            device.minor,
+                            device.sysfs_path.clone(),
+                            device.seat.clone(),
+                        )
+                    })
+                    .collect(),
+            }),
+            availability: if controller.reconciling || self.global_recovery_state.is_some() {
+                Availability::RecoveryBlocked
+            } else if controller.is_free() && matches!(controller.phase, AdmissionPhase::Free) {
+                Availability::Available
+            } else {
+                Availability::Occupied
+            },
+        }
+    }
+
     pub(in crate::launcher) fn current_generation(&self, seat: &str) -> Option<u64> {
         self.seats
             .get(seat)

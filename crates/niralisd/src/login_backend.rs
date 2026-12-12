@@ -67,6 +67,9 @@ pub enum LoginBackendError {
 }
 
 pub trait LoginBackend: Send + Sync {
+    fn observe_seat(&self, _seat: &str) -> niralis_session::SeatObservation {
+        niralis_session::SeatObservation::backend_unavailable()
+    }
     fn startup_capture_state(
         &self,
     ) -> std::result::Result<niralis_discovery::ProfileCaptureStartupState, LoginBackendError> {
@@ -133,6 +136,9 @@ impl<T> LoginBackend for Box<T>
 where
     T: LoginBackend + ?Sized,
 {
+    fn observe_seat(&self, seat: &str) -> niralis_session::SeatObservation {
+        (**self).observe_seat(seat)
+    }
     fn login(
         &self,
         attempt: LoginAttempt,

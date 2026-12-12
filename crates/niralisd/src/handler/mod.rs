@@ -2,6 +2,7 @@ mod contracts;
 mod launch_binding;
 mod login;
 mod login_cancellation;
+mod observation;
 mod rate_limit;
 mod transaction_delivery;
 mod transactions;
@@ -81,6 +82,15 @@ where
     U: UserDirectory,
     D: SessionDirectory,
 {
+    fn observe_seat(&self, seat: &niralis_protocol::SeatId) -> niralis_session::SeatObservation {
+        self.login_backend.observe_seat(seat.as_str())
+    }
+    fn handle_observation(
+        &self,
+        request: niralis_protocol::ObservationRequest,
+    ) -> niralis_protocol::ObservationResult {
+        self.observation_metadata(request)
+    }
     fn seat_generation(&self, seat: &niralis_protocol::SeatId) -> Option<u64> {
         self.login_backend.seat_generation(seat.as_str())
     }

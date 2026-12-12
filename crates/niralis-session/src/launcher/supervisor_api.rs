@@ -1,4 +1,10 @@
 impl WorkerSupervisor {
+    fn observe_seat(&self, seat: &str) -> crate::SeatObservation {
+        let (result, receiver) = mpsc::channel();
+        if self.sender.send(WorkerSupervisorMessage::ObserveSeat { seat: seat.to_owned(), result }).is_err() { return crate::SeatObservation::backend_unavailable(); }
+        receiver.recv_timeout(Duration::from_secs(1)).unwrap_or_else(|_| crate::SeatObservation::backend_unavailable())
+    }
+
     fn startup_capture_state(&self) -> Result<niralis_discovery::ProfileCaptureStartupState, SessionError> {
         let (result, receiver) = mpsc::channel();
         self.sender.send(WorkerSupervisorMessage::StartupCaptureState { result }).map_err(|_| SessionError::WorkerIoFailed)?;
@@ -150,3 +156,7 @@ impl WorkerSupervisor {
             .map_err(|_| SessionError::WorkerIoFailed)?
     }
 }
+
+#[cfg(test)]
+#[path = "observation_api_tests.rs"]
+mod observation_api_tests;
