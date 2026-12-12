@@ -20,10 +20,16 @@ fn real_launcher_stdin_eof_is_benign_and_dedicated_ack_allows_commit() {
         "/fixture/session-child".into(),
         "/fixture/session-probe".into(),
         HARNESS_TIMEOUT,
-        vec![(
-            "NIRALIS_FULL_WORKER_FIXTURE_MODE".into(),
-            "launcher-channel".into(),
-        )],
+        vec![
+            (
+                "NIRALIS_FULL_WORKER_FIXTURE_MODE".into(),
+                "launcher-channel".into(),
+            ),
+            (
+                "NIRALIS_FULL_WORKER_FIXTURE_SEAT".into(),
+                "test-fixture-seat".into(),
+            ),
+        ],
     )
     .unwrap();
     launcher.use_supervisor_test_fixture_for_test();

@@ -159,7 +159,12 @@ impl PrivateBusFixture {
                     .to_string(),
             )
             .arg(record["seat"].as_str().expect("seat"))
-            .arg(record["target_vt"].as_u64().expect("target vt").to_string())
+            .arg(
+                record["console_identity"]["target"]["number"]
+                    .as_u64()
+                    .expect("durable console target vt")
+                    .to_string(),
+            )
             .arg(record["session_name"].as_str().expect("desktop"))
             .arg(&ready_path)
             .arg(operation_log)
