@@ -40,7 +40,8 @@ impl UnboundCandidate {
     pub fn pid(&self) -> io::Result<u32> { Ok(self.child.as_ref().ok_or_else(denied)?.id()) }
     pub fn bind(mut self, binding: AttemptBinding) -> io::Result<Candidate> {
         if !binding.valid() {
-            let _ = self.disconnect_and_wait();
+            let pid = self.pid().ok();
+            log_teardown_failure(pid, self.disconnect_and_wait());
             return Err(denied());
         }
         let strict = self.strict;
@@ -54,7 +55,8 @@ impl UnboundCandidate {
             }
         };
         if let Err(error) = exchange {
-            let _ = self.disconnect_and_wait();
+            let pid = self.pid().ok();
+            log_teardown_failure(pid, self.disconnect_and_wait());
             return Err(error);
         }
         Ok(fresh_candidate(
@@ -90,17 +92,20 @@ impl CandidateTransport {
     }
     pub fn bind_attempt(mut self, binding: AttemptBinding) -> io::Result<Candidate> {
         if !binding.valid() {
-            let _ = self.disconnect_and_wait();
+            let pid = self.pid();
+            log_teardown_failure(Some(pid), self.disconnect_and_wait());
             return Err(denied());
         }
         if let Err(error) = self.no_pending_messages() {
-            let _ = self.disconnect_and_wait();
+            let pid = self.pid();
+            log_teardown_failure(Some(pid), self.disconnect_and_wait());
             return Err(error);
         }
         if let Err(error) =
             hello_exchange(&mut self.child, &self.socket, self.uid, self.gid, self.strict, &binding)
         {
-            let _ = self.disconnect_and_wait();
+            let pid = self.pid();
+            log_teardown_failure(Some(pid), self.disconnect_and_wait());
             return Err(error);
         }
         Ok(fresh_candidate(self, binding))
@@ -121,15 +126,18 @@ impl Candidate {
         } = self;
         let mut transport = transport;
         if dead || (!handoff_completed && !rollback_released) {
-            let _ = transport.disconnect_and_wait();
+            let pid = transport.pid();
+            log_teardown_failure(Some(pid), transport.disconnect_and_wait());
             return Err(denied());
         }
         if !transport.peek_alive() {
-            let _ = transport.disconnect_and_wait();
+            let pid = transport.pid();
+            log_teardown_failure(Some(pid), transport.disconnect_and_wait());
             return Err(denied());
         }
         if let Err(error) = transport.no_pending_messages() {
-            let _ = transport.disconnect_and_wait();
+            let pid = transport.pid();
+            log_teardown_failure(Some(pid), transport.disconnect_and_wait());
             return Err(error);
         }
         Ok(transport)
@@ -198,8 +206,14 @@ impl Candidate {
         if result.is_err() { self.dead = true; }
         result
     }
-    pub fn disconnect(mut self) { let _ = self.transport.socket.shutdown(std::net::Shutdown::Both); let _ = self.transport.child.kill(); let _ = self.transport.child.wait(); }
+    pub fn disconnect(self) {
+        let pid = self.pid();
+        log_teardown_failure(Some(pid), self.disconnect_and_wait());
+    }
     pub fn disconnect_and_wait(self) -> io::Result<()> {
         self.transport.disconnect_and_wait()
+    }
+    pub fn disconnect_and_wait_with_timeout(self, timeout: Duration) -> io::Result<()> {
+        self.transport.disconnect_and_wait_with_timeout(timeout)
     }
 }

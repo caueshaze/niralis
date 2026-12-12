@@ -188,21 +188,33 @@ fn prestart(path: &Path, uid: u32, gid: u32, strict: bool, wrong_version: bool, 
     let process = command.spawn()?;
     drop(child_socket);
     let mut candidate = UnboundCandidate { child: Some(process), socket: Some(parent), uid, gid, strict };
-    let binding = bootstrap_binding();
-    let mut challenge = [0u8; 32];
-    if unsafe { libc::getrandom(challenge.as_mut_ptr().cast(), challenge.len(), 0) } != challenge.len() as isize { return Err(denied()); }
-    let child = candidate.child.as_mut().ok_or_else(denied)?;
-    let socket = candidate.socket.as_ref().ok_or_else(denied)?;
-    send(socket, &Frame { version: if wrong_version { VERSION + 1 } else { VERSION }, kind: "preflight".into(), binding: binding.clone(), challenge })?;
-    let response = receive(socket, child.id(), uid, gid)?;
-    check(&response, "preflight-ready", &binding, &challenge)?;
-    if strict {
-        let status = std::fs::read_to_string(format!("/proc/{}/status", child.id()))?;
-        if status.len() > 65536 || !strict_status_ok(&status, uid, gid) { return Err(denied()); }
-        require_supervisor_domain(child.id())?;
+    // Post-spawn failures tear the child down explicitly (bounded) instead
+    // of falling through Drop's unbounded kill+wait (D1-NB2 residual).
+    let outcome: io::Result<()> = (|| {
+        let binding = bootstrap_binding();
+        let mut challenge = [0u8; 32];
+        if unsafe { libc::getrandom(challenge.as_mut_ptr().cast(), challenge.len(), 0) } != challenge.len() as isize { return Err(denied()); }
+        let child = candidate.child.as_mut().ok_or_else(denied)?;
+        let socket = candidate.socket.as_ref().ok_or_else(denied)?;
+        send(socket, &Frame { version: if wrong_version { VERSION + 1 } else { VERSION }, kind: "preflight".into(), binding: binding.clone(), challenge })?;
+        let response = receive(socket, child.id(), uid, gid)?;
+        check(&response, "preflight-ready", &binding, &challenge)?;
+        if strict {
+            let status = std::fs::read_to_string(format!("/proc/{}/status", child.id()))?;
+            if status.len() > 65536 || !strict_status_ok(&status, uid, gid) { return Err(denied()); }
+            require_supervisor_domain(child.id())?;
+        }
+        if child.try_wait()?.is_some() { return Err(denied()); }
+        Ok(())
+    })();
+    match outcome {
+        Ok(()) => Ok(candidate),
+        Err(error) => {
+            let pid = candidate.pid().ok();
+            log_teardown_failure(pid, candidate.disconnect_and_wait());
+            Err(error)
+        }
     }
-    if child.try_wait()?.is_some() { return Err(denied()); }
-    Ok(candidate)
 }
 
 fn bootstrap_binding() -> AttemptBinding {
