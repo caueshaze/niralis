@@ -171,31 +171,5 @@ fn d2_unavailable_profile_refuses_before_backend() {
     assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 0);
 }
 
-#[test]
-fn d2_admin_unavailable_backend_is_unknown_and_read_only() {
-    use crate::handler::RecoveryAdminHandler;
-    let (_temp, catalog, _) = catalog_without_profile();
-    let backend = DispatchBackend::default();
-    let handler = DaemonHandler::new(
-        config_with_supervisor(true),
-        backend.clone(),
-        StubUserDirectory::default(),
-        catalog,
-    );
-    for _ in 0..2 {
-        let result = handler
-            .handle_recovery_admin(niralis_session::RecoveryAdminRequest::QueryStartup)
-            .unwrap();
-        let niralis_session::RecoveryAdminResponse::Startup(state) = result else {
-            panic!("startup diagnostic");
-        };
-        assert_eq!(
-            state.capture,
-            niralis_session::StartupCaptureStatus::UnknownBackendUnavailable
-        );
-        assert!(state.boot_id.is_some());
-        assert!(state.instance_id.is_some());
-    }
-    assert_eq!(backend.traditional_calls.load(Ordering::SeqCst), 0);
-    assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 0);
-}
+#[path = "d2_observation_metadata_tests.rs"]
+mod d2_observation_metadata_tests;

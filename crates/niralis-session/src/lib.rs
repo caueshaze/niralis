@@ -25,10 +25,12 @@ mod pam_wire_tests;
 mod protocol;
 mod recovery_admin;
 mod scope_release;
+mod seat_observation;
 mod secret;
 #[cfg(test)]
 mod tests;
 mod types;
+pub use seat_observation::{SeatObservation, SeatObservationIdentity};
 mod worker_attempt;
 mod worker_io;
 

@@ -30,6 +30,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    Observe { #[command(subcommand)] command: ObservationCommand },
     Status,
     Users,
     Sessions,
@@ -110,6 +111,7 @@ fn main() {
 
 fn run() -> Result<(), CliError> {
     let cli = Cli::parse();
+    if let Command::Observe { command } = cli.command { return run_observation(&cli.socket, command); }
     if let Command::Recovery { command } = cli.command {
         if unsafe { libc::geteuid() } != 0 {
             return Err(CliError::RecoveryRequiresRoot);
@@ -161,7 +163,7 @@ fn run() -> Result<(), CliError> {
                 session,
             }
         }
-        Command::Recovery { .. } => {
+        Command::Observe { .. } | Command::Recovery { .. } => {
             unreachable!("recovery command handled before public socket dispatch")
         }
     };

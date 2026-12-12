@@ -226,3 +226,6 @@ fn request() -> crate::RecoveryAdminRequest {
 
 include!("admin_tests_cases.rs");
 include!("admin_tests_effects.rs");
+
+#[path = "d2_ledger_observation_tests.rs"]
+mod d2_ledger_observation_tests;

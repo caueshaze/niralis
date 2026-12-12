@@ -1,3 +1,5 @@
+mod observation;
+pub use observation::*;
 mod greeter;
 mod pam;
 pub use greeter::*;
