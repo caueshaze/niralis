@@ -214,3 +214,4 @@ impl Drop for UnboundCandidate {
     fn drop(&mut self) { if let Some(child) = self.child.as_mut() { let _ = child.kill(); let _ = child.wait(); } }
 }
 include!("profile_supervisor_candidate_bootstrap_p2.rs");
+include!("profile_supervisor_candidate_teardown.rs");

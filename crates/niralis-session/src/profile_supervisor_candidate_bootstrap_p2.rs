@@ -39,17 +39,24 @@ fn fresh_candidate(transport: CandidateTransport, binding: AttemptBinding) -> Ca
 impl UnboundCandidate {
     pub fn pid(&self) -> io::Result<u32> { Ok(self.child.as_ref().ok_or_else(denied)?.id()) }
     pub fn bind(mut self, binding: AttemptBinding) -> io::Result<Candidate> {
-        if !binding.valid() { return Err(denied()); }
+        if !binding.valid() {
+            let _ = self.disconnect_and_wait();
+            return Err(denied());
+        }
         let strict = self.strict;
-        let (child, socket) = (self.child.as_mut(), self.socket.as_ref());
-        hello_exchange(
-            child.ok_or_else(denied)?,
-            socket.ok_or_else(denied)?,
-            self.uid,
-            self.gid,
-            strict,
-            &binding,
-        )?;
+        let exchange = {
+            let (child, socket) = (self.child.as_mut(), self.socket.as_ref());
+            match (child, socket) {
+                (Some(child), Some(socket)) => {
+                    hello_exchange(child, socket, self.uid, self.gid, strict, &binding)
+                }
+                _ => Err(denied()),
+            }
+        };
+        if let Err(error) = exchange {
+            let _ = self.disconnect_and_wait();
+            return Err(error);
+        }
         Ok(fresh_candidate(
             CandidateTransport {
                 child: self.child.take().ok_or_else(denied)?,
@@ -82,9 +89,20 @@ impl CandidateTransport {
         Ok(())
     }
     pub fn bind_attempt(mut self, binding: AttemptBinding) -> io::Result<Candidate> {
-        if !binding.valid() { return Err(denied()); }
-        self.no_pending_messages()?;
-        hello_exchange(&mut self.child, &self.socket, self.uid, self.gid, self.strict, &binding)?;
+        if !binding.valid() {
+            let _ = self.disconnect_and_wait();
+            return Err(denied());
+        }
+        if let Err(error) = self.no_pending_messages() {
+            let _ = self.disconnect_and_wait();
+            return Err(error);
+        }
+        if let Err(error) =
+            hello_exchange(&mut self.child, &self.socket, self.uid, self.gid, self.strict, &binding)
+        {
+            let _ = self.disconnect_and_wait();
+            return Err(error);
+        }
         Ok(fresh_candidate(self, binding))
     }
 }
@@ -94,14 +112,26 @@ impl Candidate {
     /// Consumed authority objects stay consumed; only the transport (child,
     /// socket, pinned credentials) crosses into the next attempt.
     pub fn into_transport(self) -> io::Result<CandidateTransport> {
-        if self.dead || (!self.handoff_completed && !self.rollback_released) {
+        let Candidate {
+            transport,
+            dead,
+            handoff_completed,
+            rollback_released,
+            ..
+        } = self;
+        let mut transport = transport;
+        if dead || (!handoff_completed && !rollback_released) {
+            let _ = transport.disconnect_and_wait();
             return Err(denied());
         }
-        let Candidate { mut transport, .. } = self;
         if !transport.peek_alive() {
+            let _ = transport.disconnect_and_wait();
             return Err(denied());
         }
-        transport.no_pending_messages()?;
+        if let Err(error) = transport.no_pending_messages() {
+            let _ = transport.disconnect_and_wait();
+            return Err(error);
+        }
         Ok(transport)
     }
 }
@@ -169,22 +199,7 @@ impl Candidate {
         result
     }
     pub fn disconnect(mut self) { let _ = self.transport.socket.shutdown(std::net::Shutdown::Both); let _ = self.transport.child.kill(); let _ = self.transport.child.wait(); }
-    pub fn disconnect_and_wait(mut self) -> io::Result<()> {
-        self.transport.socket.shutdown(std::net::Shutdown::Both)?;
-        // AF_UNIX datagram shutdown does not wake a blocked receiver, so a
-        // graceful EOF exit is not guaranteed; after a short grace, kill
-        // and require a reaped exit before reporting success.
-        let start = std::time::Instant::now();
-        let end = start + Duration::from_secs(4);
-        let mut killed = false;
-        loop {
-            if self.transport.child.try_wait()?.is_some() { return Ok(()); }
-            if !killed && start.elapsed() >= Duration::from_millis(200) {
-                let _ = self.transport.child.kill();
-                killed = true;
-            }
-            if std::time::Instant::now() >= end { return Err(denied()); }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+    pub fn disconnect_and_wait(self) -> io::Result<()> {
+        self.transport.disconnect_and_wait()
     }
 }
