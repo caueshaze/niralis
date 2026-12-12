@@ -82,22 +82,41 @@ impl ProfileSupervisorCoordinator {
             // A refused bind is terminal for the owned child: latch Closed
             // and tear the never-bound/idle supervisor down explicitly
             // (bounded) instead of retaining it for the daemon's lifetime.
-            // A Bound context is never touched here.
-            let Ok(mut state) = self.state.lock() else {
-                return false;
+            // A Bound context is never touched here. The child is extracted
+            // under the lock and torn down after releasing it, so the
+            // bounded wait never blocks concurrent state access (D1-NB1,
+            // partial: bind-internal teardown under the lock remains).
+            enum Pending {
+                Unbound(UnboundCandidate),
+                Transport(CandidateTransport),
+            }
+            let pending = {
+                let Ok(mut state) = self.state.lock() else {
+                    return false;
+                };
+                let prior = std::mem::replace(&mut *state, State::Closed);
+                match prior {
+                    State::Prepared(unbound) => Some(Pending::Unbound(unbound)),
+                    State::Idle(transport) => Some(Pending::Transport(transport)),
+                    State::Bound(candidate) => {
+                        *state = State::Bound(candidate);
+                        None
+                    }
+                    State::Closed => None,
+                }
             };
-            let prior = std::mem::replace(&mut *state, State::Closed);
-            match prior {
-                State::Prepared(unbound) => {
-                    let _ = unbound.disconnect_and_wait();
+            match pending {
+                Some(Pending::Unbound(unbound)) => {
+                    let pid = unbound.pid().ok();
+                    let result = unbound.disconnect_and_wait_with_timeout(self.teardown_timeout);
+                    self.log_teardown_result(pid, result);
                 }
-                State::Idle(transport) => {
-                    let _ = transport.disconnect_and_wait();
+                Some(Pending::Transport(transport)) => {
+                    let pid = transport.pid();
+                    let result = transport.disconnect_and_wait_with_timeout(self.teardown_timeout);
+                    self.log_teardown_result(Some(pid), result);
                 }
-                State::Bound(candidate) => {
-                    *state = State::Bound(candidate);
-                }
-                State::Closed => {}
+                None => {}
             }
             return false;
         }
@@ -138,12 +157,15 @@ impl ProfileSupervisorCoordinator {
         let prior = std::mem::replace(&mut *state, State::Closed);
         let State::Bound(mut candidate) = prior else {
             match prior {
-                // No attempt was ever bound (failure before the first
-                // authority exchange): latch Closed and tear the
-                // never-bound child down explicitly (bounded); closing
-                // its socket alone never wakes a child awaiting hello.
+                // No attempt was ever bound, so no binding owns this
+                // finish: reject it without touching the supervisor,
+                // symmetric with Idle below (review B4). Production never
+                // calls finish before a successful bind_once; pre-bind
+                // failures keep Prepared for the next legitimate attempt.
+                // Teardown of Prepared happens only on real pre-bind
+                // closing paths (gate-closed bind, failed bind).
                 State::Prepared(unbound) => {
-                    let _ = unbound.disconnect_and_wait();
+                    *state = State::Prepared(unbound);
                 }
                 // Duplicate/stale finish against an idle transport: no
                 // active attempt owns it, so it stays reusable untouched.
@@ -172,8 +194,13 @@ impl ProfileSupervisorCoordinator {
             // Terminal failure: Closed stays latched regardless of the
             // teardown result; tear the child down explicitly (bounded)
             // instead of relying on Drop. A teardown failure keeps the
-            // profile closed until restart, never Idle.
-            let _ = candidate.disconnect_and_wait();
+            // profile closed until restart, never Idle. Closed is already
+            // latched, so release the state lock before the bounded wait
+            // (D1-NB1, partial).
+            let pid = candidate.pid();
+            drop(state);
+            let result = candidate.disconnect_and_wait_with_timeout(self.teardown_timeout);
+            self.log_teardown_result(Some(pid), result);
             return false;
         }
         // into_transport tears the child down explicitly (bounded) on its

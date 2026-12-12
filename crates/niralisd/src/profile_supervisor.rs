@@ -2,13 +2,15 @@
 //! moves here; operational profile transfer and ACK remain independently closed.
 use crate::config::ProfileSupervisorConfig;
 use niralis_session::profile_supervisor_candidate::{
-    AttemptBinding, Candidate, CandidateTransport, UnboundCandidate,
+    AttemptBinding, Candidate, CandidateTransport, UnboundCandidate, TEARDOWN_TIMEOUT,
 };
 use std::sync::Mutex;
+use std::time::Duration;
 
 pub struct ProfileSupervisorCoordinator {
     state: Mutex<State>,
     operational_enabled: bool,
+    teardown_timeout: Duration,
     // Only the test harness can project resolution after fixture preflight.
     // No production value can assert the still-missing policy/FD proof.
     #[cfg(test)]
@@ -46,6 +48,7 @@ impl ProfileSupervisorCoordinator {
         Self {
             state: Mutex::new(State::Closed),
             operational_enabled: false,
+            teardown_timeout: TEARDOWN_TIMEOUT,
             #[cfg(test)]
             fixture_resolution: false,
             #[cfg(test)]
@@ -75,6 +78,7 @@ impl ProfileSupervisorCoordinator {
         Self {
             state: Mutex::new(state),
             operational_enabled,
+            teardown_timeout: TEARDOWN_TIMEOUT,
             #[cfg(test)]
             fixture_resolution: false,
             #[cfg(test)]
@@ -90,6 +94,7 @@ impl ProfileSupervisorCoordinator {
         Self {
             state: Mutex::new(State::Prepared(candidate)),
             operational_enabled: false,
+            teardown_timeout: TEARDOWN_TIMEOUT,
             fixture_resolution: true,
             fixture_arbiter: false,
             fixture_capture: false,
@@ -102,6 +107,7 @@ impl ProfileSupervisorCoordinator {
         Self {
             state: Mutex::new(State::Prepared(candidate)),
             operational_enabled: false,
+            teardown_timeout: TEARDOWN_TIMEOUT,
             fixture_resolution: false,
             fixture_arbiter: false,
             fixture_capture: false,
@@ -114,6 +120,7 @@ impl ProfileSupervisorCoordinator {
         Self {
             state: Mutex::new(State::Prepared(candidate)),
             operational_enabled: false,
+            teardown_timeout: TEARDOWN_TIMEOUT,
             fixture_resolution: true,
             fixture_arbiter: true,
             fixture_capture: false,
@@ -126,6 +133,7 @@ impl ProfileSupervisorCoordinator {
         Self {
             state: Mutex::new(State::Prepared(candidate)),
             operational_enabled: false,
+            teardown_timeout: TEARDOWN_TIMEOUT,
             fixture_resolution: true,
             fixture_arbiter: true,
             fixture_capture: true,
@@ -203,3 +211,4 @@ impl ProfileSupervisorCoordinator {
     }
 }
 include!("profile_supervisor_tail.rs");
+include!("profile_supervisor_teardown.rs");
