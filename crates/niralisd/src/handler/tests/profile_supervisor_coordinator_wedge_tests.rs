@@ -43,17 +43,33 @@ fn failed_finish_before_authority_exchange_reaps_child_and_latches_closed() {
     );
 }
 
+// Review B4: no attempt was ever bound, so a finish from a non-owner
+// binding must preserve State::Prepared untouched (symmetric with Idle);
+// the next legitimate bind proceeds normally. Prepared teardown stays on
+// the real pre-bind closing paths (gate-closed bind test below, failed
+// bind). This replaces the previous expectation that such a finish
+// destroys the supervisor and latches Closed.
 #[test]
-fn finish_on_never_bound_child_tears_it_down_and_latches_closed() {
+fn foreign_finish_on_never_bound_preserves_prepared_then_legitimate_bind_works() {
     let (coordinator, pid) = coordinator();
     let b1 = binding(972);
     assert!(pid_alive(pid));
     assert!(!coordinator.finish_attempt(&b1, FinishOutcome::Failed));
+    assert!(
+        pid_alive(pid),
+        "non-owner finish on Prepared must not touch the supervisor"
+    );
+    assert!(
+        coordinator.bind_once(b1.clone()),
+        "Prepared must remain bindable after a non-owner finish"
+    );
+    assert!(coordinator.request_authority(&b1).is_some());
+    assert!(!coordinator.finish_attempt(&b1, FinishOutcome::Failed));
     wait_dead(pid);
-    assert!(pid_gone(pid), "never-bound child must not survive Closed");
+    assert!(pid_gone(pid));
     assert!(
         !coordinator.bind_once(binding(973)),
-        "Closed must reject rebind"
+        "Closed must reject rebind after the legitimate failed finish"
     );
 }
 
@@ -99,6 +115,11 @@ fn failed_finish_after_authority_reaps_child_and_latches_closed() {
     assert!(!coordinator.bind_once(binding(977)));
 }
 
+// Scenario distinction (review B3): the next two tests are NOT teardown
+// timeouts. Externally-killed = child already dead before finish (first
+// reap poll observes the exit). Stopped-child = SIGKILL reap observed
+// inside the bound (SIGSTOP never delays SIGKILL). The effective timeout
+// branch is exercised by teardown_timeout_latches_closed_and_reaps_later.
 #[test]
 fn finish_with_externally_killed_child_stays_closed() {
     let (coordinator, pid) = coordinator();
@@ -127,4 +148,36 @@ fn teardown_reaps_stopped_child_within_bound() {
     wait_dead(pid);
     assert!(pid_gone(pid), "stopped child must be reaped by teardown");
     assert!(!coordinator.bind_once(binding(981)));
+}
+
+// Review B3: effective teardown timeout at the coordinator level. The
+// injectable zero bound makes reap_bounded return false with the child
+// still live (SIGKILL sent, exit not yet observed). Closed must latch
+// anyway, rebind must stay rejected, and the deferred reaper must still
+// collect the child afterwards (pid eventually gone, no zombie). Parent
+// socket closure on this same timeout branch is proven at process level
+// by transport_teardown_timeout_closes_socket_and_defers_reap.
+#[test]
+fn teardown_timeout_latches_closed_and_reaps_later() {
+    let (mut coordinator, pid) = coordinator();
+    coordinator.set_teardown_timeout_for_test(std::time::Duration::ZERO);
+    let b1 = binding(982);
+    assert!(coordinator.bind_once(b1.clone()));
+    assert!(pid_alive(pid));
+    let start = std::time::Instant::now();
+    assert!(!coordinator.finish_attempt(&b1, FinishOutcome::Failed));
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "timed-out teardown must return promptly, not wait unboundedly"
+    );
+    assert!(
+        !coordinator.bind_once(binding(983)),
+        "Closed must stay latched despite the teardown timeout"
+    );
+    assert!(!coordinator.still_alive());
+    wait_dead(pid);
+    assert!(
+        pid_gone(pid),
+        "deferred reaper must collect the child after the timeout"
+    );
 }
