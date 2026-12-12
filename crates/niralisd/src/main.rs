@@ -47,6 +47,7 @@ fn run() -> MainResult<()> {
         tracing::warn!(
             "legacy profile writer could not be sealed; child authority remains disabled"
         );
+        profile_supervisor.shutdown();
         profile_supervisor = niralisd::profile_supervisor::ProfileSupervisorCoordinator::disabled();
     }
     let user_directory = build_user_directory(&config);
