@@ -162,7 +162,10 @@ fn fixture_logind_identity() -> LogindSessionIdentity {
         session_type: "wayland".into(),
         class: "user".into(),
         desktop: Some("niri".into()),
-        seat: Some("seat0".into()),
+        seat: Some(
+            std::env::var("NIRALIS_FULL_WORKER_FIXTURE_SEAT")
+                .unwrap_or_else(|_| "seat0".into()),
+        ),
         vtnr: Some(1),
     }
 }
