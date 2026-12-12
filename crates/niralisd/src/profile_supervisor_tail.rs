@@ -79,6 +79,26 @@ impl ProfileSupervisorCoordinator {
         #[cfg(not(test))]
         let gate_open = self.operational_enabled;
         if !gate_open {
+            // A refused bind is terminal for the owned child: latch Closed
+            // and tear the never-bound/idle supervisor down explicitly
+            // (bounded) instead of retaining it for the daemon's lifetime.
+            // A Bound context is never touched here.
+            let Ok(mut state) = self.state.lock() else {
+                return false;
+            };
+            let prior = std::mem::replace(&mut *state, State::Closed);
+            match prior {
+                State::Prepared(unbound) => {
+                    let _ = unbound.disconnect_and_wait();
+                }
+                State::Idle(transport) => {
+                    let _ = transport.disconnect_and_wait();
+                }
+                State::Bound(candidate) => {
+                    *state = State::Bound(candidate);
+                }
+                State::Closed => {}
+            }
             return false;
         }
         let Ok(mut state) = self.state.lock() else {
@@ -86,6 +106,8 @@ impl ProfileSupervisorCoordinator {
         };
         let prior = std::mem::replace(&mut *state, State::Closed);
         let bound = match prior {
+            // bind/bind_attempt tear the child down explicitly (bounded) on
+            // failure before returning Err; Closed stays latched here.
             State::Prepared(unbound) => match unbound.bind(binding) {
                 Ok(candidate) => candidate,
                 Err(_) => return false,
@@ -115,7 +137,22 @@ impl ProfileSupervisorCoordinator {
         };
         let prior = std::mem::replace(&mut *state, State::Closed);
         let State::Bound(mut candidate) = prior else {
-            *state = prior;
+            match prior {
+                // No attempt was ever bound (failure before the first
+                // authority exchange): latch Closed and tear the
+                // never-bound child down explicitly (bounded); closing
+                // its socket alone never wakes a child awaiting hello.
+                State::Prepared(unbound) => {
+                    let _ = unbound.disconnect_and_wait();
+                }
+                // Duplicate/stale finish against an idle transport: no
+                // active attempt owns it, so it stays reusable untouched.
+                State::Idle(transport) => {
+                    *state = State::Idle(transport);
+                }
+                State::Closed => {}
+                State::Bound(_) => unreachable!("Bound handled below"),
+            }
             return false;
         };
         if candidate.binding() != binding {
@@ -132,8 +169,15 @@ impl ProfileSupervisorCoordinator {
                 FinishOutcome::Failed => false,
             };
         if !clean {
+            // Terminal failure: Closed stays latched regardless of the
+            // teardown result; tear the child down explicitly (bounded)
+            // instead of relying on Drop. A teardown failure keeps the
+            // profile closed until restart, never Idle.
+            let _ = candidate.disconnect_and_wait();
             return false;
         }
+        // into_transport tears the child down explicitly (bounded) on its
+        // failure paths; Closed stays latched on Err either way.
         match candidate.into_transport() {
             Ok(transport) => {
                 *state = State::Idle(transport);
