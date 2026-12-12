@@ -57,6 +57,8 @@ pub enum NiralisdError {
     LogindSeatSnapshotUnavailable,
     #[error("persistent recovery ledger is unavailable")]
     PersistentRecoveryUnavailable,
+    #[error("persistent recovery contains invalid records")]
+    PersistentRecoveryInvalid,
     #[error("worker binary is unavailable: {0}")]
     WorkerUnavailable(PathBuf),
     #[error("worker binary is untrusted: {0}")]

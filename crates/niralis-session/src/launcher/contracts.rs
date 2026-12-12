@@ -72,6 +72,7 @@ pub struct WorkerSessionLauncher {
 
 #[derive(Debug)]
 enum WorkerSupervisorMessage {
+    StartupCaptureState { result: mpsc::Sender<niralis_discovery::ProfileCaptureStartupState> },
     ReserveProfile {
         binding: crate::profile_supervisor_candidate::AttemptBinding,
         result: mpsc::Sender<crate::profile_supervisor_candidate::ProfileReservationOutcome>,

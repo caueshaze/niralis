@@ -2,7 +2,7 @@ fn send_recovery_request_on_socket(
     socket: &OwnedFd,
     request: &RecoveryAdminRequest,
 ) -> Result<RecoveryAdminResponse, CliError> {
-    let version = if matches!(request, RecoveryAdminRequest::QueryProfile { .. }) { PROFILE_RECOVERY_PROTOCOL_VERSION } else { RECOVERY_ADMIN_PROTOCOL_VERSION };
+    let version = request.protocol_version();
     let request = serde_json::to_vec(&RecoveryAdminEnvelope {
         version,
         message: request,

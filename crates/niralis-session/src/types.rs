@@ -113,6 +113,11 @@ pub struct StartedSession {
 }
 
 pub trait SessionLauncher: Send + Sync {
+    fn startup_capture_state(
+        &self,
+    ) -> Result<niralis_discovery::ProfileCaptureStartupState, SessionError> {
+        Err(SessionError::PersistentRecoveryUnavailable)
+    }
     fn begin_login(
         &self,
         request: UnauthenticatedLoginRequest,
@@ -139,6 +144,12 @@ impl<T> SessionLauncher for Box<T>
 where
     T: SessionLauncher + ?Sized,
 {
+    fn startup_capture_state(
+        &self,
+    ) -> Result<niralis_discovery::ProfileCaptureStartupState, SessionError> {
+        (**self).startup_capture_state()
+    }
+
     fn begin_login(
         &self,
         request: UnauthenticatedLoginRequest,

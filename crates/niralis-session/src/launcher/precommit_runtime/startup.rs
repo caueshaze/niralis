@@ -1,3 +1,4 @@
+use super::types::PreCommitStartupFailure;
 use super::*;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -15,6 +16,8 @@ impl PreCommitRuntimeStore {
         let current_boot = match recovery::current_boot_id() {
             Ok(value) => value,
             Err(_) => {
+                self.startup_failure
+                    .get_or_insert(PreCommitStartupFailure::Infrastructure);
                 self.startup_quarantined = true;
                 summary.quarantined = self.records.len().max(1);
                 return summary;
@@ -31,6 +34,8 @@ impl PreCommitRuntimeStore {
                 if self.remove_record_by_id(&record.lifecycle_id).is_ok() {
                     summary.cleared += 1;
                 } else {
+                    self.startup_failure
+                        .get_or_insert(PreCommitStartupFailure::Infrastructure);
                     self.startup_quarantined_seats.insert(record.seat.clone());
                     summary.quarantined += 1;
                 }
@@ -44,6 +49,8 @@ impl PreCommitRuntimeStore {
                     if self.remove_record_by_id(&record.lifecycle_id).is_ok() {
                         summary.cleared += 1;
                     } else {
+                        self.startup_failure
+                            .get_or_insert(PreCommitStartupFailure::Infrastructure);
                         self.startup_quarantined_seats.insert(record.seat.clone());
                         summary.quarantined += 1;
                     }
@@ -59,6 +66,8 @@ impl PreCommitRuntimeStore {
                 if !self.records.contains_key(&record.lifecycle_id) {
                     continue;
                 }
+                self.startup_failure
+                    .get_or_insert(PreCommitStartupFailure::Infrastructure);
                 self.startup_quarantined = true;
                 summary.quarantined += 1;
                 continue;
@@ -71,6 +80,8 @@ impl PreCommitRuntimeStore {
                     {
                         summary.cleared += 1;
                     } else {
+                        self.startup_failure
+                            .get_or_insert(PreCommitStartupFailure::Infrastructure);
                         self.startup_quarantined_seats.insert(record.seat.clone());
                         summary.quarantined += 1;
                     }
@@ -111,7 +122,34 @@ fn clear_or_quarantine(
     if store.remove_record_by_id(&record.lifecycle_id).is_ok() {
         summary.cleared += 1;
     } else {
+        store
+            .startup_failure
+            .get_or_insert(PreCommitStartupFailure::Infrastructure);
         store.startup_quarantined_seats.insert(record.seat.clone());
         summary.quarantined += 1;
     }
+}
+
+#[cfg(test)]
+#[test]
+fn d2_corruption_classification_survives_later_cleanup_io_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("records");
+    let lock = root.path().join("lock");
+    {
+        let mut store = PreCommitRuntimeStore::open(&directory, &lock).unwrap();
+        store.create_reserved("missing", 1, "seat0", 1).unwrap();
+    }
+    std::fs::write(directory.join("bad.json"), b"corrupt").unwrap();
+    let mut store = PreCommitRuntimeStore::open(&directory, &lock).unwrap();
+    std::fs::remove_file(directory.join("missing.json")).unwrap();
+    store.reconcile_startup(None);
+    assert_eq!(
+        store.startup_failure,
+        Some(PreCommitStartupFailure::InvalidRecords)
+    );
+    assert!(matches!(
+        store.startup_capture_state(),
+        Err(crate::SessionError::PersistentRecoveryInvalid)
+    ));
 }

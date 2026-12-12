@@ -27,6 +27,7 @@ pub struct SessionCatalog {
     pub(super) active_authority: ActiveCatalogAuthority,
     pub(super) config: SessionDiscoveryConfig,
     pub(super) entries: Vec<ValidatedSessionEntry>,
+    pub(super) unavailable_profiles: Vec<super::profile_availability::UnavailableProfile>,
     pub(super) profiles: Vec<super::profile::RegisteredTrustedProfile>,
 }
 
@@ -43,6 +44,7 @@ impl SessionCatalog {
             config: config.clone(),
             entries,
             profiles: Vec::new(),
+            unavailable_profiles: Vec::new(),
         })
     }
 
@@ -50,6 +52,7 @@ impl SessionCatalog {
         self.ensure_active()?;
         let next_generation = self.generation.next()?;
         let entries = load_entries(self.authority_id, next_generation, config)?;
+        let unavailable_profiles = self.reload_unavailable_profiles(&entries)?;
         let profiles =
             super::profile::reload_registered_profiles(&self.profiles, &entries, config)?;
         self.active_authority
@@ -61,6 +64,7 @@ impl SessionCatalog {
             config: config.clone(),
             entries,
             profiles,
+            unavailable_profiles,
         })
     }
 
@@ -72,6 +76,7 @@ impl SessionCatalog {
         let new_authority_id = SessionCatalogAuthorityId::generate()?;
         let next_generation = SessionCatalogGeneration(1);
         let entries = load_entries(new_authority_id, next_generation, config)?;
+        let unavailable_profiles = self.reload_unavailable_profiles(&entries)?;
         let profiles =
             super::profile::reload_registered_profiles(&self.profiles, &entries, config)?;
         self.active_authority.commit_replace(
@@ -87,6 +92,7 @@ impl SessionCatalog {
             config: config.clone(),
             entries,
             profiles,
+            unavailable_profiles,
         })
     }
 

@@ -150,6 +150,7 @@ pub(crate) struct PreCommitRuntimeStore {
     pub(super) _lock: File,
     pub(super) records: BTreeMap<String, PreCommitRuntimeRecord>,
     pub(super) startup_quarantined: bool,
+    pub(super) startup_failure: Option<PreCommitStartupFailure>,
     pub(super) startup_quarantined_seats: BTreeSet<String>,
     #[cfg(test)]
     pub(crate) fail_after_reserved_rename: bool,
@@ -162,4 +163,10 @@ pub(crate) enum WorkerIdentityStatus {
     Absent,
     Exact,
     Indeterminate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PreCommitStartupFailure {
+    InvalidRecords,
+    Infrastructure,
 }

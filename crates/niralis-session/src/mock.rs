@@ -66,6 +66,11 @@ impl MockSessionLauncher {
 }
 
 impl SessionLauncher for MockSessionLauncher {
+    fn startup_capture_state(
+        &self,
+    ) -> Result<niralis_discovery::ProfileCaptureStartupState, SessionError> {
+        Ok(niralis_discovery::ProfileCaptureStartupState::Ready)
+    }
     fn begin_login(
         &self,
         request: UnauthenticatedLoginRequest,

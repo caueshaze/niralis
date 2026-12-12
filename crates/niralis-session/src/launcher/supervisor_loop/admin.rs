@@ -1,7 +1,6 @@
 use super::admin_finalization::finalize_admin_success;
 use super::admin_support::{attempt, inspect_request, next_attempt_id, reject};
 use super::*;
-use crate::SessionError;
 
 impl SupervisorLoopState {
     pub(super) fn recovery_admin(
@@ -20,6 +19,7 @@ impl SupervisorLoopState {
             .lock()
             .map_err(|_| SessionError::PersistentRecoveryUnavailable)?;
         match request {
+            crate::RecoveryAdminRequest::QueryStartup => Err(SessionError::WorkerIoFailed),
             crate::RecoveryAdminRequest::QueryProfile { .. } => {
                 unreachable!("profile query handled before ledger lock")
             }

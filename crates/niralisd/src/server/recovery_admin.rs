@@ -9,13 +9,15 @@ use std::sync::Arc;
 
 use niralis_session::{
     RecoveryAdminEnvelope, RecoveryAdminRequest, RecoveryAdminResponse,
-    MAX_RECOVERY_ADMIN_PACKET_BYTES, PROFILE_RECOVERY_PROTOCOL_VERSION,
-    RECOVERY_ADMIN_PROTOCOL_VERSION,
+    MAX_RECOVERY_ADMIN_PACKET_BYTES, RECOVERY_ADMIN_PROTOCOL_VERSION,
 };
 use tracing::{info, warn};
 
 use crate::error::{NiralisdError, Result};
 use crate::handler::RecoveryAdminHandler;
+
+#[cfg(all(test, feature = "supervisor-test-fixtures"))]
+use niralis_session::PROFILE_RECOVERY_PROTOCOL_VERSION;
 
 const ADMIN_DIR: &str = "/run/niralis/recovery-admin";
 const ADMIN_SOCKET: &str = "/run/niralis/recovery-admin/recovery.sock";
@@ -96,12 +98,7 @@ where
     let response_version = match serde_json::from_slice::<RecoveryAdminEnvelope<RecoveryAdminRequest>>(
         &buffer[..received],
     ) {
-        Ok(envelope)
-            if envelope.version == PROFILE_RECOVERY_PROTOCOL_VERSION
-                && matches!(envelope.message, RecoveryAdminRequest::QueryProfile { .. }) =>
-        {
-            PROFILE_RECOVERY_PROTOCOL_VERSION
-        }
+        Ok(envelope) if envelope.version == envelope.message.protocol_version() => envelope.version,
         _ => RECOVERY_ADMIN_PROTOCOL_VERSION,
     };
     let encoded = serde_json::to_vec(&RecoveryAdminEnvelope {
@@ -140,12 +137,7 @@ where
     H: RecoveryAdminHandler,
 {
     match serde_json::from_slice::<RecoveryAdminEnvelope<RecoveryAdminRequest>>(bytes) {
-        Ok(envelope)
-            if (envelope.version == RECOVERY_ADMIN_PROTOCOL_VERSION
-                && !matches!(envelope.message, RecoveryAdminRequest::QueryProfile { .. }))
-                || (envelope.version == PROFILE_RECOVERY_PROTOCOL_VERSION
-                    && matches!(envelope.message, RecoveryAdminRequest::QueryProfile { .. })) =>
-        {
+        Ok(envelope) if envelope.version == envelope.message.protocol_version() => {
             match handler.handle_recovery_admin(envelope.message) {
                 Ok(message) => message,
                 Err(reason) => RecoveryAdminResponse::Rejected {

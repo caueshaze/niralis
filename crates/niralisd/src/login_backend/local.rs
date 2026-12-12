@@ -71,6 +71,14 @@ where
     A: Authenticator,
     S: SessionLauncher,
 {
+    fn startup_capture_state(
+        &self,
+    ) -> std::result::Result<niralis_discovery::ProfileCaptureStartupState, LoginBackendError> {
+        self.session_launcher
+            .startup_capture_state()
+            .map_err(map_session_error)
+    }
+
     fn login(&self, attempt: LoginAttempt) -> Result<StartedSession, LoginBackendError> {
         // Generic session launchers do not implement profile capability transfer.
         if attempt.launch_mode != niralis_discovery::LaunchMode::Traditional {
@@ -112,4 +120,31 @@ where
     fn cancel_login(&self, binding: &niralis_session::LoginRequestBinding) -> bool {
         self.attempts.cancel(binding)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn d2_local_backend_forwards_launcher_capture_retention() {
+    struct Retained;
+    impl SessionLauncher for Retained {
+        fn startup_capture_state(
+            &self,
+        ) -> Result<niralis_discovery::ProfileCaptureStartupState, niralis_session::SessionError>
+        {
+            Ok(niralis_discovery::ProfileCaptureStartupState::RecoveryCaptureBlocked)
+        }
+        fn begin_login(
+            &self,
+            _: UnauthenticatedLoginRequest,
+            _: niralis_session::LoginSecret,
+            _: &dyn LoginBackendFactory,
+        ) -> Result<niralis_session::LoginStartOutcome, niralis_session::LoginStartError> {
+            panic!("query must not login")
+        }
+    }
+    let backend = LocalLoginBackend::new(niralis_auth::MockAuthenticator, Retained);
+    assert_eq!(
+        backend.startup_capture_state().unwrap(),
+        niralis_discovery::ProfileCaptureStartupState::RecoveryCaptureBlocked
+    );
 }

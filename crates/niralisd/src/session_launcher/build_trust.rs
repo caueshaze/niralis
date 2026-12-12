@@ -71,6 +71,7 @@ fn map_worker_launcher_error(
     worker_path: &Path,
 ) -> NiralisdError {
     match error {
+        niralis_session::SessionError::PersistentRecoveryInvalid => NiralisdError::PersistentRecoveryInvalid,
         niralis_session::SessionError::PersistentRecoveryUnavailable => {
             NiralisdError::PersistentRecoveryUnavailable
         }
