@@ -113,6 +113,9 @@ pub struct StartedSession {
 }
 
 pub trait SessionLauncher: Send + Sync {
+    fn observe_seat(&self, _seat: &str) -> crate::SeatObservation {
+        crate::SeatObservation::backend_unavailable()
+    }
     fn startup_capture_state(
         &self,
     ) -> Result<niralis_discovery::ProfileCaptureStartupState, SessionError> {
@@ -150,6 +153,9 @@ where
         (**self).startup_capture_state()
     }
 
+    fn observe_seat(&self, seat: &str) -> crate::SeatObservation {
+        (**self).observe_seat(seat)
+    }
     fn begin_login(
         &self,
         request: UnauthenticatedLoginRequest,

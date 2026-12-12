@@ -49,3 +49,30 @@ fn d2_missing_or_poisoned_authority_is_infrastructure_failure() {
     let _ = std::thread::spawn(move || { let _guard = child_store.lock().unwrap(); panic!("poison fixture"); }).join();
     assert!(matches!(acquire_restart_profile_fence(&Some(store)), Err(SessionError::PersistentRecoveryUnavailable)));
 }
+
+#[test]
+fn d2_multiple_retained_boots_are_observed_without_election_or_mutation() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("admission");
+    let lock = root.path().join("admission.lock");
+    {
+        let mut store = PreCommitRuntimeStore::open(&dir, &lock).unwrap();
+        for id in ["same", "previous"] { store.create_reserved_with_capability(id, 1, "seat0", 99, true).unwrap(); }
+    }
+    let previous = dir.join("previous.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&previous).unwrap()).unwrap();
+    record["boot_id"] = serde_json::json!("previous-boot-fixture");
+    std::fs::write(&previous, serde_json::to_vec(&record).unwrap()).unwrap();
+    let before: Vec<_> = ["same", "previous"].iter().map(|id| std::fs::read(dir.join(format!("{id}.json"))).unwrap()).collect();
+    let ledger = PersistentRecoveryLedger::open(root.path().join("recovery"), root.path().join("recovery.lock")).unwrap();
+    let supervisor = WorkerSupervisor::new_with_persistent_ledger_fixture(Arc::new(LinuxSupervisorRecoveryProvider), ledger, true);
+    assert_eq!(supervisor.seat_generation("seat0"), None);
+    for _ in 0..3 {
+        let snapshot = supervisor.observe_seat("seat0");
+        assert!(snapshot.identity().is_some());
+        assert_eq!(snapshot.availability(), niralis_protocol::SeatAvailability::RecoveryBlocked);
+    }
+    assert_eq!(supervisor.seat_generation("seat0"), None);
+    let after: Vec<_> = ["same", "previous"].iter().map(|id| std::fs::read(dir.join(format!("{id}.json"))).unwrap()).collect();
+    assert_eq!(before, after);
+}

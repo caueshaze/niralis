@@ -3,6 +3,9 @@ use super::*;
 impl SupervisorLoopState {
     pub(super) fn handle_message(&mut self, message: WorkerSupervisorMessage) {
         match message {
+            WorkerSupervisorMessage::ObserveSeat { seat, result } => {
+                let _ = result.send(self.admission.observe(&seat));
+            }
             WorkerSupervisorMessage::StartupCaptureState { result } => {
                 let state = if self
                     .profile_capture_fences

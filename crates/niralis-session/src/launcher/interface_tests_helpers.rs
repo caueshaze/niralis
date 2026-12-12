@@ -1,4 +1,5 @@
 impl SessionLauncher for WorkerSessionLauncher {
+    fn observe_seat(&self, seat: &str) -> crate::SeatObservation { WorkerSessionLauncher::observe_seat(self, seat) }
     fn startup_capture_state(&self) -> Result<niralis_discovery::ProfileCaptureStartupState, SessionError> { WorkerSessionLauncher::startup_capture_state(self) }
     fn begin_login(
         &self,

@@ -79,6 +79,9 @@ where
             .map_err(map_session_error)
     }
 
+    fn observe_seat(&self, seat: &str) -> niralis_session::SeatObservation {
+        self.session_launcher.observe_seat(seat)
+    }
     fn login(&self, attempt: LoginAttempt) -> Result<StartedSession, LoginBackendError> {
         // Generic session launchers do not implement profile capability transfer.
         if attempt.launch_mode != niralis_discovery::LaunchMode::Traditional {
