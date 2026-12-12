@@ -3,6 +3,18 @@ use super::*;
 impl SupervisorLoopState {
     pub(super) fn handle_message(&mut self, message: WorkerSupervisorMessage) {
         match message {
+            WorkerSupervisorMessage::StartupCaptureState { result } => {
+                let state = if self
+                    .profile_capture_fences
+                    .contains_key("<startup-quarantine>")
+                {
+                    niralis_discovery::ProfileCaptureStartupState::RecoveryCaptureBlocked
+                } else {
+                    niralis_discovery::ProfileCaptureStartupState::Ready
+                };
+                let _ = result.send(state);
+            }
+
             WorkerSupervisorMessage::ReserveProfile { binding, result } => {
                 let outcome = self.reserve_profile_request(binding);
                 let _ = result.send(outcome);

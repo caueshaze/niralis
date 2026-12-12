@@ -164,6 +164,14 @@ impl LoginBackend for PamWorkerLoginBackend {
             .rollback_authenticated_profile(request)
             .is_ok()
     }
+    fn startup_capture_state(
+        &self,
+    ) -> std::result::Result<niralis_discovery::ProfileCaptureStartupState, LoginBackendError> {
+        self.launcher
+            .startup_capture_state()
+            .map_err(map_session_error)
+    }
+
     fn seat_generation(&self, seat: &str) -> Option<u64> {
         self.launcher.seat_generation(seat)
     }

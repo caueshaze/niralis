@@ -62,3 +62,53 @@ fn trusted_profile_id_duplicate_registration_fails_closed() {
         Err(crate::DiscoveryError::DuplicateSessionIdentity)
     ));
 }
+
+#[test]
+fn d2_unavailable_profile_never_downgrades_or_reloads_ready() {
+    use crate::{DiscoveryError, LaunchModeSelector};
+    let (temp, mut catalog, public_id) = catalog_with_profiles(&[]);
+    let id = catalog.entries()[0].session_id;
+    let prepared = SessionDirectory::prepare_launch(&catalog, &public_id)
+        .unwrap()
+        .unwrap();
+    catalog.retain_unavailable_profile(id).unwrap();
+    assert!(matches!(
+        catalog.trusted_profile_id(&public_id),
+        Err(DiscoveryError::RecoveryCaptureBlocked)
+    ));
+    assert!(catalog.select(id).is_err());
+    assert!(catalog.select_public(&public_id).is_err());
+    assert!(SessionDirectory::prepare_launch(&catalog, &public_id).is_err());
+    assert!(catalog.resolve_launch_spec(&public_id).is_err());
+    for mode in [
+        LaunchModeSelector::Traditional,
+        LaunchModeSelector::TrustedProfile {
+            profile_id: "p".into(),
+        },
+    ] {
+        assert!(catalog.resolve_session_launch(&public_id, &mode).is_err());
+    }
+    assert!(catalog.acquire_active_launch_permit(&prepared).is_err());
+    assert_eq!(
+        catalog.unavailable_profile_sessions().unwrap(),
+        vec![public_id]
+    );
+    assert_eq!(catalog.list_sessions().unwrap().len(), 1);
+    let mut config = config_for(temp.path());
+    config.exec_search_path = vec![temp.path().to_path_buf()];
+    let reloaded = catalog.reload(&config).unwrap();
+    let mut replaced = reloaded.replace_authority(&config).unwrap();
+    let public = &replaced.entries()[0].session.id;
+    assert!(matches!(
+        replaced.trusted_profile_id(public),
+        Err(DiscoveryError::RecoveryCaptureBlocked)
+    ));
+    assert!(SessionDirectory::prepare_launch(&replaced, public).is_err());
+    assert!(replaced
+        .register_trusted_profile_with_fixture(
+            replaced.entries()[0].session_id,
+            &temp.path().join("absent.json"),
+            temp.path()
+        )
+        .is_err());
+}

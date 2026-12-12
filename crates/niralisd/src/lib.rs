@@ -9,3 +9,5 @@ pub mod session_launcher;
 
 #[cfg(test)]
 mod config_tests;
+
+pub mod session_directory;

@@ -106,6 +106,7 @@ impl SessionCatalog {
         &self,
         selection: &ValidatedSessionSelection,
     ) -> Result<ResolvedSessionLaunchSpec, DiscoveryError> {
+        self.ensure_profile_available(selection.session_id())?;
         self.ensure_active()?;
         if selection.authority_id != self.authority_id || selection.generation != self.generation {
             return Err(DiscoveryError::StaleSessionSelection);
@@ -116,6 +117,7 @@ impl SessionCatalog {
     }
 
     pub fn select(&self, id: SessionId) -> Result<ValidatedSessionSelection, DiscoveryError> {
+        self.ensure_profile_available(id)?;
         self.ensure_active()?;
         self.entries
             .iter()

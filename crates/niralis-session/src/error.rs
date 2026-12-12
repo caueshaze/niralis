@@ -34,4 +34,6 @@ pub enum SessionError {
     WorkerDiedAndWasRecovered,
     #[error("persistent recovery ledger is unavailable")]
     PersistentRecoveryUnavailable,
+    #[error("persistent recovery contains invalid records")]
+    PersistentRecoveryInvalid,
 }

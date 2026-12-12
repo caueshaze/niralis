@@ -2,7 +2,7 @@ static NEXT_CONNECTION_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 static NEXT_CONNECTION_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 static DAEMON_GENERATION: std::sync::OnceLock<std::result::Result<u64, ()>> = std::sync::OnceLock::new();
 
-fn daemon_generation() -> crate::error::Result<u64> {
+pub(crate) fn daemon_generation() -> crate::error::Result<u64> {
     DAEMON_GENERATION
         .get_or_init(|| {
             let mut bytes = [0u8; std::mem::size_of::<u64>()];

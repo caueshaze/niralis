@@ -7,9 +7,10 @@ pub use error::DiscoveryError;
 pub use sessions::{
     try_fence_profile_captures, ActiveLaunchPermit, DesktopSessionDirectory, ExecutableIdentity,
     FileIdentity, LaunchMode, LaunchModeSelector, PreparedLaunchPayload, PreparedSessionLaunch,
-    ProfileCaptureFence, ProfileCaptureTicket, ResolvedSessionLaunch, ResolvedSessionLaunchSpec,
-    SessionCatalog, SessionCatalogAuthorityId, SessionCatalogGeneration, SessionDirectory,
-    SessionDiscoveryConfig, SessionId, SessionSourceTrustPolicy, TrustedProfileSelection,
-    TrustedSessionProfile, ValidatedSessionEntry, ValidatedSessionSelection,
+    ProfileCaptureFence, ProfileCaptureStartupState, ProfileCaptureTicket, ResolvedSessionLaunch,
+    ResolvedSessionLaunchSpec, SessionCatalog, SessionCatalogAuthorityId, SessionCatalogGeneration,
+    SessionDirectory, SessionDiscoveryConfig, SessionId, SessionSourceTrustPolicy,
+    TrustedProfileSelection, TrustedSessionProfile, ValidatedSessionEntry,
+    ValidatedSessionSelection,
 };
 pub use users::{NssUserDirectory, UserDirectory, UserDiscoveryConfig};

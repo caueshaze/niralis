@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub const RECOVERY_ADMIN_PROTOCOL_VERSION: u16 = 2;
 pub const PROFILE_RECOVERY_PROTOCOL_VERSION: u16 = 3;
+pub const STARTUP_DIAGNOSTIC_PROTOCOL_VERSION: u16 = 4;
 pub const MAX_RECOVERY_ADMIN_PACKET_BYTES: usize = 16 * 1024;
 pub const MAX_VT_BUSY_HOLDERS: usize = 32;
 pub const MAX_VT_INSPECTION_FAILURES: usize = 32;
@@ -122,6 +123,7 @@ pub enum RecoveryOperationState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecoveryAdminRequest {
+    QueryStartup,
     QueryProfile {
         binding: crate::profile_supervisor_candidate::AttemptBinding,
     },
@@ -139,6 +141,7 @@ pub enum RecoveryAdminRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecoveryAdminResponse {
+    Startup(StartupDiagnostics),
     ProfileRetention {
         outcome: crate::profile_supervisor_candidate::ProfileReservationOutcome,
     },
@@ -207,4 +210,36 @@ mod tests {
         );
         assert_ne!(confirmed, retained);
     }
+}
+
+impl RecoveryAdminRequest {
+    pub fn protocol_version(&self) -> u16 {
+        match self {
+            Self::QueryStartup => STARTUP_DIAGNOSTIC_PROTOCOL_VERSION,
+            Self::QueryProfile { .. } => PROFILE_RECOVERY_PROTOCOL_VERSION,
+            Self::InspectVt { .. } | Self::RetryVtDisallocate { .. } => {
+                RECOVERY_ADMIN_PROTOCOL_VERSION
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StartupCaptureStatus {
+    Clear,
+    RecoveryCaptureBlocked,
+    UnknownBackendUnavailable,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CaptureFenceScope {
+    ProcessGlobal,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartupDiagnostics {
+    pub boot_id: Option<String>,
+    pub instance_id: Option<u64>,
+    pub capture: StartupCaptureStatus,
+    pub fence_scope: CaptureFenceScope,
+    /// Configured associations, not verified profile identifiers or file paths.
+    pub unavailable_profiles: Vec<String>,
 }

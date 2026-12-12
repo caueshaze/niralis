@@ -140,3 +140,8 @@ fn reports_logind_snapshot_failure_without_claiming_worker_path_is_invalid() {
     );
     assert!(matches!(error, NiralisdError::LogindSeatSnapshotUnavailable));
 }
+
+#[test]
+fn d2_invalid_recovery_is_not_a_worker_path_error() {
+    assert!(matches!(map_worker_launcher_error(niralis_session::SessionError::PersistentRecoveryInvalid, Path::new("/unused")), NiralisdError::PersistentRecoveryInvalid));
+}

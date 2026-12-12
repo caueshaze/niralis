@@ -12,7 +12,7 @@ use niralis_protocol::{
 };
 use niralis_session::{
     RecoveryAdminEnvelope, RecoveryAdminRequest, RecoveryAdminResponse,
-    MAX_RECOVERY_ADMIN_PACKET_BYTES, RECOVERY_ADMIN_PROTOCOL_VERSION, PROFILE_RECOVERY_PROTOCOL_VERSION,
+    MAX_RECOVERY_ADMIN_PACKET_BYTES,
 };
 use thiserror::Error;
 
@@ -49,6 +49,7 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum RecoveryCommand {
+    QueryStartup { #[arg(long)] json: bool },
     QueryProfile {
         #[arg(long)] seat: String,
         #[arg(long)] lifecycle: String,
@@ -114,6 +115,7 @@ fn run() -> Result<(), CliError> {
             return Err(CliError::RecoveryRequiresRoot);
         }
         let (request, json) = match command {
+            RecoveryCommand::QueryStartup { json } => (RecoveryAdminRequest::QueryStartup, json),
             RecoveryCommand::QueryProfile { seat, lifecycle, attempt, generation, json } => (
                 RecoveryAdminRequest::QueryProfile { binding: niralis_session::profile_supervisor_candidate::AttemptBinding { seat, lifecycle, attempt, generation } }, json
             ),

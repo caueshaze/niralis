@@ -4,6 +4,7 @@ fn print_recovery_response(response: &RecoveryAdminResponse, json: bool) -> Resu
         return Ok(());
     }
     match response {
+        RecoveryAdminResponse::Startup(status) => println!("{}", serde_json::to_string_pretty(status)?),
         RecoveryAdminResponse::ProfileRetention { outcome } => {
             println!("profile retention: {outcome:?}; this does not authorize seat release");
         }
