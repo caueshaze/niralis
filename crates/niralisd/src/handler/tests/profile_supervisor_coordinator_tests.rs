@@ -11,7 +11,7 @@ use niralis_session::AttemptCancelIdentity;
 
 use crate::profile_supervisor::{FinishOutcome, ProfileSupervisorCoordinator};
 
-fn binding(attempt: u64) -> AttemptBinding {
+pub(super) fn binding(attempt: u64) -> AttemptBinding {
     AttemptBinding {
         seat: "seat0".into(),
         lifecycle: format!("coordinator-s4-{attempt}"),
@@ -20,13 +20,13 @@ fn binding(attempt: u64) -> AttemptBinding {
     }
 }
 
-fn proof(attempt: u64) -> ProfileRollbackDisposalProof {
+pub(super) fn proof(attempt: u64) -> ProfileRollbackDisposalProof {
     ProfileRollbackDisposalProof::pre_capture_untainted(
         AttemptCancelIdentity::new(1, attempt).unwrap(),
     )
 }
 
-fn coordinator() -> (ProfileSupervisorCoordinator, u32) {
+pub(super) fn coordinator() -> (ProfileSupervisorCoordinator, u32) {
     let exe = PathBuf::from(std::env::var("NIRALIS_I1C_FIXTURE_BIN").expect("fixture binary path"));
     let unbound = prestart_fixture(&exe).unwrap();
     let pid = unbound.pid().unwrap();
@@ -36,7 +36,11 @@ fn coordinator() -> (ProfileSupervisorCoordinator, u32) {
     )
 }
 
-fn rollback_clean(coordinator: &ProfileSupervisorCoordinator, b: &AttemptBinding, released: bool) {
+pub(super) fn rollback_clean(
+    coordinator: &ProfileSupervisorCoordinator,
+    b: &AttemptBinding,
+    released: bool,
+) {
     assert!(coordinator.request_authority(b).is_some());
     assert!(coordinator.complete_authority(b, Outcome::Reserved));
     let request = coordinator
@@ -46,7 +50,7 @@ fn rollback_clean(coordinator: &ProfileSupervisorCoordinator, b: &AttemptBinding
     assert!(coordinator.complete_rollback(b, released));
 }
 
-fn wait_dead(pid: u32) {
+pub(super) fn wait_dead(pid: u32) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     while unsafe { libc::kill(pid as i32, 0) } == 0 && std::time::Instant::now() < deadline {
         std::thread::yield_now();
