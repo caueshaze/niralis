@@ -46,6 +46,7 @@ include!("launcher/launch_protocol.rs");
 include!("launcher/launch_completion.rs");
 include!("launcher/launch_preparation.rs");
 include!("launcher/launch_admission.rs");
+include!("launcher/launch_spawn_transaction.rs");
 include!("launcher/interface_tests_helpers.rs");
 #[cfg(test)]
 include!("launcher/launcher_cancellation_tests.rs");
