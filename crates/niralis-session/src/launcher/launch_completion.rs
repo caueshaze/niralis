@@ -181,7 +181,7 @@ impl WorkerSessionLauncher {
             requires_profile_capability,
             requires_pending_lifecycle,
         )?;
-        let connection_binding = match &request {
+        let mut connection_binding = match &request {
             WorkerRequest::PamSession(request) => request.connection.clone(),
             WorkerRequest::PrepareSession { .. } => None,
         };
@@ -195,48 +195,13 @@ impl WorkerSessionLauncher {
             let _ = cancel.ensure_pre_admission();
             return Err(SessionError::LoginCancelled);
         }
-        let mut attempt = match WorkerAttempt::spawn(
-            &self.worker_path,
-            &self.worker_environment,
+        let mut attempt = self.spawn_launch_attempt(
             request,
-            #[cfg(any(
-                test,
-                feature = "integration-test-control",
-                feature = "supervisor-test-fixtures"
-            ))]
-            self.fixture_supervisor_transport,
-            #[cfg(not(any(
-                test,
-                feature = "integration-test-control",
-                feature = "supervisor-test-fixtures"
-            )))]
-            false,
-        ) {
-            Ok(attempt) => attempt,
-            Err(spawn_err) => {
-                if requires_pending_lifecycle {
-                    let _ = cancel.complete_spawn(spawn_op, false, None);
-                    let cancelled = cancel.is_cancellation_requested();
-                    let outcome = rollback_reserved_seat(&mut seat_reservation, &cancel, cancelled);
-                    return Err(if cancelled {
-                        map_cancel_recovery_error(outcome)
-                    } else if matches!(outcome, crate::RecoveryOutcome::Indeterminate) {
-                        SessionError::WorkerRecoveryIncomplete
-                    } else {
-                        spawn_err
-                    });
-                }
-                let _ = cancel.complete_operation(spawn_op, false);
-                return Err(
-                    if cancel.phase() == crate::AttemptCancelPhase::RecoveryCompleted {
-                        SessionError::LoginCancelled
-                    } else {
-                        let _ = cancel.fail_without_cancel(crate::RecoveryOutcome::Failed);
-                        spawn_err
-                    },
-                );
-            }
-        };
+            spawn_op,
+            &mut seat_reservation,
+            &cancel,
+            requires_pending_lifecycle,
+        )?;
         let abort_hook = attempt.abort_hook();
         let spawn_result = if requires_pending_lifecycle {
             cancel.complete_spawn(spawn_op, true, Some(abort_hook))
@@ -267,90 +232,17 @@ impl WorkerSessionLauncher {
             Ok(_) => {}
         }
         let worker_pid = attempt.child_id();
-        let mut transaction = if requires_pending_lifecycle {
-            let lease = seat_reservation
-                .as_mut()
-                .expect("PAM launch seat reservation")
-                .0
-                .lease
-                .take()
-                .expect("seat reservation owns admission lease");
-            let identity = connection_binding
-                .map(|binding| {
-                    login_transaction::GreeterConnectionIdentity::from_binding(
-                        binding,
-                        worker_id.clone(),
-                    )
-                })
-                .unwrap_or_else(|| {
-                    login_transaction::GreeterConnectionIdentity::private(worker_id.clone())
-                });
-            let tx = login_transaction::LoginTransaction::from_admission(
-                lease,
-                identity,
-                expected.session.id.clone(),
-                deadline,
-            );
-            let backend = match tx.attach_backend(
-                login_transaction::UnboundLocalLoginBackend::private(),
-                login_transaction::ValidatedWorkerChannel::private(worker_id.clone(), worker_pid),
-            ) {
-                Ok(backend) => backend,
-                Err(error) => {
-                    let (error, mut transaction) = *error;
-                    if let Ok(lease) = transaction.take_lease() {
-                        assign_seat_reservation_lease(&mut seat_reservation, lease);
-                    }
-                    let cancelled = cancel.is_cancellation_requested();
-                    let cancel_err = abort_spawned_reserved_attempt(
-                        &mut attempt,
-                        &mut seat_reservation,
-                        &cancel,
-                        cancelled,
-                    );
-                    return Err(if cancelled { cancel_err } else { error });
-                }
-            };
-            let authenticated = match backend.authentication() {
-                Ok(permit) => permit.authenticated(),
-                Err(error) => {
-                    let (error, mut backend) = *error;
-                    if let Ok(lease) = backend.take_lease() {
-                        assign_seat_reservation_lease(&mut seat_reservation, lease);
-                    }
-                    let cancelled = cancel.is_cancellation_requested();
-                    let cancel_err = abort_spawned_reserved_attempt(
-                        &mut attempt,
-                        &mut seat_reservation,
-                        &cancel,
-                        cancelled,
-                    );
-                    return Err(if cancelled { cancel_err } else { error });
-                }
-            };
-            let prepared = authenticated.prepare();
-            if !prepared.validate_expected(&worker_id, &expected.session.id) {
-                let error = if prepared.persistence_failed() {
-                    SessionError::PersistentRecoveryUnavailable
-                } else {
-                    SessionError::WorkerProtocolFailed
-                };
-                if let Ok((_, lease)) = prepared.take_admission_lease() {
-                    assign_seat_reservation_lease(&mut seat_reservation, lease);
-                }
-                let cancelled = cancel.is_cancellation_requested();
-                let cancel_err = abort_spawned_reserved_attempt(
-                    &mut attempt,
-                    &mut seat_reservation,
-                    &cancel,
-                    cancelled,
-                );
-                return Err(if cancelled { cancel_err } else { error });
-            }
-            Some(prepared)
-        } else {
-            None
-        };
+        let mut transaction = build_login_transaction(
+            &mut attempt,
+            &mut seat_reservation,
+            &mut connection_binding,
+            &cancel,
+            worker_pid,
+            &worker_id,
+            &expected,
+            deadline,
+            requires_pending_lifecycle,
+        )?;
         let mut pending_guard = if requires_pending_lifecycle {
             let pending_op = crate::next_cancel_operation_id();
             if cancel.begin_operation(pending_op).is_err() {
