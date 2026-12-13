@@ -107,34 +107,15 @@ impl WorkerSessionLauncher {
             requires_pending_lifecycle,
         )?;
         let abort_hook = attempt.abort_hook();
-        let spawn_result = if requires_pending_lifecycle {
-            cancel.complete_spawn(spawn_op, true, Some(abort_hook))
-        } else {
-            cancel.complete_operation(spawn_op, false).map(|()| {
-                if cancel.is_cancellation_requested() {
-                    let _ = cancel.begin_recovery();
-                    crate::AttemptCancelPhase::RecoveryInFlight
-                } else {
-                    crate::AttemptCancelPhase::PreAdmission
-                }
-            })
-        };
-        match spawn_result {
-            Ok(crate::AttemptCancelPhase::RecoveryInFlight)
-            | Ok(crate::AttemptCancelPhase::RecoveryCompleted)
-            | Err(_) => {
-                if requires_pending_lifecycle {
-                    return Err(abort_spawned_reserved_attempt(
-                        &mut attempt,
-                        &mut seat_reservation,
-                        &cancel,
-                        true,
-                    ));
-                }
-                return Err(abort_non_started_attempt(&mut attempt, &mut None, &mut None, &cancel));
-            }
-            Ok(_) => {}
-        }
+        let abort_hook = self.complete_spawn_attempt(
+            &mut attempt,
+            &mut seat_reservation,
+            &cancel,
+            spawn_op,
+            requires_pending_lifecycle,
+            abort_hook,
+        )?;
+        let _ = &abort_hook;
         let worker_pid = attempt.child_id();
         let mut transaction = build_login_transaction(
             &mut attempt,
