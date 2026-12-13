@@ -46,21 +46,13 @@ impl WorkerSessionLauncher {
             requires_pending_lifecycle,
             requires_profile_capability,
         )?;
-        let deadline = Instant::now() + self.timeout;
-        let transaction_generation = seat_reservation
-            .as_ref()
-            .and_then(|guard| guard.0.lease.as_ref())
-            .map_or(0, |lease| lease.generation());
-        let transaction_attempt_id = seat_reservation
-            .as_ref()
-            .and_then(|guard| guard.0.lease.as_ref())
-            .map_or(0, |lease| lease.attempt_id());
-        #[cfg(feature = "supervisor-test-fixtures")]
-        let allow_fixture_direct_probe = self.fixture_allow_direct_probe_capability;
-        #[cfg(not(feature = "supervisor-test-fixtures"))]
-        let allow_fixture_direct_probe = false;
-        let allow_owned_profile =
-            allow_fixture_direct_probe || (has_profile_handoff && cancel.has_any_owner_selection());
+        let (
+            deadline,
+            transaction_generation,
+            transaction_attempt_id,
+            allow_owned_profile,
+            allow_fixture_direct_probe,
+        ) = self.prepare_transaction_context(&seat_reservation, &cancel, has_profile_handoff);
         let mut owned_capture = self.prepare_pam_launch_plan(
             &mut request,
             &mut seat_reservation,
@@ -74,20 +66,12 @@ impl WorkerSessionLauncher {
             requires_profile_capability,
             requires_pending_lifecycle,
         )?;
-        let mut connection_binding = match &request {
-            WorkerRequest::PamSession(request) => request.connection.clone(),
-            WorkerRequest::PrepareSession { .. } => None,
-        };
-        let spawn_op = crate::next_cancel_operation_id();
-        if requires_pending_lifecycle {
-            if cancel.begin_spawn(spawn_op).is_err() {
-                let outcome = rollback_reserved_seat(&mut seat_reservation, &cancel, true);
-                return Err(map_cancel_recovery_error(outcome));
-            }
-        } else if cancel.begin_operation(spawn_op).is_err() {
-            let _ = cancel.ensure_pre_admission();
-            return Err(SessionError::LoginCancelled);
-        }
+        let (mut connection_binding, spawn_op) = self.begin_spawn_operation(
+            &request,
+            &mut seat_reservation,
+            &cancel,
+            requires_pending_lifecycle,
+        )?;
         let mut attempt = self.spawn_launch_attempt(
             request,
             spawn_op,

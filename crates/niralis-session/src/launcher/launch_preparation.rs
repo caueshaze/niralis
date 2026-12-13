@@ -1,4 +1,34 @@
 impl WorkerSessionLauncher {
+    fn prepare_transaction_context(
+        &self,
+        seat_reservation: &Option<(SeatReservationGuard,)>,
+        cancel: &crate::AttemptCancelState,
+        has_profile_handoff: bool,
+    ) -> (Instant, u64, u64, bool, bool) {
+        let deadline = Instant::now() + self.timeout;
+        let transaction_generation = seat_reservation
+            .as_ref()
+            .and_then(|guard| guard.0.lease.as_ref())
+            .map_or(0, |lease| lease.generation());
+        let transaction_attempt_id = seat_reservation
+            .as_ref()
+            .and_then(|guard| guard.0.lease.as_ref())
+            .map_or(0, |lease| lease.attempt_id());
+        #[cfg(feature = "supervisor-test-fixtures")]
+        let allow_fixture_direct_probe = self.fixture_allow_direct_probe_capability;
+        #[cfg(not(feature = "supervisor-test-fixtures"))]
+        let allow_fixture_direct_probe = false;
+        let allow_owned_profile =
+            allow_fixture_direct_probe || (has_profile_handoff && cancel.has_any_owner_selection());
+        (
+            deadline,
+            transaction_generation,
+            transaction_attempt_id,
+            allow_owned_profile,
+            allow_fixture_direct_probe,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn prepare_pam_launch_plan(
         &self,
