@@ -386,7 +386,7 @@ impl WorkerSessionLauncher {
                         .as_mut()
                         .expect("PAM launch owns pending login transaction")
                         .take_transaction();
-                    match self.supervisor.register_outcome(
+                    let runtime_id = self.register_commit_outcome(
                         cancel.remote_executable_unconfirmed(),
                         #[cfg(feature = "supervisor-test-fixtures")]
                         self.worker_environment.iter().any(|(key, value)| key == "NIRALIS_TEST_DROP_REGISTER_REPLY" && value == "1"),
@@ -416,45 +416,14 @@ impl WorkerSessionLauncher {
                         registration_nonce,
                         registered_control_path,
                         control_dir,
-                    ) {
-                        SupervisorCallOutcome::Completed(runtime_id) => {
-                            pending_guard.take();
-                            attempt.retain_by_supervisor();
-                            #[cfg(feature = "supervisor-test-fixtures")]
-                            let completion = if using_owned_capture {
-                                cancel.complete_owned_probe_commit()
-                            } else if requires_profile_capability && allow_fixture_direct_probe {
-                                cancel.complete_fixture_probe_commit()
-                            } else {
-                                cancel.complete_commit()
-                            };
-                            #[cfg(not(feature = "supervisor-test-fixtures"))]
-                            let completion = if using_owned_capture {
-                                cancel.complete_owned_probe_commit()
-                            } else {
-                                cancel.complete_commit()
-                            };
-                            if completion.is_err() {
-                                return Err(SessionError::WorkerRecoveryIncomplete);
-                            }
-                            #[cfg(feature = "supervisor-test-fixtures")]
-                            fire_cancel_hook(&self.test_cancel_hooks.post_registration);
-                            return Ok((expected, runtime_id));
-                        }
-                        SupervisorCallOutcome::Failed(error) => {
-                            pending_guard.take();
-                            kill_and_finish_attempt(&mut attempt);
-                            let uncertain = cancel.remote_executable_unconfirmed();
-                            let _ = cancel.fail_commit(crate::RecoveryOutcome::Failed);
-                            return Err(if uncertain { SessionError::WorkerRecoveryIncomplete } else { error });
-                        }
-                        SupervisorCallOutcome::Indeterminate => {
-                            pending_guard.take();
-                            kill_and_finish_attempt(&mut attempt);
-                            let _ = cancel.fail_commit(crate::RecoveryOutcome::Indeterminate);
-                            return Err(SessionError::WorkerRecoveryIncomplete);
-                        }
-                    }
+                        &mut attempt,
+                        &mut pending_guard,
+                        &cancel,
+                        using_owned_capture,
+                        requires_profile_capability,
+                        allow_fixture_direct_probe,
+                    )?;
+                    return Ok((expected, runtime_id));
                 }
             }
         }
