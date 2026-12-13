@@ -50,6 +50,7 @@ include!("launcher/launch_spawn_transaction.rs");
 include!("launcher/launch_pending.rs");
 include!("launcher/launch_validation.rs");
 include!("launcher/launch_commit.rs");
+include!("launcher/launch_entry.rs");
 include!("launcher/interface_tests_helpers.rs");
 #[cfg(test)]
 include!("launcher/launcher_cancellation_tests.rs");
