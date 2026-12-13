@@ -1,14 +1,3 @@
-fn assign_seat_reservation_lease(
-    seat_reservation: &mut Option<(SeatReservationGuard,)>,
-    lease: supervisor_loop::admission::AdmissionLease,
-) {
-    seat_reservation
-        .as_mut()
-        .expect("PAM launch seat reservation")
-        .0
-        .lease = Some(lease);
-}
-
 impl WorkerSessionLauncher {
 
     #[allow(clippy::too_many_arguments)]
@@ -17,7 +6,7 @@ impl WorkerSessionLauncher {
         mut request: WorkerRequest,
         expected: StartedSession,
         install_control: bool,
-        conversation: Option<std::sync::Arc<dyn crate::PamConversationTransport>>,
+        mut conversation: Option<std::sync::Arc<dyn crate::PamConversationTransport>>,
         attempt_id_hint: u64,
         mut external_cancel: Option<crate::AttemptCancelState>,
         mut profile_handoff: Option<
@@ -138,84 +127,21 @@ impl WorkerSessionLauncher {
             worker_pid,
             requires_pending_lifecycle,
         )?;
-        if cancel.is_cancellation_requested() {
-            return Err(abort_non_started_attempt(
-                &mut attempt,
-                &mut pending_guard,
-                &mut owned_capture,
-                &cancel,
-            ));
-        }
-        let writer_result = attempt.wait_writer(deadline);
-        if cancel.is_cancellation_requested() {
-            return Err(abort_non_started_attempt(
-                &mut attempt,
-                &mut pending_guard,
-                &mut owned_capture,
-                &cancel,
-            ));
-        }
-        if requires_profile_capability && !allow_fixture_direct_probe && owned_capture.is_none() {
-            // Unowned profile execution stays fail-closed here: abort the
-            // unstarted attempt cleanly and roll back without sending an FD.
-            drop(owned_capture.take());
-            let cancelled = cancel.is_cancellation_requested();
-            let (outcome, recovery) = abort_attempt_and_rollback_pending(
-                &mut attempt,
-                &mut pending_guard,
-                &mut owned_capture,
-                &cancel,
-                cancelled,
-            );
-            if outcome != crate::RecoveryOutcome::Completed || recovery.is_err() {
-                return Err(SessionError::WorkerRecoveryIncomplete);
-            }
-            return Err(if writer_result.is_err() {
-                SessionError::WorkerIoFailed
-            } else {
-                SessionError::WorkerRecoveryIncomplete
-            });
-        }
-        let (response_result, phase) = match self.wait_launch_response(
+        let (writer_result, response_result, phase) = self.await_pending_response(
             &mut attempt,
+            &mut pending_guard,
+            &mut owned_capture,
+            &cancel,
             deadline,
-            worker_id.clone(),
+            &worker_id,
             worker_pid,
             &requested_seat,
             transaction_generation,
             transaction_attempt_id,
-            conversation,
-            &cancel,
+            &mut conversation,
+            requires_profile_capability,
             allow_fixture_direct_probe,
-            &mut owned_capture,
-            &mut pending_guard,
-        ) {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                let cancelled = cancel.is_cancellation_requested()
-                    || matches!(error, SessionError::LoginCancelled);
-                let pending_was_some = pending_guard.is_some();
-                let (outcome, recovery) = abort_attempt_and_rollback_pending(
-                    &mut attempt,
-                    &mut pending_guard,
-                    &mut owned_capture,
-                    &cancel,
-                    cancelled,
-                );
-                if pending_was_some {
-                    return Err(if cancelled {
-                        map_cancel_recovery_error(outcome)
-                    } else if recovery.is_err()
-                        || matches!(outcome, crate::RecoveryOutcome::Indeterminate)
-                    {
-                        SessionError::WorkerRecoveryIncomplete
-                    } else {
-                        error
-                    });
-                }
-                return Err(error);
-            }
-        };
+        )?;
         let started_response = response_result
             .as_ref()
             .ok()

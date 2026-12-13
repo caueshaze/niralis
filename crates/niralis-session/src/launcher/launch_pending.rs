@@ -1,3 +1,20 @@
+fn assign_seat_reservation_lease(
+    seat_reservation: &mut Option<(SeatReservationGuard,)>,
+    lease: supervisor_loop::admission::AdmissionLease,
+) {
+    seat_reservation
+        .as_mut()
+        .expect("PAM launch seat reservation")
+        .0
+        .lease = Some(lease);
+}
+
+type PendingResponseBindings = (
+    Result<(), SessionError>,
+    Result<crate::WorkerEnvelope<WorkerResponse>, SessionError>,
+    PendingLaunchPhase,
+);
+
 impl WorkerSessionLauncher {
     #[allow(clippy::too_many_arguments)]
     fn register_pending_launch(
@@ -107,5 +124,103 @@ impl WorkerSessionLauncher {
         } else {
             None
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn await_pending_response(
+        &self,
+        attempt: &mut WorkerAttempt,
+        pending_guard: &mut Option<PendingSupervisorGuard>,
+        owned_capture: &mut Option<crate::i1c_owner::OwnedCapture>,
+        cancel: &crate::AttemptCancelState,
+        deadline: Instant,
+        worker_id: &str,
+        worker_pid: u32,
+        requested_seat: &str,
+        transaction_generation: u64,
+        transaction_attempt_id: u64,
+        conversation: &mut Option<std::sync::Arc<dyn crate::PamConversationTransport>>,
+        requires_profile_capability: bool,
+        allow_fixture_direct_probe: bool,
+    ) -> Result<PendingResponseBindings, SessionError> {
+        if cancel.is_cancellation_requested() {
+            return Err(abort_non_started_attempt(
+                attempt,
+                pending_guard,
+                owned_capture,
+                cancel,
+            ));
+        }
+        let writer_result = attempt.wait_writer(deadline);
+        if cancel.is_cancellation_requested() {
+            return Err(abort_non_started_attempt(
+                attempt,
+                pending_guard,
+                owned_capture,
+                cancel,
+            ));
+        }
+        if requires_profile_capability && !allow_fixture_direct_probe && owned_capture.is_none() {
+            // Unowned profile execution stays fail-closed here: abort the
+            // unstarted attempt cleanly and roll back without sending an FD.
+            drop(owned_capture.take());
+            let cancelled = cancel.is_cancellation_requested();
+            let (outcome, recovery) = abort_attempt_and_rollback_pending(
+                attempt,
+                pending_guard,
+                owned_capture,
+                cancel,
+                cancelled,
+            );
+            if outcome != crate::RecoveryOutcome::Completed || recovery.is_err() {
+                return Err(SessionError::WorkerRecoveryIncomplete);
+            }
+            return Err(if writer_result.is_err() {
+                SessionError::WorkerIoFailed
+            } else {
+                SessionError::WorkerRecoveryIncomplete
+            });
+        }
+        let (response_result, phase) = match self.wait_launch_response(
+            attempt,
+            deadline,
+            worker_id.to_owned(),
+            worker_pid,
+            requested_seat,
+            transaction_generation,
+            transaction_attempt_id,
+            conversation.take(),
+            cancel,
+            allow_fixture_direct_probe,
+            owned_capture,
+            pending_guard,
+        ) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let cancelled = cancel.is_cancellation_requested()
+                    || matches!(error, SessionError::LoginCancelled);
+                let pending_was_some = pending_guard.is_some();
+                let (outcome, recovery) = abort_attempt_and_rollback_pending(
+                    attempt,
+                    pending_guard,
+                    owned_capture,
+                    cancel,
+                    cancelled,
+                );
+                if pending_was_some {
+                    return Err(if cancelled {
+                        map_cancel_recovery_error(outcome)
+                    } else if recovery.is_err()
+                        || matches!(outcome, crate::RecoveryOutcome::Indeterminate)
+                    {
+                        SessionError::WorkerRecoveryIncomplete
+                    } else {
+                        error
+                    });
+                }
+                return Err(error);
+            }
+        };
+        Ok((writer_result, response_result, phase))
     }
 }
