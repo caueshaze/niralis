@@ -31,7 +31,6 @@ fn authored_rust_source_files_stay_small_and_module_scoped() {
         .filter(|path| !path.ends_with("/supervisor_loop/admission_tests.rs"))
         .filter(|path| !path.ends_with("/launcher/login_transaction.rs"))
         .filter(|path| !path.ends_with("/launcher/public_api.rs"))
-        .filter(|path| !path.ends_with("/launcher/launch_completion.rs"))
         .filter(|path| !path.ends_with("/src/tests.rs"))
         .filter_map(|relative| {
             let path = root.join(relative);
