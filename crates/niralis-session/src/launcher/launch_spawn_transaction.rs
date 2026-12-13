@@ -1,4 +1,28 @@
 impl WorkerSessionLauncher {
+    fn begin_spawn_operation(
+        &self,
+        request: &WorkerRequest,
+        seat_reservation: &mut Option<(SeatReservationGuard,)>,
+        cancel: &crate::AttemptCancelState,
+        requires_pending_lifecycle: bool,
+    ) -> Result<(Option<crate::LoginRequestBinding>, u64), SessionError> {
+        let connection_binding = match request {
+            WorkerRequest::PamSession(request) => request.connection.clone(),
+            WorkerRequest::PrepareSession { .. } => None,
+        };
+        let spawn_op = crate::next_cancel_operation_id();
+        if requires_pending_lifecycle {
+            if cancel.begin_spawn(spawn_op).is_err() {
+                let outcome = rollback_reserved_seat(seat_reservation, cancel, true);
+                return Err(map_cancel_recovery_error(outcome));
+            }
+        } else if cancel.begin_operation(spawn_op).is_err() {
+            let _ = cancel.ensure_pre_admission();
+            return Err(SessionError::LoginCancelled);
+        }
+        Ok((connection_binding, spawn_op))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn spawn_launch_attempt(
         &self,
