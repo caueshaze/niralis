@@ -73,14 +73,30 @@ fn pam_reconnect_path_never_reuses_old_conversation() {
 #[test]
 fn pam_success_consumes_authority_before_commit() {
     let transaction = source("crates/niralis-session/src/launcher/login_transaction.rs");
+    let commit = source("crates/niralis-session/src/launcher/launch_commit.rs");
     let completion = source("crates/niralis-session/src/launcher/launch_completion.rs");
     assert!(transaction.contains("consume_authenticated_conversation"));
-    assert!(completion.contains("consume_authenticated_conversation()?"));
+    assert!(commit.contains("fn consume_pending_conversation("));
+    assert!(commit.contains("consume_authenticated_conversation()?"));
+    assert!(!completion.contains("consume_authenticated_conversation()?"));
+    let method_start = commit
+        .find("fn begin_commit_and_consume_pending(")
+        .expect("commit method must exist in launch_commit.rs");
+    let after_start = &commit[method_start + 1..];
+    let body_end = after_start
+        .find("\n    fn ")
+        .map(|offset| method_start + 1 + offset)
+        .unwrap_or(commit.len());
+    let body = &commit[method_start..body_end];
+    let call = body
+        .find("consume_pending_conversation(pending_guard)")
+        .expect("commit method must call the consume helper");
+    let finish = body
+        .find("attempt.finish();")
+        .expect("commit method must finish the attempt");
     assert!(
-        completion
-            .find("consume_authenticated_conversation()?")
-            .unwrap()
-            < completion.find("attempt.finish();").unwrap()
+        call < finish,
+        "consume helper must be called before attempt.finish() in begin_commit_and_consume_pending"
     );
 }
 
