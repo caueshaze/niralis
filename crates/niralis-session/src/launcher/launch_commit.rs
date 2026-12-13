@@ -65,4 +65,119 @@ impl WorkerSessionLauncher {
         attempt.finish();
         Ok(using_owned_capture)
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn register_commit_outcome(
+        &self,
+        capability_unconfirmed: bool,
+        #[cfg(feature = "supervisor-test-fixtures")]
+        fixture_drop_reply: bool,
+        #[cfg(feature = "supervisor-test-fixtures")]
+        fixture_mismatch_registration: bool,
+        admission_transaction: login_transaction::PendingLaunchTransaction,
+        child: Arc<Mutex<Child>>,
+        supervisor_channel: UnixStream,
+        #[cfg(any(
+            test,
+            feature = "integration-test-control",
+            feature = "supervisor-test-fixtures"
+        ))]
+        fixture_supervisor_transport: Option<worker_attempt::FixtureSupervisorTransportHandle>,
+        #[cfg(any(
+            test,
+            feature = "integration-test-control",
+            feature = "supervisor-test-fixtures"
+        ))]
+        fixture_inherited_supervisor_control: bool,
+        session: StartedSession,
+        session_pid: u32,
+        session_pgid: u32,
+        worker_id: String,
+        logind_session_id: crate::LogindSessionId,
+        payload_scope: crate::PayloadScopeIdentity,
+        registration_nonce: String,
+        control_path: PathBuf,
+        control_dir: TempDir,
+        attempt: &mut WorkerAttempt,
+        pending_guard: &mut Option<PendingSupervisorGuard>,
+        cancel: &crate::AttemptCancelState,
+        using_owned_capture: bool,
+        _requires_profile_capability: bool,
+        _allow_fixture_direct_probe: bool,
+    ) -> Result<RuntimeSessionId, SessionError> {
+        let outcome = self.supervisor.register_outcome(
+            capability_unconfirmed,
+            #[cfg(feature = "supervisor-test-fixtures")]
+            fixture_drop_reply,
+            #[cfg(feature = "supervisor-test-fixtures")]
+            fixture_mismatch_registration,
+            admission_transaction,
+            child,
+            supervisor_channel,
+            #[cfg(any(
+                test,
+                feature = "integration-test-control",
+                feature = "supervisor-test-fixtures"
+            ))]
+            fixture_supervisor_transport,
+            #[cfg(any(
+                test,
+                feature = "integration-test-control",
+                feature = "supervisor-test-fixtures"
+            ))]
+            fixture_inherited_supervisor_control,
+            session,
+            session_pid,
+            session_pgid,
+            worker_id,
+            logind_session_id,
+            payload_scope,
+            registration_nonce,
+            control_path,
+            control_dir,
+        );
+        match outcome {
+            SupervisorCallOutcome::Completed(runtime_id) => {
+                pending_guard.take();
+                attempt.retain_by_supervisor();
+                #[cfg(feature = "supervisor-test-fixtures")]
+                let completion = if using_owned_capture {
+                    cancel.complete_owned_probe_commit()
+                } else if _requires_profile_capability && _allow_fixture_direct_probe {
+                    cancel.complete_fixture_probe_commit()
+                } else {
+                    cancel.complete_commit()
+                };
+                #[cfg(not(feature = "supervisor-test-fixtures"))]
+                let completion = if using_owned_capture {
+                    cancel.complete_owned_probe_commit()
+                } else {
+                    cancel.complete_commit()
+                };
+                if completion.is_err() {
+                    return Err(SessionError::WorkerRecoveryIncomplete);
+                }
+                #[cfg(feature = "supervisor-test-fixtures")]
+                fire_cancel_hook(&self.test_cancel_hooks.post_registration);
+                Ok(runtime_id)
+            }
+            SupervisorCallOutcome::Failed(error) => {
+                pending_guard.take();
+                kill_and_finish_attempt(attempt);
+                let uncertain = cancel.remote_executable_unconfirmed();
+                let _ = cancel.fail_commit(crate::RecoveryOutcome::Failed);
+                Err(if uncertain {
+                    SessionError::WorkerRecoveryIncomplete
+                } else {
+                    error
+                })
+            }
+            SupervisorCallOutcome::Indeterminate => {
+                pending_guard.take();
+                kill_and_finish_attempt(attempt);
+                let _ = cancel.fail_commit(crate::RecoveryOutcome::Indeterminate);
+                Err(SessionError::WorkerRecoveryIncomplete)
+            }
+        }
+    }
 }
