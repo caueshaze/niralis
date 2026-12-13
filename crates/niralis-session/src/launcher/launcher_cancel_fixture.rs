@@ -38,6 +38,24 @@ fn cancel_worker_fixture_entrypoint() {
     let crate::WorkerRequest::PamSession(pam_req) = env.message else {
         std::process::exit(1);
     };
+    if scenario == "divergent_version" {
+        let mut tx = *pam_req.transaction.clone();
+        tx.stage = "preparing".into();
+        let envelope = crate::WorkerEnvelope {
+            version: crate::WORKER_PROTOCOL_VERSION + 1,
+            message: crate::WorkerResponse::Preparing {
+                worker_id: pam_req.worker_id.clone(),
+                transaction: tx,
+            },
+        };
+        let payload = serde_json::to_vec(&envelope).expect("divergent envelope");
+        let _ = stdout.write_all(&payload);
+        let _ = stdout.write_all(b"\n");
+        let _ = stdout.flush();
+        let _ = writeln!(ctl, "divergent_sent {pid}");
+        std::process::exit(0);
+    }
+
     let mut tx = *pam_req.transaction.clone();
     tx.stage = "preparing".into();
     let _ = crate::write_envelope(
@@ -112,16 +130,31 @@ fn cancel_worker_fixture_entrypoint() {
         crate::WorkerControlRequest::PayloadScopeRegistered { .. }
     ));
 
-    if scenario == "payload_started_hold" || scenario == "complete_normal" {
+    if scenario == "payload_started_hold"
+        || scenario == "complete_normal"
+        || scenario == "started_session_mismatch"
+    {
         let mut started_tx = *pam_req.transaction;
         started_tx.stage = "started".into();
+        let started_session = if scenario == "started_session_mismatch" {
+            StartedSession {
+                username: pam_req.request.username.clone(),
+                session: SessionInfo {
+                    id: "other".into(),
+                    name: "Other".into(),
+                    kind: pam_req.request.session.kind,
+                },
+            }
+        } else {
+            StartedSession {
+                username: pam_req.request.username,
+                session: pam_req.request.session,
+            }
+        };
         let _ = crate::write_envelope(
             &mut stdout,
             crate::WorkerResponse::Started {
-                session: StartedSession {
-                    username: pam_req.request.username,
-                    session: pam_req.request.session,
-                },
+                session: started_session,
                 session_pid: pid,
                 session_pgid: pid,
                 fixture_version: 3,
