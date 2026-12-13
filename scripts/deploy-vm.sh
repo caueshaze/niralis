@@ -47,7 +47,7 @@ if "$trusted_profile"; then
     for artifact in niralis-capability-owner niralis-profile-supervisor; do
         [[ -x "target/release/$artifact" ]] || die "missing artifact: target/release/$artifact"
     done
-    [[ -f "$candidate_policy" ]] || die "TrustedProfile bundling requires the linked candidate at $candidate_policy (see selinux/i1c-offline/README.md)"
+    [[ -f "$candidate_policy" ]] || die "TrustedProfile bundling requires the linked candidate at $candidate_policy (see selinux/README.md)"
     [[ -f selinux/i1c-offline/candidate.sha256 ]] || die 'missing versioned candidate hash'
     actual_candidate="$(sha256sum "$candidate_policy" | awk '{print $1}')"
     expected_candidate="$(cat selinux/i1c-offline/candidate.sha256)"

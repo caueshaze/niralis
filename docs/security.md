@@ -72,7 +72,7 @@ must be explicitly enabled in a dedicated test environment; no automatic
 restoration of an unrelated previous VT is attempted.
 
 For the supervisor-owned EBUSY quarantine and root-only explicit recovery
-procedure, see [Recovery administration](recovery-administration.md). In
+procedure, see [Recovery administration](../README.md#recovery-administration). In
 particular, an unavailable procfs inspection never becomes proof that a VT is
 free, and recovery does not kill holders or retry automatically.
 

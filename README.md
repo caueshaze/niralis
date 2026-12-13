@@ -5,7 +5,19 @@ authentication and worker-launched graphical sessions (logind/VT). Sessions
 run traditionally by default; an opt-in TrustedProfile path (capability
 owner + profile supervisor, verified executable handoff) stays disabled
 unless the operator enables it explicitly. See "TrustedProfile staging"
-below and `selinux/i1c-offline/README.md`.
+below and [selinux/README.md](selinux/README.md).
+
+## Documentation
+
+- [docs/security.md](docs/security.md): Niralisd security notes — trust
+  boundaries, launch/PAM/SELinux guarantees and known limitations.
+- [selinux/README.md](selinux/README.md): SELinux policy build/install, the
+  I1.C offline TrustedProfile candidate, its durable reproduction
+  procedure and pinned-input provenance (merged from the former
+  `selinux/i1c-offline/README.md` and `selinux/i1c-offline/PROVENANCE.md`).
+- "Recovery administration" and "Previous-boot reboot validation" below:
+  merged from the former `docs/recovery-administration.md` and
+  `docs/a3-4-3c-reboot-validation.md`.
 
 ## Crates
 
@@ -125,7 +137,7 @@ installer does not modify SELinux at all. Neither mode overwrites
 ```
 
 For the root-only VT quarantine inspection and explicit recovery procedure,
-see [Recovery administration](docs/recovery-administration.md). It is not a
+see [Recovery administration](#recovery-administration) below. It is not a
 normal login-control interface and is unavailable through the greeter socket.
 
 For a fresh development installation with no existing Niralis service or state:
@@ -166,6 +178,150 @@ to set `enabled = true` under `[profile_supervisor]` explicitly (with a
 registered profile); absent that, sessions run traditionally and the gate
 stays closed. Preview any installation without changes or privileges with
 `--dry-run` on both installers.
+
+## Recovery administration
+
+`niralisctl recovery ...` is the root-only control plane used after a
+supervisor recovery reaches the legacy `vt_disallocate_busy` quarantine. It
+is an incident/recovery interface, not a normal login or greeter API, and
+the public greeter socket does not expose these operations. It connects
+only to the local administrative socket
+`/run/niralis/recovery-admin/recovery.sock`; the daemon validates
+`SO_PEERCRED` and accepts recovery administration only from UID 0. The
+administrative protocol is version 2: CLI and daemon must match exactly, a
+v2 daemon rejects v1 requests before dispatch, and a v2 CLI never retries
+using v1. Install daemon and CLI together as one coordinated revision.
+
+Inspect a quarantined record without changing state (seat, record ID and
+sequence are exact inputs; a record is never selected heuristically):
+
+```sh
+sudo find /var/lib/niralis/recovery -maxdepth 1 -type f -name '*.json' -print
+sudo niralisctl recovery inspect-vt --seat seat0 --record-id RECORD_ID
+sudo niralisctl recovery inspect-vt --seat seat0 --record-id RECORD_ID --json
+```
+
+The output includes the durable sequence, operation ledger, original EBUSY
+provenance, and bounded administrative-attempt history. There is no
+startup, timer, background, or holder-disappearance retry. Each explicit
+retry authorizes one exact, identity-bound attempt; it never issues
+`VT_DISALLOCATE` (the legacy command name is retained for protocol
+compatibility; the conservative policy restores terminal context and
+retains the kernel VT structure for reuse):
+
+```sh
+sudo niralisctl recovery retry-vt-disallocate \
+  --seat seat0 \
+  --record-id RECORD_ID \
+  --record-sequence SEQUENCE
+```
+
+Before persisting an intent or restoring terminal state, Niralis
+revalidates same boot, quarantine reason, durable payload cleanup,
+worker/launcher/session absence, systemd/logind authority, VT foreground
+state, target identity, and the recovery boundary. A failed precondition
+is persisted as `Rejected` when appropriate and does not restore state or
+release the seat. A crash after a persisted intent is `Indeterminate`; a
+later command requires the exact `--acknowledge-indeterminate ATTEMPT_ID`.
+`RetryAccepted` means the daemon accepted and durably recorded the attempt;
+it does not mean finalization completed or the seat was released — inspect
+the record for the final operation and seat state. Do not repeat a command
+after `EBUSY`, `Rejected`, or `Indeterminate` merely because time passed;
+inspect the durable result and resolve the external cause first.
+
+Recovery ledgers use format v4 for new records. The current reader accepts
+v1, v2, v3 and v4; reading an older record does not rewrite it. A deliberate
+update that records the `Retained` outcome upgrades a v3 record to v4.
+`Confirmed` keeps its historical meaning (a completed prior ioctl) and is
+not reinterpreted as retention. Invalid and future-version records are
+preserved and cause fail-closed quarantine; historical destructive
+operations are never replayed during ledger loading or update. Downgrade
+is unsupported: do not run an older daemon against a ledger written by a
+newer one.
+
+For legacy `EBUSY` records, the daemon collects bounded, read-only
+provenance: active VT, target major/minor identity, visible holders,
+PID/starttime/UID/FD, optional executable/cgroup metadata, and inspection
+failures, revalidated against PID reuse. `TargetStillForeground`,
+`VisibleUserspaceHolder`, and `MultipleVisibleUserspaceHolders` are
+observed facts. `KernelBusyUnattributed` means inspection completed
+without a visible userspace holder; it does not claim a kernel cause.
+`InspectionUnavailable` is not evidence that no holder exists: the seat
+remains quarantined and a retry is blocked. Niralis never kills a holder,
+closes another process's FD, invokes `TIOCVHANGUP`/`vhangup`, or issues
+`VT_DISALLOCATE`. On a confirmed explicit retry the durable order is
+`AdminIntentPersisted` → VT context restored (descriptor closed, structure
+retained) → `RecoveryFinalizationConfirmed` → `RecordResolved` →
+`RuntimeReleaseConfirmed` → `RecordRemoved` → `SeatFree`. If runtime
+release fails, the record remains durable and the seat remains quarantined.
+The original startup `Failed(errno=16)` is preserved; later administrative
+attempts are recorded separately.
+
+On enforcing hosts the Niralis SELinux policy must be current (see
+[selinux/README.md](selinux/README.md)); install it through the repository
+build, never by generating a local `audit2allow` module. An AVC or
+`InspectionUnavailable` is fail-closed: do not retry until the specific
+denied read-only observation is understood and the checked-in policy has
+been updated. The root-only sacrificial-VT harness is separate from
+production state and compiles Cargo as the normal user before running only
+the precompiled test binary through sudo:
+
+```sh
+./scripts/run-vt-integration-test-root.sh
+```
+
+It refuses an active Niralis daemon/session, payload scope, production
+ledger, unsafe harness/helper, or unavailable VT/procfs, and never runs
+`sudo cargo`.
+
+## Previous-boot reboot validation
+
+The fixture harness validates each durable previous-boot boundary in a
+fresh child process. It uses `NIRALIS_PREVIOUS_BOOT_FAILPOINT` and exits
+with status `86` immediately after the selected durable write; the next
+child opens the same recovery directory and resumes from the journal,
+never reusing coordinator memory. Supported failpoints:
+`before_resolution_intent`, `after_not_replayed`, `after_resolution_intent`,
+`after_historical_resolved`, `after_runtime_release_intent`,
+`after_runtime_release_confirmed`, `before_unlink`,
+`after_unlink_before_receipt`, `after_removal_receipt`, and
+`before_seat_free`. Run it with:
+
+```text
+cargo test -p niralis-session --lib \
+  launcher::recovery::previous_boot_finalization::process_tests::process_restarts_resume_each_previous_boot_failpoint \
+  -- --nocapture
+```
+
+The harness checks that old operations remain `NotReplayed`, sequences do
+not regress, the record remains present until exact removal, a removed
+record is not recreated, and `FreePublished` is the final journal stage.
+Journal/ledger divergence, replaced inodes, abandoned temporary files, and
+duplicate journal candidates are rejected and remain quarantined.
+
+Physical reboot smoke is separate and explicit. On a suitable host, after
+the automated gate is green: create one controlled session, stop at each
+fixture-safe failpoint, verify the record and journal on disk, reboot
+normally, and confirm startup performs only historical finalization — no
+systemd Kill/Unref, process signal, `TerminateSession`, VT activation,
+`VT_DISALLOCATE`, or `TIOCVHANGUP` — with `NotReplayed` entries, exact
+record removal, and Seat Free as the last event; then confirm a new login
+succeeds only after the final historical completion. Never simulate the
+physical reboot by calling another coordinator function in the same
+process; if no suitable host is available, report the physical smoke as
+pending rather than claiming reboot evidence. The two interrupted cases
+(`after_historical_resolved`, `after_runtime_release_confirmed`) use the
+separate `niralisd-smoke` binary through
+`scripts/install-previous-boot-smoke.sh` and
+`scripts/previous-boot-physical-smoke.sh` (see their `usage` output),
+which keep all state under `/var/lib/niralis-smoke/<run-id>/`, never touch
+the production ledger, and never reboot automatically. The harness is
+compiled only with `supervisor-test-fixtures`, refuses a SameBoot record
+before the launcher is constructed, rejects `NIRALIS_TEST_BOOT_ID` (the
+physical boot identity must come from `/proc/sys/kernel/random/boot_id`),
+and on the second boot must show `historical_finalization_resumed`, the
+four seeded `historical_operation_not_replayed` entries, exact record
+removal, and `seat_free_after_historical_completion`.
 
 ## PAM Setup
 

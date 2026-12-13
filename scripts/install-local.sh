@@ -157,7 +157,7 @@ check_trusted_profile_inputs() {
     [[ -n "$expected_candidate_hash" ]] ||
         die 'missing versioned candidate hash: selinux/i1c-offline/candidate.sha256'
     [[ -f "$candidate_policy" ]] ||
-        die "TrustedProfile staging requires the linked candidate at $candidate_policy (see selinux/i1c-offline/README.md); refusing to invent one"
+        die "TrustedProfile staging requires the linked candidate at $candidate_policy (see selinux/README.md); refusing to invent one"
     actual="$(sha256sum "$candidate_policy" | awk '{print $1}')" ||
         die 'cannot hash candidate policy artifact'
     [[ "$actual" == "$expected_candidate_hash" ]] ||

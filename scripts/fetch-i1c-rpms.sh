@@ -35,7 +35,7 @@ fetch_from_manifest() {
         url="$mirror/$sub/${file/+/%2B}"
         printf 'fetch %s\n' "$file"
         curl -sfL --retry 3 --max-time 300 -o "$dest_dir/$file.tmp" "$url" ||
-            die "download failed: $url (rolling repo-oss drops superseded builds; copy the manifest-verified file from the laboratory pinned storage instead, see selinux/i1c-offline/PROVENANCE.md)"
+            die "download failed: $url (rolling repo-oss drops superseded builds; copy the manifest-verified file from the laboratory pinned storage instead, see selinux/README.md)"
         mv "$dest_dir/$file.tmp" "$dest_dir/$file"
     done < "$manifest"
     (cd "$dest_dir" && sha256sum -c "$manifest" --quiet) ||

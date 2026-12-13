@@ -7,8 +7,8 @@
 #
 # No package manager, no network: every RPM is a local file verified against
 # rpms.sha256 / toolchain-rpms.sha256 and its openSUSE signature (key 29b700a4).
-# See PROVENANCE.md in this directory for versions, OBS provenance and the
-# exact build/link commands. RPM files themselves are NOT tracked in git;
+# See the provenance section in selinux/README.md for versions, OBS
+# provenance and the exact build/link commands. RPM files are NOT tracked;
 # fetch them with scripts/fetch-i1c-rpms.sh.
 FROM registry.opensuse.org/opensuse/tumbleweed@sha256:3908dd41bba540c2c2ecc1bf4dedeba694ef5ed02097ff1708f2566ec8e40163
 
@@ -27,7 +27,7 @@ RUN rpm -i --noscripts --force --nodeps /toolchain-rpms/*.rpm \
      || ln -sf /usr/bin/python3.13 /usr/bin/python3) \
  && python3 --version
 
-# SELinux toolchain pinned to the reviewed 20261127 base (see PROVENANCE.md).
+# SELinux toolchain pinned to the reviewed 20261127 base (see selinux/README.md).
 # The 3.11 libraries intentionally replace the base image's 3.12 copies with
 # --force, exactly as in the preserved image that reproduced the candidate.
 RUN rpm -i --noscripts --force --nodeps \
