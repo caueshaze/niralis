@@ -49,9 +49,11 @@ fn cancel_worker_fixture_entrypoint() {
             },
         };
         let payload = serde_json::to_vec(&envelope).expect("divergent envelope");
-        let _ = stdout.write_all(&payload);
-        let _ = stdout.write_all(b"\n");
-        let _ = stdout.flush();
+        stdout
+            .write_all(&payload)
+            .expect("divergent envelope fully written");
+        stdout.write_all(b"\n").expect("divergent newline written");
+        stdout.flush().expect("divergent envelope flushed");
         let _ = writeln!(ctl, "divergent_sent {pid}");
         std::process::exit(0);
     }
