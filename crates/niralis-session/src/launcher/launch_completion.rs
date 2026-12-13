@@ -8,6 +8,17 @@ fn consume_pending_conversation(
     Ok(())
 }
 
+fn assign_seat_reservation_lease(
+    seat_reservation: &mut Option<(SeatReservationGuard,)>,
+    lease: supervisor_loop::admission::AdmissionLease,
+) {
+    seat_reservation
+        .as_mut()
+        .expect("PAM launch seat reservation")
+        .0
+        .lease = Some(lease);
+}
+
 impl WorkerSessionLauncher {
     fn start_worker(
         &self,
@@ -441,11 +452,7 @@ impl WorkerSessionLauncher {
                 Err(error) => {
                     let (error, mut transaction) = *error;
                     if let Ok(lease) = transaction.take_lease() {
-                        seat_reservation
-                            .as_mut()
-                            .expect("PAM launch seat reservation")
-                            .0
-                            .lease = Some(lease);
+                        assign_seat_reservation_lease(&mut seat_reservation, lease);
                     }
                     let cancelled = cancel.is_cancellation_requested();
                     let cancel_err = abort_spawned_reserved_attempt(
@@ -462,11 +469,7 @@ impl WorkerSessionLauncher {
                 Err(error) => {
                     let (error, mut backend) = *error;
                     if let Ok(lease) = backend.take_lease() {
-                        seat_reservation
-                            .as_mut()
-                            .expect("PAM launch seat reservation")
-                            .0
-                            .lease = Some(lease);
+                        assign_seat_reservation_lease(&mut seat_reservation, lease);
                     }
                     let cancelled = cancel.is_cancellation_requested();
                     let cancel_err = abort_spawned_reserved_attempt(
@@ -486,11 +489,7 @@ impl WorkerSessionLauncher {
                     SessionError::WorkerProtocolFailed
                 };
                 if let Ok((_, lease)) = prepared.take_admission_lease() {
-                    seat_reservation
-                        .as_mut()
-                        .expect("PAM launch seat reservation")
-                        .0
-                        .lease = Some(lease);
+                    assign_seat_reservation_lease(&mut seat_reservation, lease);
                 }
                 let cancelled = cancel.is_cancellation_requested();
                 let cancel_err = abort_spawned_reserved_attempt(
@@ -510,11 +509,7 @@ impl WorkerSessionLauncher {
             if cancel.begin_operation(pending_op).is_err() {
                 if let Some(prepared) = transaction.take() {
                     if let Ok((_, lease)) = prepared.take_admission_lease() {
-                        seat_reservation
-                            .as_mut()
-                            .expect("PAM launch seat reservation")
-                            .0
-                            .lease = Some(lease);
+                        assign_seat_reservation_lease(&mut seat_reservation, lease);
                     }
                 }
                 return Err(abort_spawned_reserved_attempt(
