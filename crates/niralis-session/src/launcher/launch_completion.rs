@@ -340,63 +340,17 @@ impl WorkerSessionLauncher {
             })
             .is_some();
         if started_response {
-            let pre_commit_validation: Result<_, SessionError> = (|| {
-                writer_result.as_ref().map_err(|e| e.clone())?;
-                let response = response_result.as_ref().map_err(|e| e.clone())?;
-                match &response.message {
-                    WorkerResponse::Started {
-                        session,
-                        session_pid,
-                        session_pgid,
-                        fixture_version,
-                        worker_id: started_worker_id,
-                        logind_session_id,
-                        transaction,
-                    } if *session == expected
-                        && matches!(fixture_version, 1..=7)
-                        && (started_worker_id == &worker_id || started_worker_id.is_empty())
-                        && session_pgid == session_pid
-                        && valid_transaction(
-                            transaction,
-                            &worker_id,
-                            &requested_seat,
-                            transaction_generation,
-                            transaction_attempt_id,
-                            "started",
-                        ) =>
-                    {
-                        let (payload_scope, registration_nonce) =
-                            if let PendingLaunchPhase::ScopeRegistered {
-                                identity,
-                                registration_nonce,
-                            } = &phase
-                            {
-                                debug!(
-                                    unit = %identity.unit_name,
-                                    nonce_len = registration_nonce.len(),
-                                    "promoting pre-Started payload scope registration"
-                                );
-                                if identity.logind_session_id != *logind_session_id {
-                                    return Err(SessionError::WorkerProtocolFailed);
-                                }
-                                (identity.clone(), registration_nonce.clone())
-                            } else {
-                                return Err(SessionError::WorkerProtocolFailed);
-                            };
-                        if !attempt.is_alive()? {
-                            return Err(SessionError::WorkerExitedAfterStart);
-                        }
-                        Ok((
-                            *session_pid,
-                            *session_pgid,
-                            logind_session_id.clone(),
-                            payload_scope,
-                            registration_nonce,
-                        ))
-                    }
-                    _ => Err(SessionError::WorkerProtocolFailed),
-                }
-            })();
+            let pre_commit_validation = validate_started_response(
+                &writer_result,
+                &response_result,
+                &phase,
+                &mut attempt,
+                &expected,
+                &worker_id,
+                &requested_seat,
+                transaction_generation,
+                transaction_attempt_id,
+            );
             match pre_commit_validation {
                 Err(error) => {
                     let cancelled = cancel.is_cancellation_requested();
