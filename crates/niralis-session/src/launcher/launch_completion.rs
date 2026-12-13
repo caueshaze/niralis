@@ -142,111 +142,85 @@ impl WorkerSessionLauncher {
             requires_profile_capability,
             allow_fixture_direct_probe,
         )?;
-        let started_response = response_result
-            .as_ref()
-            .ok()
-            .and_then(|response| match &response.message {
-                WorkerResponse::Started { .. } => Some(()),
-                _ => None,
-            })
-            .is_some();
-        if started_response {
-            let pre_commit_validation = validate_started_response(
-                &writer_result,
-                &response_result,
-                &phase,
+        if let Some((
+            session_pid,
+            session_pgid,
+            logind_session_id,
+            payload_scope,
+            registration_nonce,
+        )) = validate_started_or_abort(
+            &writer_result,
+            &response_result,
+            &phase,
+            &mut attempt,
+            &mut pending_guard,
+            &mut owned_capture,
+            &cancel,
+            &expected,
+            &worker_id,
+            &requested_seat,
+            transaction_generation,
+            transaction_attempt_id,
+        )?
+        {
+            let using_owned_capture = self.begin_commit_and_consume_pending(
                 &mut attempt,
-                &expected,
-                &worker_id,
-                &requested_seat,
-                transaction_generation,
-                transaction_attempt_id,
-            );
-            match pre_commit_validation {
-                Err(error) => {
-                    let cancelled = cancel.is_cancellation_requested();
-                    let (outcome, _) = abort_attempt_and_rollback_pending(
-                        &mut attempt,
-                        &mut pending_guard,
-                        &mut owned_capture,
-                        &cancel,
-                        cancelled,
-                    );
-                    return Err(if cancelled {
-                        map_cancel_recovery_error(outcome)
-                    } else if matches!(outcome, crate::RecoveryOutcome::Indeterminate) {
-                        SessionError::WorkerRecoveryIncomplete
-                    } else {
-                        error
-                    });
-                }
-                Ok((
-                    session_pid,
-                    session_pgid,
-                    logind_session_id,
-                    payload_scope,
-                    registration_nonce,
-                )) => {
-                    let using_owned_capture = self.begin_commit_and_consume_pending(
-                        &mut attempt,
-                        &mut pending_guard,
-                        &mut owned_capture,
-                        &cancel,
-                        requires_profile_capability,
-                        allow_fixture_direct_probe,
-                    )?;
-                    let supervisor_channel = attempt.take_supervisor_channel();
-                    #[cfg(any(
-                        test,
-                        feature = "integration-test-control",
-                        feature = "supervisor-test-fixtures"
-                    ))]
-                    let fixture_supervisor_transport = attempt.take_fixture_supervisor_transport();
-                    let child = attempt.shared_child();
-                    let admission_transaction = pending_guard
-                        .as_mut()
-                        .expect("PAM launch owns pending login transaction")
-                        .take_transaction();
-                    let runtime_id = self.register_commit_outcome(
-                        cancel.remote_executable_unconfirmed(),
-                        #[cfg(feature = "supervisor-test-fixtures")]
-                        self.worker_environment.iter().any(|(key, value)| key == "NIRALIS_TEST_DROP_REGISTER_REPLY" && value == "1"),
-                        #[cfg(feature = "supervisor-test-fixtures")]
-                        self.worker_environment.iter().any(|(key, value)| key == "NIRALIS_TEST_MISMATCH_REGISTRATION" && value == "1"),
-                        admission_transaction,
-                        child,
-                        supervisor_channel,
-                        #[cfg(any(
-                            test,
-                            feature = "integration-test-control",
-                            feature = "supervisor-test-fixtures"
-                        ))]
-                        fixture_supervisor_transport,
-                        #[cfg(any(
-                            test,
-                            feature = "integration-test-control",
-                            feature = "supervisor-test-fixtures"
-                        ))]
-                        self.fixture_inherited_supervisor_control,
-                        expected.clone(),
-                        session_pid,
-                        session_pgid,
-                        worker_id,
-                        logind_session_id,
-                        payload_scope,
-                        registration_nonce,
-                        registered_control_path,
-                        control_dir,
-                        &mut attempt,
-                        &mut pending_guard,
-                        &cancel,
-                        using_owned_capture,
-                        requires_profile_capability,
-                        allow_fixture_direct_probe,
-                    )?;
-                    return Ok((expected, runtime_id));
-                }
-            }
+                &mut pending_guard,
+                &mut owned_capture,
+                &cancel,
+                requires_profile_capability,
+                allow_fixture_direct_probe,
+            )?;
+            let supervisor_channel = attempt.take_supervisor_channel();
+            #[cfg(any(
+                test,
+                feature = "integration-test-control",
+                feature = "supervisor-test-fixtures"
+            ))]
+            let fixture_supervisor_transport = attempt.take_fixture_supervisor_transport();
+            let child = attempt.shared_child();
+            let admission_transaction = pending_guard
+                .as_mut()
+                .expect("PAM launch owns pending login transaction")
+                .take_transaction();
+            let runtime_id = self.register_commit_outcome(
+                cancel.remote_executable_unconfirmed(),
+                #[cfg(feature = "supervisor-test-fixtures")]
+                self.worker_environment.iter().any(|(key, value)| key == "NIRALIS_TEST_DROP_REGISTER_REPLY" && value == "1"),
+                #[cfg(feature = "supervisor-test-fixtures")]
+                self.worker_environment.iter().any(|(key, value)| key == "NIRALIS_TEST_MISMATCH_REGISTRATION" && value == "1"),
+                admission_transaction,
+                child,
+                supervisor_channel,
+                #[cfg(any(
+                    test,
+                    feature = "integration-test-control",
+                    feature = "supervisor-test-fixtures"
+                ))]
+                fixture_supervisor_transport,
+                #[cfg(any(
+                    test,
+                    feature = "integration-test-control",
+                    feature = "supervisor-test-fixtures"
+                ))]
+                self.fixture_inherited_supervisor_control,
+                expected.clone(),
+                session_pid,
+                session_pgid,
+                worker_id,
+                logind_session_id,
+                payload_scope,
+                registration_nonce,
+                registered_control_path,
+                control_dir,
+                &mut attempt,
+                &mut pending_guard,
+                &cancel,
+                using_owned_capture,
+                requires_profile_capability,
+                allow_fixture_direct_probe,
+            )?;
+            return Ok((expected, runtime_id));
         }
         let cancelled_before_wait = cancel.is_cancellation_requested();
         let status_result = if !cancelled_before_wait && response_result.is_ok() {
