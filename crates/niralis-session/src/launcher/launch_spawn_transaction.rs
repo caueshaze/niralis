@@ -52,6 +52,49 @@ impl WorkerSessionLauncher {
         };
         Ok(attempt)
     }
+
+    fn complete_spawn_attempt(
+        &self,
+        attempt: &mut WorkerAttempt,
+        seat_reservation: &mut Option<(SeatReservationGuard,)>,
+        cancel: &crate::AttemptCancelState,
+        spawn_op: u64,
+        requires_pending_lifecycle: bool,
+        abort_hook: crate::attempt_cancel::AbortHook,
+    ) -> Result<Option<crate::attempt_cancel::AbortHook>, SessionError> {
+        let (spawn_result, retained_hook) = if requires_pending_lifecycle {
+            (cancel.complete_spawn(spawn_op, true, Some(abort_hook)), None)
+        } else {
+            (
+                cancel.complete_operation(spawn_op, false).map(|()| {
+                    if cancel.is_cancellation_requested() {
+                        let _ = cancel.begin_recovery();
+                        crate::AttemptCancelPhase::RecoveryInFlight
+                    } else {
+                        crate::AttemptCancelPhase::PreAdmission
+                    }
+                }),
+                Some(abort_hook),
+            )
+        };
+        match spawn_result {
+            Ok(crate::AttemptCancelPhase::RecoveryInFlight)
+            | Ok(crate::AttemptCancelPhase::RecoveryCompleted)
+            | Err(_) => {
+                if requires_pending_lifecycle {
+                    return Err(abort_spawned_reserved_attempt(
+                        attempt,
+                        seat_reservation,
+                        cancel,
+                        true,
+                    ));
+                }
+                return Err(abort_non_started_attempt(attempt, &mut None, &mut None, cancel));
+            }
+            Ok(_) => {}
+        }
+        Ok(retained_hook)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
