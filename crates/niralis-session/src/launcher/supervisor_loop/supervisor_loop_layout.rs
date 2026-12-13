@@ -40,7 +40,8 @@ mod cancellation_fixtures;
 mod v129_recovery_tests;
 #[cfg(test)]
 pub(in crate::launcher) use cancellation_fixtures::{
-    p4_cancel_reserve_supervisor, p4_error_supervisor,
+    p4_cancel_reserve_supervisor, p4_error_supervisor, p5_pending_supervisor,
+    PendingFixtureOutcome,
 };
 
 #[cfg(test)]
